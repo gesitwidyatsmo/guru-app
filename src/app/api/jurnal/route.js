@@ -49,7 +49,10 @@ export async function GET(req) {
 			const activeConflictJournals = (conflictJournals || []).filter(
 				(j) => j.status_verifikasi !== 'draft_bentrok' && j.status_kehadiran !== 'Draft Bentrok'
 			);
-			return NextResponse.json(activeConflictJournals, { status: 200 });
+			return NextResponse.json(activeConflictJournals, {
+				status: 200,
+				headers: { 'x-server-time': new Date().toISOString() },
+			});
 		}
 
 		let query = supabase
@@ -99,7 +102,10 @@ export async function GET(req) {
 			})
 		);
 
-		return NextResponse.json(enrichedData, { status: 200 });
+		return NextResponse.json(enrichedData, {
+			status: 200,
+			headers: { 'x-server-time': new Date().toISOString() },
+		});
 	} catch (error) {
 		console.error('❌ Error GET jurnal:', error);
 		return NextResponse.json({ error: 'Gagal ambil data' }, { status: 500 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import Swal from 'sweetalert2';
@@ -12,7 +12,7 @@ import Loader from '../components/loading';
 import ButtonBack from '../components/button/ButtonBack';
 import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
-import { getTodayDateString } from '@/lib/dateUtils';
+import { getTodayDateString, syncServerClockFromResponse } from '@/lib/dateUtils';
 import { normStatus, calculateAttendanceSummary, findConflictingSession, checkJamOverlap, parseJamPelajaran, normalizeJamKe, PRESET_JAM_PELAJARAN } from '@/lib/absensiUtils';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { isWithinGeofence, formatDistance } from '@/lib/haversine';
@@ -41,6 +41,9 @@ export default function AbsensiMapelPage() {
 	const [selectedKelas, setSelectedKelas] = useState('');
 	const [selectedMapel, setSelectedMapel] = useState('');
 	const [tanggal, setTanggal] = useState(() => getTodayDateString());
+	const lastAutoDateRef = useRef(tanggal);
+	const tanggalRef = useRef(tanggal);
+	tanggalRef.current = tanggal;
 	const [jamKe, setJamKe] = useState('');
 	const [searchQuery, setSearchQuery] = useState('');
 
@@ -117,6 +120,14 @@ export default function AbsensiMapelPage() {
 					fetch('/api/siswa', { cache: 'no-store' }),
 					fetch(`/api/poin?${buildPeriodeQuery()}`, { cache: 'no-store' }),
 				]);
+				syncServerClockFromResponse(resKelas);
+				const syncedToday = getTodayDateString();
+				if (syncedToday !== lastAutoDateRef.current) {
+					if (tanggalRef.current === lastAutoDateRef.current) {
+						setTanggal(syncedToday);
+					}
+					lastAutoDateRef.current = syncedToday;
+				}
 				const dataKelas = resKelas.ok ? await resKelas.json() : [];
 				const dataMapel = resMapel.ok ? await resMapel.json() : [];
 				const dataStatus = resStatus.ok ? await resStatus.json() : [];
@@ -238,8 +249,25 @@ export default function AbsensiMapelPage() {
 
 	useEffect(() => {
 		fetchSesiHariIni();
-		window.addEventListener('focus', fetchSesiHariIni);
-		return () => window.removeEventListener('focus', fetchSesiHariIni);
+		const handleFocusOrVisible = () => {
+			const nowToday = getTodayDateString();
+			if (nowToday !== lastAutoDateRef.current) {
+				if (tanggalRef.current === lastAutoDateRef.current) {
+					setTanggal(nowToday);
+				}
+				lastAutoDateRef.current = nowToday;
+			}
+			fetchSesiHariIni();
+		};
+		const handleVisibility = () => {
+			if (document.visibilityState === 'visible') handleFocusOrVisible();
+		};
+		window.addEventListener('focus', handleFocusOrVisible);
+		document.addEventListener('visibilitychange', handleVisibility);
+		return () => {
+			window.removeEventListener('focus', handleFocusOrVisible);
+			document.removeEventListener('visibilitychange', handleVisibility);
+		};
 	}, [fetchSesiHariIni]);
 
 	// Fetch Riwayat Surat Izin dari Pos Keamanan untuk kelas & tanggal ini

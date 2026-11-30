@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Swal from 'sweetalert2';
 import Loader from '../../../components/loading';
 import { createClient } from '@/utils/supabase/client';
-import { getTodayDateString } from '@/lib/dateUtils';
+import { getTodayDateString, syncServerClockFromResponse, formatJournalDateBadge } from '@/lib/dateUtils';
 import {
 	getTimeWIB,
 	calculateDurationMinutes,
@@ -34,6 +34,9 @@ export default function JurnalKelasPage() {
 	const [isModalOpen, setIsModalOpen] = useState(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [saving, setSaving] = useState(false);
+	const lastKnownTodayRef = useRef(getTodayDateString());
+	const modalStateRef = useRef({ isModalOpen: false, isEditing: false });
+	modalStateRef.current = { isModalOpen, isEditing };
 
 	// State Deteksi Konflik Jam Mengajar (Tingkat Kelas - Opsi 1)
 	const [existingJournalsToday, setExistingJournalsToday] = useState([]);
@@ -51,10 +54,10 @@ export default function JurnalKelasPage() {
 		{ name: 'Penugasan', icon: '📝' },
 	];
 
-	// Form Data
-	const initialForm = {
+	// Factory Form Data (selalu mengevaluasi getTodayDateString() secara dinamis)
+	const createInitialForm = (todayOverride = null) => ({
 		id: '',
-		tanggal: getTodayDateString(),
+		tanggal: todayOverride || getTodayDateString(),
 		jam_ke: '',
 		pertemuan_ke: '',
 		mapel: '',
@@ -68,8 +71,8 @@ export default function JurnalKelasPage() {
 		tipe_agenda: 'reguler', // 'reguler' | 'tugas_luar' | 'kegiatan_sekolah'
 		is_tugas_luar: false,
 		is_kegiatan_sekolah: false,
-	};
-	const [formData, setFormData] = useState(initialForm);
+	});
+	const [formData, setFormData] = useState(() => createInitialForm());
 
 	const handleToggleMetode = (methodName) => {
 		const current = (formData.metode || '')
@@ -100,6 +103,10 @@ export default function JurnalKelasPage() {
 				// 1. Ambil identitas melalui endpoint server /api/auth/me (stabil & membaca cookie server)
 				try {
 					const authRes = await fetch('/api/auth/me', { credentials: 'include' });
+					syncServerClockFromResponse(authRes);
+					const syncedToday = getTodayDateString();
+					lastKnownTodayRef.current = syncedToday;
+					setFormData((prev) => (prev.id || modalStateRef.current.isModalOpen ? prev : { ...prev, tanggal: syncedToday }));
 					if (authRes.ok) {
 						const authData = await authRes.json();
 						if (authData?.user) {
@@ -159,10 +166,27 @@ export default function JurnalKelasPage() {
 	}, [classId]);
 
 	useEffect(() => {
-		if (!userId || !userRole || !(kelasInfo?.kelas || kelasInfo?.nama_kelas)) return;
-		const handleFocus = () => refreshJurnal(userId, userRole, kelasInfo.kelas || kelasInfo.nama_kelas);
-		window.addEventListener('focus', handleFocus);
-		return () => window.removeEventListener('focus', handleFocus);
+		const handleFocusOrVisible = () => {
+			const nowToday = getTodayDateString();
+			if (nowToday !== lastKnownTodayRef.current) {
+				lastKnownTodayRef.current = nowToday;
+				if (!modalStateRef.current.isModalOpen && !modalStateRef.current.isEditing) {
+					setFormData((prev) => ({ ...prev, tanggal: nowToday }));
+				}
+			}
+			if (userId && userRole && (kelasInfo?.kelas || kelasInfo?.nama_kelas)) {
+				refreshJurnal(userId, userRole, kelasInfo.kelas || kelasInfo.nama_kelas);
+			}
+		};
+		const handleVisibility = () => {
+			if (document.visibilityState === 'visible') handleFocusOrVisible();
+		};
+		window.addEventListener('focus', handleFocusOrVisible);
+		document.addEventListener('visibilitychange', handleVisibility);
+		return () => {
+			window.removeEventListener('focus', handleFocusOrVisible);
+			document.removeEventListener('visibilitychange', handleVisibility);
+		};
 	}, [userId, userRole, kelasInfo]);
 
 	const refreshJurnal = async (uid = userId, role = userRole, clsName = (kelasInfo?.kelas || kelasInfo?.nama_kelas)) => {
@@ -307,6 +331,7 @@ export default function JurnalKelasPage() {
 				String(journal.kegiatan || '').includes('[Kegiatan Sekolah');
 
 			setFormData({
+				...createInitialForm(journal.tanggal || getTodayDateString()),
 				...journal,
 				metode: journal.metode || 'Ceramah',
 				tipe_agenda: isKS ? 'kegiatan_sekolah' : (isTL ? 'tugas_luar' : 'reguler'),
@@ -315,9 +340,11 @@ export default function JurnalKelasPage() {
 				status_kehadiran: isKS ? 'Kegiatan Sekolah' : (isTL ? 'Tugas Luar' : (journal.status_kehadiran || 'Normal')),
 			});
 		} else {
-			// Mode Tambah Baru
+			// Mode Tambah Baru — selalu hitung tanggal hari ini terbaru saat tombol diklik
+			const todayStr = getTodayDateString();
+			lastKnownTodayRef.current = todayStr;
 			setIsEditing(false);
-			setFormData(initialForm);
+			setFormData(createInitialForm(todayStr));
 		}
 		setIsModalOpen(true);
 	};
@@ -762,10 +789,15 @@ export default function JurnalKelasPage() {
 									<div className='flex flex-col lg:flex-row justify-between items-start gap-6 mb-8'>
 										<div className='flex flex-col sm:flex-row items-start sm:items-center gap-6'>
 											{/* Date Badge (Offset/Popping out slightly) */}
-											<div className='bg-[#F5C518] border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] p-3 min-w-[90px] text-center transform -rotate-3 hover:rotate-0 transition-all'>
-												<span className='text-4xl font-black text-[#0D0D0D] block leading-none'>{new Date(journal.tanggal).getDate()}</span>
-												<span className='text-xs font-black text-[#0D0D0D] uppercase tracking-widest mt-1 block bg-white border-2 border-[#0D0D0D] py-1'>{new Date(journal.tanggal).toLocaleDateString('id-ID', { month: 'short' })}</span>
-											</div>
+											{(() => {
+												const dateBadge = formatJournalDateBadge(journal.tanggal);
+												return (
+													<div className='bg-[#F5C518] border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] p-3 min-w-[90px] text-center transform -rotate-3 hover:rotate-0 transition-all'>
+														<span className='text-4xl font-black text-[#0D0D0D] block leading-none'>{dateBadge.day}</span>
+														<span className='text-xs font-black text-[#0D0D0D] uppercase tracking-widest mt-1 block bg-white border-2 border-[#0D0D0D] py-1'>{dateBadge.monthShort}</span>
+													</div>
+												);
+											})()}
 
 											{/* Info Utama */}
 											<div>

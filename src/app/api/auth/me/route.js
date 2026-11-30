@@ -23,7 +23,7 @@ export async function GET() {
 			return NextResponse.json({ error: 'Profil tidak valid', user: null }, { status: 401 });
 		}
 
-		// Jika lolos, kirim profil user
+		// Jika lolos, kirim profil user beserta header waktu server
 		return NextResponse.json(
 			{
 				message: 'Terautentikasi',
@@ -35,7 +35,12 @@ export async function GET() {
 					nip: userProfile.nip || '',
 				},
 			},
-			{ status: 200 },
+			{
+				status: 200,
+				headers: {
+					'x-server-time': new Date().toISOString(),
+				},
+			},
 		);
 	} catch (error) {
 		console.error('Error Auth Me:', error);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Swal from 'sweetalert2';
 import Loader from '../components/loading';
@@ -9,7 +9,8 @@ import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { haversine, formatDistance, isWithinGeofence } from '@/lib/haversine';
-import { getTodayDateString } from '@/lib/dateUtils';
+import { getTodayDateString, syncServerClockFromResponse, getServerAwareNow, formatJournalDateBadge } from '@/lib/dateUtils';
+import { JOURNAL_DRAFT_STORAGE_KEY, isMeaningfulJurnalDraft, evaluateSavedJurnalDraft } from '@/lib/jurnalDraftUtils';
 import {
 	getTimeWIB,
 	calculateDurationMinutes,
@@ -49,6 +50,10 @@ export default function JurnalPage() {
 	const [isModalOpen, setIsModalOpen] = useState(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [saving, setSaving] = useState(false);
+	const [restoredFromDraft, setRestoredFromDraft] = useState(false);
+	const lastKnownTodayRef = useRef(getTodayDateString());
+	const modalStateRef = useRef({ isModalOpen: false, isEditing: false });
+	modalStateRef.current = { isModalOpen, isEditing };
 
 	// State Deteksi Konflik Jam Mengajar (Tingkat Kelas - Opsi 1)
 	const [existingJournalsToday, setExistingJournalsToday] = useState([]);
@@ -57,7 +62,7 @@ export default function JurnalPage() {
 	// State Kehadiran KBM Real-Time
 	const [matchedAbsensi, setMatchedAbsensi] = useState(null);
 	const [checkingAbsensi, setCheckingAbsensi] = useState(false);
-	const [currentTimeStr, setCurrentTimeStr] = useState(() => getTimeWIB(new Date()));
+	const [currentTimeStr, setCurrentTimeStr] = useState(() => getTimeWIB(getServerAwareNow()));
 
 	// Data Master
 	const [kelasList, setKelasList] = useState([]);
@@ -73,10 +78,10 @@ export default function JurnalPage() {
 		{ name: 'Penugasan', icon: '📝' },
 	];
 
-	// Form Data
-	const initialForm = {
+	// Factory Form Data (selalu mengevaluasi getTodayDateString() secara dinamis)
+	const createInitialForm = (todayOverride = null) => ({
 		id: '',
-		tanggal: getTodayDateString(),
+		tanggal: todayOverride || getTodayDateString(),
 		jam_ke: '',
 		pertemuan_ke: '', // Field Baru
 		kelas: '',
@@ -96,8 +101,8 @@ export default function JurnalPage() {
 		tipe_agenda: 'reguler', // 'reguler' | 'tugas_luar' | 'kegiatan_sekolah'
 		is_tugas_luar: false,
 		is_kegiatan_sekolah: false,
-	};
-	const [formData, setFormData] = useState(initialForm);
+	});
+	const [formData, setFormData] = useState(() => createInitialForm());
 
 	const handleToggleMetode = (methodName) => {
 		const current = (formData.metode || '')
@@ -128,6 +133,10 @@ export default function JurnalPage() {
 				// 1. Ambil identitas melalui endpoint server /api/auth/me (stabil & membaca cookie server)
 				try {
 					const authRes = await fetch('/api/auth/me', { credentials: 'include' });
+					syncServerClockFromResponse(authRes);
+					const syncedToday = getTodayDateString();
+					lastKnownTodayRef.current = syncedToday;
+					setFormData((prev) => (prev.id || modalStateRef.current.isModalOpen ? prev : { ...prev, tanggal: syncedToday }));
 					if (authRes.ok) {
 						const authData = await authRes.json();
 						if (authData?.user) {
@@ -238,17 +247,19 @@ export default function JurnalPage() {
 					const qMapel = searchParams.get('mapel') || '';
 					const qKelas = searchParams.get('kelas') || '';
 					const qJam = searchParams.get('jam_ke') || '';
+					const todayNow = getTodayDateString();
 
 					const existingCount = fetchedJournals.filter((j) => j.kelas === qKelas && j.mapel === qMapel).length;
 					const suggestion = existingCount + 1;
 
-					setFormData((prev) => ({
-						...prev,
+					setRestoredFromDraft(false);
+					setFormData({
+						...createInitialForm(todayNow),
 						mapel: qMapel,
 						kelas: qKelas,
 						jam_ke: qJam,
-						pertemuan_ke: suggestion.toString()
-					}));
+						pertemuan_ke: suggestion.toString(),
+					});
 					setIsModalOpen(true);
 				}
 			} catch (err) {
@@ -260,14 +271,37 @@ export default function JurnalPage() {
 		fetchData();
 	}, []);
 
-	// Re-fetch jurnal saat periode aktif berubah atau saat window fokus
+	// Re-fetch jurnal & cek pergantian hari otomatis saat tab/PWA kembali aktif atau melewati tengah malam
 	useEffect(() => {
+		const checkDateRolloverAndRefresh = () => {
+			const nowToday = getTodayDateString();
+			if (nowToday !== lastKnownTodayRef.current) {
+				lastKnownTodayRef.current = nowToday;
+				if (!modalStateRef.current.isModalOpen && !modalStateRef.current.isEditing) {
+					setFormData((prev) => ({ ...prev, tanggal: nowToday }));
+				}
+			}
+			if (userId && userRole) {
+				refreshJurnal(userId, userRole);
+			}
+		};
+
 		if (userId && userRole) {
 			refreshJurnal(userId, userRole);
-			const handleFocus = () => refreshJurnal(userId, userRole);
-			window.addEventListener('focus', handleFocus);
-			return () => window.removeEventListener('focus', handleFocus);
 		}
+
+		const handleVisibility = () => {
+			if (document.visibilityState === 'visible') {
+				checkDateRolloverAndRefresh();
+			}
+		};
+
+		window.addEventListener('focus', checkDateRolloverAndRefresh);
+		document.addEventListener('visibilitychange', handleVisibility);
+		return () => {
+			window.removeEventListener('focus', checkDateRolloverAndRefresh);
+			document.removeEventListener('visibilitychange', handleVisibility);
+		};
 	}, [userId, userRole, tahunAjar, semester]);
 
 	const refreshJurnal = async (uid = userId, role = userRole) => {
@@ -338,18 +372,23 @@ export default function JurnalPage() {
 	};
 
 	// --- AUTO-SAVE DRAFT JURNAL BARU ---
+	// Hanya simpan ke localStorage jika guru sudah mengisi konten nyata (mencegah draft kosong mengunci tanggal lama)
 	useEffect(() => {
 		if (isModalOpen && !isEditing) {
-			localStorage.setItem('draft_jurnal_baru', JSON.stringify(formData));
+			if (isMeaningfulJurnalDraft(formData)) {
+				localStorage.setItem(JOURNAL_DRAFT_STORAGE_KEY, JSON.stringify(formData));
+			} else {
+				localStorage.removeItem(JOURNAL_DRAFT_STORAGE_KEY);
+			}
 		}
 	}, [formData, isModalOpen, isEditing]);
 
 	// --- CLOCK TIMER UNTUK WAKTU KBM REAL-TIME ---
 	useEffect(() => {
 		if (!isModalOpen) return;
-		setCurrentTimeStr(getTimeWIB(new Date()));
+		setCurrentTimeStr(getTimeWIB(getServerAwareNow()));
 		const timer = setInterval(() => {
-			setCurrentTimeStr(getTimeWIB(new Date()));
+			setCurrentTimeStr(getTimeWIB(getServerAwareNow()));
 		}, 10000);
 		return () => clearInterval(timer);
 	}, [isModalOpen]);
@@ -450,6 +489,7 @@ export default function JurnalPage() {
 					tanggal: formData.tanggal,
 				});
 				const res = await fetch(`/api/jurnal?${params.toString()}`);
+				syncServerClockFromResponse(res);
 				if (res.ok) {
 					const data = await res.json();
 					if (!isCancelled) {
@@ -604,11 +644,49 @@ export default function JurnalPage() {
 	};
 
 	// --- HANDLERS ---
-	const handleOpenModal = (journal = null) => {
+	const escapeHtml = (str) =>
+		String(str || '')
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;');
+
+	const buildFreshCreateForm = (targetDate = getTodayDateString()) => {
+		let defaultMapel = '';
+		let defaultKelas = '';
+		if (userRole === 'Guru' && teacherAssignments.length > 0) {
+			const uniqueMapels = [...new Set(teacherAssignments.map((a) => a.mapel).filter(Boolean))];
+			const uniqueClasses = [...new Set(teacherAssignments.map((a) => a.kelas).filter(Boolean))];
+			if (uniqueMapels.length === 1) defaultMapel = uniqueMapels[0];
+			if (uniqueClasses.length === 1) defaultKelas = uniqueClasses[0];
+		}
+		let suggestedPertemuan = '';
+		if (defaultKelas && defaultMapel) {
+			const existingCount = journals.filter((j) => j.kelas === defaultKelas && j.mapel === defaultMapel).length;
+			suggestedPertemuan = String(existingCount + 1);
+		}
+		return {
+			...createInitialForm(targetDate),
+			kelas: defaultKelas,
+			mapel: defaultMapel,
+			pertemuan_ke: suggestedPertemuan,
+		};
+	};
+
+	const handleDiscardDraftAndReset = () => {
+		const todayStr = getTodayDateString();
+		lastKnownTodayRef.current = todayStr;
+		localStorage.removeItem(JOURNAL_DRAFT_STORAGE_KEY);
+		setRestoredFromDraft(false);
+		setFormData(buildFreshCreateForm(todayStr));
+	};
+
+	const handleOpenModal = async (journal = null) => {
 		setUserLocationStatus(null);
 		if (journal) {
 			// Mode Edit
 			setIsEditing(true);
+			setRestoredFromDraft(false);
 			const isTL =
 				journal.status_kehadiran === 'Tugas Luar' ||
 				String(journal.kegiatan || '').includes('[Tugas Luar');
@@ -619,7 +697,7 @@ export default function JurnalPage() {
 				String(journal.kegiatan || '').includes('[Kegiatan Sekolah');
 
 			setFormData({
-				...initialForm,
+				...createInitialForm(journal.tanggal || getTodayDateString()),
 				...journal,
 				metode: journal.metode || 'Ceramah',
 				jam_mulai: journal.jam_mulai || '',
@@ -641,35 +719,77 @@ export default function JurnalPage() {
 				setMatchedAbsensi(null);
 			}
 		} else {
-			// Mode Tambah Baru
+			// Mode Tambah Baru — selalu hitung tanggal hari ini terbaru saat tombol diklik
+			const todayStr = getTodayDateString();
+			lastKnownTodayRef.current = todayStr;
 			setIsEditing(false);
 			setMatchedAbsensi(null);
-			// Cek apakah ada draft lokal
-			const savedDraft = localStorage.getItem('draft_jurnal_baru');
-			if (savedDraft) {
-				try {
-					setFormData(JSON.parse(savedDraft));
-				} catch {
-					setFormData(initialForm);
+
+			const evalDraft = evaluateSavedJurnalDraft(localStorage.getItem(JOURNAL_DRAFT_STORAGE_KEY), todayStr);
+
+			if (evalDraft.status === 'empty_discarded') {
+				localStorage.removeItem(JOURNAL_DRAFT_STORAGE_KEY);
+				setRestoredFromDraft(false);
+				setFormData(buildFreshCreateForm(todayStr));
+			} else if (evalDraft.status === 'same_day' && evalDraft.draft) {
+				setRestoredFromDraft(true);
+				setFormData({
+					...createInitialForm(todayStr),
+					...evalDraft.draft,
+					tanggal: todayStr,
+				});
+			} else if (evalDraft.status === 'stale_date' && evalDraft.draft) {
+				const oldDraft = evalDraft.draft;
+				const previewMateri = oldDraft.materi ? escapeHtml(String(oldDraft.materi).slice(0, 80)) : '(Belum diisi)';
+				const choice = await Swal.fire({
+					title: 'Ditemukan Draft Dari Hari Lain',
+					html: `
+						<div class="text-left text-sm space-y-2">
+							<p>Anda memiliki draft jurnal yang belum tersimpan dari tanggal <b>${escapeHtml(oldDraft.tanggal)}</b>:</p>
+							<div class="p-3 bg-amber-50 border-2 border-[#0D0D0D] text-xs space-y-1">
+								<div><b>Kelas / Mapel:</b> ${escapeHtml(oldDraft.kelas || '-')} • ${escapeHtml(oldDraft.mapel || '-')}</div>
+								<div><b>Materi:</b> ${previewMateri}</div>
+							</div>
+							<p class="text-xs text-gray-600">Pilih tindakan yang Anda inginkan:</p>
+						</div>
+					`,
+					icon: 'question',
+					showDenyButton: true,
+					showCancelButton: true,
+					confirmButtonText: `🆕 Buat Baru (${todayStr})`,
+					denyButtonText: `📝 Pakai Draft (Ubah ke ${todayStr})`,
+					cancelButtonText: `Pertahankan Tgl ${oldDraft.tanggal}`,
+					confirmButtonColor: '#00A693',
+					denyButtonColor: '#F5C518',
+					cancelButtonColor: '#6B7280',
+					customClass: {
+						denyButton: 'text-[#0D0D0D] font-black',
+					},
+				});
+
+				if (choice.isConfirmed) {
+					localStorage.removeItem(JOURNAL_DRAFT_STORAGE_KEY);
+					setRestoredFromDraft(false);
+					setFormData(buildFreshCreateForm(todayStr));
+				} else if (choice.isDenied) {
+					setRestoredFromDraft(true);
+					setFormData({
+						...createInitialForm(todayStr),
+						...oldDraft,
+						tanggal: todayStr,
+					});
+				} else if (choice.dismiss === Swal.DismissReason.cancel) {
+					setRestoredFromDraft(true);
+					setFormData({
+						...createInitialForm(todayStr),
+						...oldDraft,
+					});
+				} else {
+					return;
 				}
 			} else {
-				let defaultMapel = '';
-				let defaultKelas = '';
-				if (userRole === 'Guru' && teacherAssignments.length > 0) {
-					const uniqueMapels = [...new Set(teacherAssignments.map((a) => a.mapel).filter(Boolean))];
-					const uniqueClasses = [...new Set(teacherAssignments.map((a) => a.kelas).filter(Boolean))];
-					if (uniqueMapels.length === 1) defaultMapel = uniqueMapels[0];
-					if (uniqueClasses.length === 1) defaultKelas = uniqueClasses[0];
-				}
-				const newForm = {
-					...initialForm,
-					kelas: defaultKelas,
-					mapel: defaultMapel,
-				};
-				setFormData(newForm);
-				if (defaultKelas && defaultMapel) {
-					calculateMeeting(defaultKelas, defaultMapel);
-				}
+				setRestoredFromDraft(false);
+				setFormData(buildFreshCreateForm(todayStr));
 			}
 		}
 		setIsModalOpen(true);
@@ -1212,13 +1332,16 @@ export default function JurnalPage() {
 
 			// Bersihkan draft jika mode tambah baru berhasil
 			if (!isEditing) {
-				localStorage.removeItem('draft_jurnal_baru');
+				localStorage.removeItem(JOURNAL_DRAFT_STORAGE_KEY);
+				setRestoredFromDraft(false);
 			}
 
 			// Renomor ulang pertemuan berdasarkan tanggal (urutan kronologis)
 			await renumberPertemuan(formData.kelas, formData.mapel);
 
 			if (saveAsDraftConflict) {
+				setIsModalOpen(false);
+				await refreshJurnal();
 				const guruLawan = conflictTargetSession?.users?.nama_lengkap || 'Guru lain';
 				const mapelLawan = conflictTargetSession?.mapel || 'Mapel lain';
 				const jamLawan = conflictTargetSession?.jam_ke || '-';
@@ -1609,10 +1732,15 @@ export default function JurnalPage() {
 									<div className='flex flex-col lg:flex-row justify-between items-start gap-6 mb-8'>
 										<div className='flex flex-col sm:flex-row items-start sm:items-center gap-6'>
 											{/* Date Badge (Offset/Popping out slightly) */}
-											<div className='bg-[#F5C518] border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] p-3 min-w-[90px] text-center transform -rotate-3 hover:rotate-0 transition-all'>
-												<span className='text-4xl font-black text-[#0D0D0D] block leading-none'>{new Date(journal.tanggal).getDate()}</span>
-												<span className='text-xs font-black text-[#0D0D0D] uppercase tracking-widest mt-1 block bg-white border-2 border-[#0D0D0D] py-1'>{new Date(journal.tanggal).toLocaleDateString('id-ID', { month: 'short' })}</span>
-											</div>
+											{(() => {
+												const dateBadge = formatJournalDateBadge(journal.tanggal);
+												return (
+													<div className='bg-[#F5C518] border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] p-3 min-w-[90px] text-center transform -rotate-3 hover:rotate-0 transition-all'>
+														<span className='text-4xl font-black text-[#0D0D0D] block leading-none'>{dateBadge.day}</span>
+														<span className='text-xs font-black text-[#0D0D0D] uppercase tracking-widest mt-1 block bg-white border-2 border-[#0D0D0D] py-1'>{dateBadge.monthShort}</span>
+													</div>
+												);
+											})()}
 
 											{/* Info Utama */}
 											<div>
@@ -1734,6 +1862,20 @@ export default function JurnalPage() {
 							</div>
 
 							<div className='p-8 space-y-6 bg-[#FFF5F0]'>
+								{!isEditing && restoredFromDraft && (
+									<div className='p-3 bg-amber-100 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0px_0px_#0D0D0D] flex flex-wrap items-center justify-between gap-2 text-xs'>
+										<span className='font-bold text-[#0D0D0D]'>
+											📝 Draft ketikan dari sesi sebelumnya otomatis dipulihkan.
+										</span>
+										<button
+											type='button'
+											onClick={handleDiscardDraftAndReset}
+											className='px-3 py-1 bg-white border-[2px] border-[#0D0D0D] font-black uppercase text-[11px] hover:bg-rose-100 cursor-pointer'
+										>
+											Buang Draft & Reset
+										</button>
+									</div>
+								)}
 								{/* Card Pilihan Tipe Agenda / Format Kegiatan */}
 								<div className='p-4 bg-white border-[3px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] space-y-3'>
 									<div className='flex items-center justify-between flex-wrap gap-2'>
@@ -1907,8 +2049,24 @@ export default function JurnalPage() {
 											required
 											value={formData.tanggal}
 											onChange={(e) => setFormData({ ...formData, tanggal: e.target.value })}
-											className='neo-input w-full px-4 py-3 bg-white border-[3px] border-[#0D0D0D] text-[#0D0D0D] font-bold shadow-[4px_4px_0px_0px_#0D0D0D] focus:shadow-[6px_6px_0px_0px_#0D0D0D] focus:bg-[#F5C518] outline-none rounded-none cursor-pointer'
+											className={`neo-input w-full px-4 py-3 bg-white border-[3px] ${
+												!isEditing && formData.tanggal && formData.tanggal !== getTodayDateString()
+													? 'border-[#E8451A] bg-amber-50'
+													: 'border-[#0D0D0D]'
+											} text-[#0D0D0D] font-bold shadow-[4px_4px_0px_0px_#0D0D0D] focus:shadow-[6px_6px_0px_0px_#0D0D0D] focus:bg-[#F5C518] outline-none rounded-none cursor-pointer`}
 										/>
+										{!isEditing && formData.tanggal && formData.tanggal !== getTodayDateString() && (
+											<div className='mt-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-[#E8451A]'>
+												<span>⚠️ Bukan tanggal hari ini</span>
+												<button
+													type='button'
+													onClick={() => setFormData((prev) => ({ ...prev, tanggal: getTodayDateString() }))}
+													className='px-2 py-0.5 bg-[#00E599] text-[#0D0D0D] border border-[#0D0D0D] font-black uppercase text-[10px] cursor-pointer hover:bg-emerald-300'
+												>
+													Set Hari Ini
+												</button>
+											</div>
+										)}
 									</div>
 									<div>
 										<label className='block text-sm font-black text-[#0D0D0D] uppercase tracking-widest mb-2'>

@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Loader from '@/app/components/loading';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
 import { useAdminAuth } from '../AdminLayoutClient';
 import { normalizeJamKe, checkJamOverlap, parseJamPelajaran, PRESET_JAM_PELAJARAN } from '@/lib/absensiUtils';
-import { getTodayDateString } from '@/lib/dateUtils';
+import { getTodayDateString, syncServerClockFromResponse } from '@/lib/dateUtils';
 import {
 	getKBMStatusBadge,
 	calculateDurationMinutes,
@@ -72,6 +72,9 @@ export default function AdminJurnalPage() {
 
 	// Filters
 	const [filterTanggal, setFilterTanggal] = useState(getTodayDateString());
+	const lastAutoFilterDateRef = useRef(filterTanggal);
+	const filterTanggalRef = useRef(filterTanggal);
+	filterTanggalRef.current = filterTanggal;
 	const [filterKelas, setFilterKelas] = useState('all');
 	const [filterGuru, setFilterGuru] = useState('all');
 	const [filterStatus, setFilterStatus] = useState('all');
@@ -152,7 +155,10 @@ export default function AdminJurnalPage() {
 			setLoading(true);
 			const [resConflicts, resJournals, resKelas, resUsers, resMapel, resAssignments, resWaSetting, resSchoolProfile] = await Promise.all([
 				fetch('/api/admin/jurnal?conflict_only=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : { conflicts: [] })),
-				fetch('/api/admin/jurnal', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/admin/jurnal', { credentials: 'include' }).then((r) => {
+					syncServerClockFromResponse(r);
+					return r.ok ? r.json() : [];
+				}),
 				fetch('/api/kelas?all=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
 				fetch('/api/users', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
 				fetch('/api/mapel?all=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
@@ -160,6 +166,14 @@ export default function AdminJurnalPage() {
 				fetch('/api/settings?key=wa_admin_jurnal', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
 				fetch('/api/settings?key=profil_sekolah', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
 			]);
+
+			const syncedToday = getTodayDateString();
+			if (syncedToday !== lastAutoFilterDateRef.current) {
+				if (filterTanggalRef.current === lastAutoFilterDateRef.current) {
+					setFilterTanggal(syncedToday);
+				}
+				lastAutoFilterDateRef.current = syncedToday;
+			}
 
 			setConflicts(resConflicts?.conflicts || []);
 			setJournals(Array.isArray(resJournals) ? resJournals : []);
@@ -193,6 +207,24 @@ export default function AdminJurnalPage() {
 
 	useEffect(() => {
 		fetchData();
+		const handleDateRollover = () => {
+			const nowToday = getTodayDateString();
+			if (nowToday !== lastAutoFilterDateRef.current) {
+				if (filterTanggalRef.current === lastAutoFilterDateRef.current) {
+					setFilterTanggal(nowToday);
+				}
+				lastAutoFilterDateRef.current = nowToday;
+			}
+		};
+		const handleVisibility = () => {
+			if (document.visibilityState === 'visible') handleDateRollover();
+		};
+		window.addEventListener('focus', handleDateRollover);
+		document.addEventListener('visibilitychange', handleVisibility);
+		return () => {
+			window.removeEventListener('focus', handleDateRollover);
+			document.removeEventListener('visibilitychange', handleVisibility);
+		};
 	}, [fetchData]);
 
 	// Buka Modal Resolusi Konflik
