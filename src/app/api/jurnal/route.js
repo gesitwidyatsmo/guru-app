@@ -526,11 +526,11 @@ async function executeUpdateJurnal(supabase, body, userId, role) {
 
 	if (error) throw error;
 
-	// Otomatis cek & sahkan draft rekan yang sebelumnya terblokir jika kelas/jam KBM ini dipindahkan
+	// Otomatis cek & sahkan draft rekan yang sebelumnya terblokir jika kelas/tanggal/jam KBM ini dipindahkan
 	await autoResolveFreedDrafts({
 		sourceJournalId: id,
 		oldData: existingData,
-		newData: { kelas: targetKelas, jam_ke: targetJamKe },
+		newData: { kelas: targetKelas, jam_ke: targetJamKe, tanggal: targetTanggal },
 		actionType: 'update',
 	});
 

@@ -19,10 +19,11 @@ export async function autoResolveFreedDrafts({ sourceJournalId, oldData, newData
 		const oldTanggal = oldData.tanggal;
 		const oldJamKe = oldData.jam_ke;
 		const newKelas = newData.kelas || oldKelas;
+		const newTanggal = newData.tanggal || oldTanggal;
 		const newJamKe = newData.jam_ke || oldJamKe;
 
-		// Jika aksi update tapi kelas dan jam sama sekali tidak berubah, tidak ada slot yang dibebaskan
-		if (actionType === 'update' && newKelas === oldKelas && newJamKe === oldJamKe) {
+		// Jika aksi update tapi kelas, tanggal, dan jam sama sekali tidak berubah, tidak ada slot yang dibebaskan
+		if (actionType === 'update' && newKelas === oldKelas && newTanggal === oldTanggal && newJamKe === oldJamKe) {
 			return;
 		}
 
@@ -75,6 +76,8 @@ export async function autoResolveFreedDrafts({ sourceJournalId, oldData, newData
 				let explanation = '';
 				if (actionType === 'delete') {
 					explanation = `${sourceTeacherName} telah menghapus jadwal KBM-nya yang sebelumnya bertabrakan`;
+				} else if (newTanggal !== oldTanggal) {
+					explanation = `${sourceTeacherName} telah memindahkan KBM ke tanggal ${newTanggal} (Jam ${newJamKe})`;
 				} else if (newKelas !== oldKelas) {
 					explanation = `${sourceTeacherName} telah memindahkan KBM ke kelas ${newKelas} (sebelumnya salah pilih kelas)`;
 				} else {

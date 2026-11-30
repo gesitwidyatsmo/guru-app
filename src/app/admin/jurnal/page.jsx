@@ -84,7 +84,9 @@ export default function AdminJurnalPage() {
 	const [resolveForm, setResolveForm] = useState({
 		guru_a_jam: '',
 		guru_a_kelas: '',
+		guru_a_tanggal: '',
 		guru_b_jam: '',
+		guru_b_tanggal: '',
 		sync_absensi: true,
 	});
 
@@ -213,7 +215,9 @@ export default function AdminJurnalPage() {
 		setResolveForm({
 			guru_a_jam: suggestedJamA,
 			guru_a_kelas: item.conflictWith?.kelas || item.draft?.kelas || '',
+			guru_a_tanggal: item.conflictWith?.tanggal || item.draft?.tanggal || '',
 			guru_b_jam: draftJam,
+			guru_b_tanggal: item.draft?.tanggal || '',
 			sync_absensi: true,
 		});
 	};
@@ -232,9 +236,11 @@ export default function AdminJurnalPage() {
 				guru_a_update: {
 					jam_ke: resolveForm.guru_a_jam || conflict.conflictWith?.jam_ke,
 					kelas: resolveForm.guru_a_kelas || conflict.conflictWith?.kelas,
+					tanggal: resolveForm.guru_a_tanggal || conflict.conflictWith?.tanggal,
 				},
 				guru_b_update: {
 					jam_ke: resolveForm.guru_b_jam || conflict.draft?.jam_ke,
+					tanggal: resolveForm.guru_b_tanggal || conflict.draft?.tanggal,
 				},
 				sync_absensi: resolveForm.sync_absensi,
 			};
@@ -1750,7 +1756,7 @@ export default function AdminJurnalPage() {
 			{/* =================================================================== */}
 			{selectedConflict && (
 				<div className='fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4'>
-					<div className='w-full max-w-xl bg-white border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D] p-6 space-y-5 animate-in fade-in duration-200'>
+					<div className='w-full max-w-2xl bg-white border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D] p-6 space-y-5 max-h-[90vh] overflow-y-auto animate-in fade-in duration-200'>
 						<div className='flex items-center justify-between border-b-[3px] border-[#0D0D0D] pb-3'>
 							<div className='flex items-center gap-2'>
 								<div className='p-1.5 bg-[#00E599] border-[2px] border-[#0D0D0D]'>
@@ -1769,55 +1775,74 @@ export default function AdminJurnalPage() {
 						</div>
 
 						<p className='text-xs text-gray-700 font-bold'>
-							Sesuaikan jam mengajar Guru A dan sahkan jurnal Guru B. Kedua KBM akan resmi terdata dan berhak atas Bisaroh tanpa bentrok.
+							Sesuaikan jam, kelas, atau tanggal mengajar Guru 1 dan sahkan jurnal Guru 2. Kedua KBM akan resmi terdata dan berhak atas Bisaroh tanpa bentrok.
 						</p>
 
 						<div className='space-y-4 text-xs font-bold'>
 							{/* Form Guru A */}
-							<div className='p-3.5 bg-red-50 border-[2px] border-[#0D0D0D] space-y-2'>
-								<div className='flex items-center justify-between'>
-									<span className='font-black uppercase text-[#E8451A]'>
-										Guru 1: {selectedConflict.conflictWith?.users?.nama_lengkap || 'Guru Lawan'}
-									</span>
-									<span className='text-[11px] text-gray-600'>
-										Mapel: {selectedConflict.conflictWith?.mapel}
-									</span>
-								</div>
-								<div className='grid grid-cols-2 gap-3 pt-1'>
-									<div>
-										<label className='block font-black text-[11px] text-gray-700 mb-1'>
-											Ubah Jam Ke:
-										</label>
-										<input
-											type='text'
-											value={resolveForm.guru_a_jam}
-											onChange={(e) =>
-												setResolveForm({ ...resolveForm, guru_a_jam: e.target.value })
-											}
-											placeholder='Contoh: 3-4 atau 1-2'
-											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
-										/>
+							{selectedConflict.conflictWith ? (
+								<div className='p-3.5 bg-red-50 border-[2px] border-[#0D0D0D] space-y-2'>
+									<div className='flex items-center justify-between'>
+										<span className='font-black uppercase text-[#E8451A]'>
+											Guru 1: {selectedConflict.conflictWith?.users?.nama_lengkap || 'Guru Lawan'}
+										</span>
+										<span className='text-[11px] text-gray-600'>
+											Mapel: {selectedConflict.conflictWith?.mapel}
+										</span>
 									</div>
-									<div>
-										<label className='block font-black text-[11px] text-gray-700 mb-1'>
-											Ubah Kelas (Jika Salah):
-										</label>
-										<select
-											value={resolveForm.guru_a_kelas}
-											onChange={(e) =>
-												setResolveForm({ ...resolveForm, guru_a_kelas: e.target.value })
-											}
-											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
-										>
-											{kelasList.map((k) => (
-												<option key={k.id} value={k.nama_kelas}>
-													{k.nama_kelas}
-												</option>
-											))}
-										</select>
+									<div className='grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1'>
+										<div>
+											<label className='block font-black text-[11px] text-gray-700 mb-1'>
+												Ubah Jam Ke:
+											</label>
+											<input
+												type='text'
+												value={resolveForm.guru_a_jam}
+												onChange={(e) =>
+													setResolveForm({ ...resolveForm, guru_a_jam: e.target.value })
+												}
+												placeholder='Contoh: 3-4 atau 1-2'
+												className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
+											/>
+										</div>
+										<div>
+											<label className='block font-black text-[11px] text-gray-700 mb-1'>
+												Ubah Kelas (Jika Salah):
+											</label>
+											<select
+												value={resolveForm.guru_a_kelas}
+												onChange={(e) =>
+													setResolveForm({ ...resolveForm, guru_a_kelas: e.target.value })
+												}
+												className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
+											>
+												{kelasList.map((k) => (
+													<option key={k.id} value={k.nama_kelas}>
+														{k.nama_kelas}
+													</option>
+												))}
+											</select>
+										</div>
+										<div>
+											<label className='block font-black text-[11px] text-gray-700 mb-1'>
+												Ubah Tanggal:
+											</label>
+											<input
+												type='date'
+												value={resolveForm.guru_a_tanggal}
+												onChange={(e) =>
+													setResolveForm({ ...resolveForm, guru_a_tanggal: e.target.value })
+												}
+												className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
+											/>
+										</div>
 									</div>
 								</div>
-							</div>
+							) : (
+								<div className='p-3 bg-gray-50 border-[2px] border-dashed border-[#0D0D0D] text-xs text-gray-600'>
+									Jurnal Guru 1 pembanding sudah tidak ada di database (telah dihapus/dipindah). Anda dapat langsung menyesuaikan jam/tanggal Draft Guru 2 dan mengesahkannya.
+								</div>
+							)}
 
 							{/* Form Guru B */}
 							<div className='p-3.5 bg-emerald-50 border-[2px] border-[#0D0D0D] space-y-2'>
@@ -1829,18 +1854,33 @@ export default function AdminJurnalPage() {
 										Mapel: {selectedConflict.draft?.mapel}
 									</span>
 								</div>
-								<div>
-									<label className='block font-black text-[11px] text-gray-700 mb-1'>
-										Jam yang Disahkan:
-									</label>
-									<input
-										type='text'
-										value={resolveForm.guru_b_jam}
-										onChange={(e) =>
-											setResolveForm({ ...resolveForm, guru_b_jam: e.target.value })
-										}
-										className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
-									/>
+								<div className='grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1'>
+									<div>
+										<label className='block font-black text-[11px] text-gray-700 mb-1'>
+											Jam yang Disahkan:
+										</label>
+										<input
+											type='text'
+											value={resolveForm.guru_b_jam}
+											onChange={(e) =>
+												setResolveForm({ ...resolveForm, guru_b_jam: e.target.value })
+											}
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
+										/>
+									</div>
+									<div>
+										<label className='block font-black text-[11px] text-gray-700 mb-1'>
+											Tanggal yang Disahkan:
+										</label>
+										<input
+											type='date'
+											value={resolveForm.guru_b_tanggal}
+											onChange={(e) =>
+												setResolveForm({ ...resolveForm, guru_b_tanggal: e.target.value })
+											}
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-black text-xs outline-none'
+										/>
+									</div>
 								</div>
 							</div>
 
@@ -1856,7 +1896,7 @@ export default function AdminJurnalPage() {
 									className='w-4 h-4 cursor-pointer'
 								/>
 								<label htmlFor='sync_absensi_cb' className='text-xs font-bold text-gray-800 cursor-pointer'>
-									Ikut perbarui sesi presensi siswa (absensi_mapel) jika jam berubah
+									Ikut perbarui sesi presensi siswa (absensi_mapel) jika jam/kelas/tanggal berubah
 								</label>
 							</div>
 						</div>

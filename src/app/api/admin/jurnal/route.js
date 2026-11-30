@@ -577,11 +577,11 @@ export async function PUT(req) {
 			return NextResponse.json({ error: 'Data jurnal tidak ditemukan untuk diperbarui.' }, { status: 404 });
 		}
 
-		// Otomatis cek & sahkan draft antrean rekan yang sebelumnya terblokir jika kelas/jam KBM ini dipindahkan
+		// Otomatis cek & sahkan draft antrean rekan yang sebelumnya terblokir jika kelas/tanggal/jam KBM ini dipindahkan
 		await autoResolveFreedDrafts({
 			sourceJournalId: id,
 			oldData: existingData,
-			newData: { kelas: targetKelas, jam_ke: targetJamKe },
+			newData: { kelas: targetKelas, jam_ke: targetJamKe, tanggal: targetTanggal },
 			actionType: 'update',
 		});
 

@@ -4,6 +4,28 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { normalizeJamKe } from '@/lib/absensiUtils';
 import { autoResolveFreedDrafts } from '@/lib/kbmConflictAutoResolver';
 
+const isValidDateStr = (val) => typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+
+async function syncAbsensiMapelForJournal({ journal, newJam, newKelas, newTanggal }) {
+	const absUpdates = {};
+	if (newJam && newJam !== journal.jam_ke) absUpdates.jam_ke = newJam;
+	if (newKelas && newKelas !== journal.kelas) absUpdates.kelas = newKelas;
+	if (newTanggal && newTanggal !== journal.tanggal) absUpdates.tanggal = newTanggal;
+
+	if (Object.keys(absUpdates).length === 0) return;
+
+	if (journal.sesi_absensi_id) {
+		await supabaseAdmin.from('absensi_mapel').update(absUpdates).eq('sesi_id', journal.sesi_absensi_id);
+	} else {
+		await supabaseAdmin
+			.from('absensi_mapel')
+			.update(absUpdates)
+			.eq('tanggal', journal.tanggal)
+			.eq('kelas', journal.kelas)
+			.eq('mapel', journal.mapel);
+	}
+}
+
 async function checkAdminAuth(req, supabase) {
 	let role = req.headers.get('x-user-role');
 	let userId = req.headers.get('x-user-id');
@@ -116,12 +138,31 @@ export async function POST(req) {
 			const approvePayload = {
 				status_verifikasi: 'disetujui',
 				status_kehadiran: 'Normal',
+				konflik_dengan_id: null,
 				catatan_admin: `Disahkan oleh Admin pada ${nowStr} (Slot jam KBM telah dibebaskan mandiri oleh guru).`,
 			};
 			if (guru_b_update.jam_ke) approvePayload.jam_ke = normalizeJamKe(guru_b_update.jam_ke);
+			if (guru_b_update.tanggal) {
+				if (!isValidDateStr(guru_b_update.tanggal)) {
+					return NextResponse.json({ error: 'Format tanggal Guru 2 tidak valid (gunakan YYYY-MM-DD).' }, { status: 400 });
+				}
+				approvePayload.tanggal = guru_b_update.tanggal.trim();
+			}
 
 			const { error: appErr } = await supabaseAdmin.from('jurnal').update(approvePayload).eq('id', draft_id);
 			if (appErr) throw appErr;
+
+			if (sync_absensi) {
+				try {
+					await syncAbsensiMapelForJournal({
+						journal: draftData,
+						newJam: approvePayload.jam_ke,
+						newTanggal: approvePayload.tanggal,
+					});
+				} catch (syncErr) {
+					console.warn('Gagal sinkronisasi absensi Guru B:', syncErr);
+				}
+			}
 
 			return NextResponse.json({
 				success: true,
@@ -163,9 +204,16 @@ export async function POST(req) {
 			const approvePayload = {
 				status_verifikasi: 'disetujui',
 				status_kehadiran: 'Normal',
+				konflik_dengan_id: null,
 				catatan_admin: `Disahkan oleh Admin pada ${nowStr} (Jurnal lawan dihapus karena duplikat).`,
 			};
 			if (guru_b_update.jam_ke) approvePayload.jam_ke = normalizeJamKe(guru_b_update.jam_ke);
+			if (guru_b_update.tanggal) {
+				if (!isValidDateStr(guru_b_update.tanggal)) {
+					return NextResponse.json({ error: 'Format tanggal Guru 2 tidak valid (gunakan YYYY-MM-DD).' }, { status: 400 });
+				}
+				approvePayload.tanggal = guru_b_update.tanggal.trim();
+			}
 
 			const { error: appErr } = await supabaseAdmin.from('jurnal').update(approvePayload).eq('id', draft_id);
 			if (appErr) throw appErr;
@@ -174,17 +222,44 @@ export async function POST(req) {
 		}
 
 		// -----------------------------------------------------------------------
-		// AKSI UTAMA: PENYESUAIAN JAM GURU A & SAHKAN DRAFT GURU B
-		// (Menangani Pergeseran Jam: 4-5 jadi 3-4, maupun Pangkas Jam: 1-4 jadi 1-2)
+		// AKSI UTAMA: PENYESUAIAN JAM / KELAS / TANGGAL GURU A & SAHKAN DRAFT GURU B
+		// (Menangani Pergeseran Jam, Pangkas Jam, Pindah Kelas, maupun Edit Tanggal)
 		// -----------------------------------------------------------------------
+		let newJamGuruA = conflictData?.jam_ke || '';
+		let newKelasGuruA = conflictData?.kelas || '';
+		let newTanggalGuruA = conflictData?.tanggal || '';
+
 		if (conflictData && targetConflictId) {
-			const newJamGuruA = guru_a_update.jam_ke ? normalizeJamKe(guru_a_update.jam_ke) : conflictData.jam_ke;
-			const newKelasGuruA = guru_a_update.kelas || conflictData.kelas;
+			newJamGuruA = guru_a_update.jam_ke ? normalizeJamKe(guru_a_update.jam_ke) : conflictData.jam_ke;
+			newKelasGuruA = guru_a_update.kelas || conflictData.kelas;
+			if (guru_a_update.tanggal) {
+				if (!isValidDateStr(guru_a_update.tanggal)) {
+					return NextResponse.json({ error: 'Format tanggal Guru 1 tidak valid (gunakan YYYY-MM-DD).' }, { status: 400 });
+				}
+				newTanggalGuruA = guru_a_update.tanggal.trim();
+			} else {
+				newTanggalGuruA = conflictData.tanggal;
+			}
+
+			const auditPartsA = [];
+			if (newTanggalGuruA !== conflictData.tanggal) {
+				auditPartsA.push(`Tanggal diubah dari ${conflictData.tanggal} ke ${newTanggalGuruA}`);
+			}
+			if (newKelasGuruA !== conflictData.kelas) {
+				auditPartsA.push(`Kelas diubah ke ${newKelasGuruA}`);
+			}
+			if (newJamGuruA !== conflictData.jam_ke) {
+				auditPartsA.push(`Jam disesuaikan dari ${conflictData.jam_ke} ke ${newJamGuruA}`);
+			}
 
 			const updatePayloadGuruA = {
 				jam_ke: newJamGuruA,
 				kelas: newKelasGuruA,
-				catatan_admin: `${newKelasGuruA !== conflictData.kelas ? `Kelas diubah ke ${newKelasGuruA}. ` : ''}Jam disesuaikan dari ${conflictData.jam_ke} ke ${newJamGuruA} oleh Admin (${nowStr}) untuk membuka slot KBM.`,
+				tanggal: newTanggalGuruA,
+				catatan_admin:
+					auditPartsA.length > 0
+						? `${auditPartsA.join('. ')} oleh Admin (${nowStr}) untuk membuka slot KBM.`
+						: conflictData.catatan_admin || `Diverifikasi oleh Admin (${nowStr}).`,
 			};
 
 			const { error: updErrA } = await supabaseAdmin.from('jurnal').update(updatePayloadGuruA).eq('id', targetConflictId);
@@ -193,26 +268,19 @@ export async function POST(req) {
 			await autoResolveFreedDrafts({
 				sourceJournalId: targetConflictId,
 				oldData: conflictData,
-				newData: { kelas: newKelasGuruA, jam_ke: newJamGuruA },
+				newData: { kelas: newKelasGuruA, jam_ke: newJamGuruA, tanggal: newTanggalGuruA },
 				actionType: 'update',
 			});
 
-			// Sinkronisasi absensi_mapel Guru A jika diminta (baik jam maupun kelas berubah)
-			if (sync_absensi && (newJamGuruA !== conflictData.jam_ke || newKelasGuruA !== conflictData.kelas)) {
+			// Sinkronisasi absensi_mapel Guru A jika diminta (jam, kelas, atau tanggal berubah)
+			if (sync_absensi) {
 				try {
-					if (conflictData.sesi_absensi_id) {
-						await supabaseAdmin
-							.from('absensi_mapel')
-							.update({ jam_ke: newJamGuruA, kelas: newKelasGuruA })
-							.eq('sesi_id', conflictData.sesi_absensi_id);
-					} else {
-						await supabaseAdmin
-							.from('absensi_mapel')
-							.update({ jam_ke: newJamGuruA, kelas: newKelasGuruA })
-							.eq('tanggal', conflictData.tanggal)
-							.eq('kelas', conflictData.kelas)
-							.eq('mapel', conflictData.mapel);
-					}
+					await syncAbsensiMapelForJournal({
+						journal: conflictData,
+						newJam: newJamGuruA,
+						newKelas: newKelasGuruA,
+						newTanggal: newTanggalGuruA,
+					});
 				} catch (syncErr) {
 					console.warn('Gagal sinkronisasi absensi Guru A:', syncErr);
 				}
@@ -221,28 +289,55 @@ export async function POST(req) {
 
 		// Sahkan Draft Guru B
 		const newJamGuruB = guru_b_update.jam_ke ? normalizeJamKe(guru_b_update.jam_ke) : draftData.jam_ke;
+		let newTanggalGuruB = draftData.tanggal;
+		if (guru_b_update.tanggal) {
+			if (!isValidDateStr(guru_b_update.tanggal)) {
+				return NextResponse.json({ error: 'Format tanggal Guru 2 tidak valid (gunakan YYYY-MM-DD).' }, { status: 400 });
+			}
+			newTanggalGuruB = guru_b_update.tanggal.trim();
+		}
+
+		const auditPartsB = [`Disahkan oleh Admin pada ${nowStr}.`];
+		if (newTanggalGuruB !== draftData.tanggal) {
+			auditPartsB.push(`Tanggal diubah dari ${draftData.tanggal} ke ${newTanggalGuruB}.`);
+		}
+		if (newJamGuruB !== draftData.jam_ke) {
+			auditPartsB.push(`Jam disesuaikan dari ${draftData.jam_ke} ke ${newJamGuruB}.`);
+		}
+
 		const approvePayload = {
 			jam_ke: newJamGuruB,
+			tanggal: newTanggalGuruB,
 			status_verifikasi: 'disetujui',
 			status_kehadiran: 'Normal',
-			catatan_admin: `Disahkan oleh Admin pada ${nowStr}.`,
+			konflik_dengan_id: null,
+			catatan_admin: auditPartsB.join(' '),
 		};
 
 		const { error: updErrB } = await supabaseAdmin.from('jurnal').update(approvePayload).eq('id', draft_id);
 		if (updErrB) throw updErrB;
 
-		// Sinkronisasi absensi_mapel Guru B jika ada sesi tersimpan
-		if (sync_absensi && draftData.sesi_absensi_id) {
+		// Sinkronisasi absensi_mapel Guru B jika diminta
+		if (sync_absensi) {
 			try {
-				await supabaseAdmin.from('absensi_mapel').update({ jam_ke: newJamGuruB }).eq('sesi_id', draftData.sesi_absensi_id);
+				await syncAbsensiMapelForJournal({
+					journal: draftData,
+					newJam: newJamGuruB,
+					newTanggal: newTanggalGuruB,
+				});
 			} catch (syncErrB) {
 				console.warn('Gagal sinkronisasi absensi Guru B:', syncErrB);
 			}
 		}
 
+		const infoA = conflictData
+			? `KBM ${conflictData.users?.nama_lengkap || 'Guru 1'} disesuaikan (${newKelasGuruA}, ${newTanggalGuruA}, Jam ${newJamGuruA})`
+			: '';
+		const infoB = `KBM ${draftData.users?.nama_lengkap || 'Guru 2'} (${newTanggalGuruB}, Jam ${newJamGuruB}) resmi disahkan`;
+
 		return NextResponse.json({
 			success: true,
-			message: `Konflik berhasil diselesaikan! Jam Guru A disesuaikan ke ${guru_a_update.jam_ke || 'jam baru'} dan KBM Guru B resmi disahkan.`,
+			message: infoA ? `Konflik berhasil diselesaikan! ${infoA} dan ${infoB}.` : `Berhasil! ${infoB}.`,
 		});
 	} catch (error) {
 		console.error('Error POST /api/admin/jurnal/resolve:', error);
