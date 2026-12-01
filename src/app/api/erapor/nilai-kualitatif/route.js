@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat, checkClassLock } from '@/utils/erapor';
+import { extractTingkat, checkClassLock, getKKTPForMapel, fetchSiswaSafe } from '@/utils/erapor';
 import { isEkskulMapel, isMatchingEkskulMapel, getOfficialEkskulName } from '@/lib/eraporEkskulUtils';
 
 async function getAuthInfo(request, supabase) {
@@ -89,12 +89,10 @@ export async function GET(request) {
 		const tingkat = extractTingkat(kelasData.nama_kelas);
 
 		// 3. Ambil seluruh siswa aktif
-		const { data: siswaList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap'],
+		});
 		if (siswaErr) throw siswaErr;
 
 		// 4. Ambil Tujuan Pembelajaran (TP) untuk mapel dan tingkat ini
@@ -169,31 +167,13 @@ export async function GET(request) {
 			});
 		}
 
-		// 8. Ambil nilai KKM / KKTP spesifik untuk mapel dan jenjang kelas ini
-		let kkm = 75;
-		if (mapelId && kelasData?.nama_kelas) {
-			const sClean = String(kelasData.nama_kelas || '').trim().toUpperCase();
-			let tingkatStr = 'VII';
-			if (sClean.startsWith('VIII.') || sClean.startsWith('VIII ') || sClean === 'VIII' || sClean.startsWith('8') || sClean.includes('VIII')) {
-				tingkatStr = 'VIII';
-			} else if (sClean.startsWith('IX.') || sClean.startsWith('IX ') || sClean === 'IX' || sClean.startsWith('9') || sClean.includes('IX')) {
-				tingkatStr = 'IX';
-			}
-
-			const { data: kktpRow } = await supabase
-				.from('kurikulum_kktp')
-				.select('nilai_kktp')
-				.eq('mapel_id', mapelId)
-				.eq('tingkat_kelas', tingkatStr)
-				.maybeSingle();
-
-			if (kktpRow && kktpRow.nilai_kktp !== null && !isNaN(Number(kktpRow.nilai_kktp))) {
-				kkm = Number(kktpRow.nilai_kktp);
-			} else {
-				const defaultKktp = { VII: 70, VIII: 72, IX: 75 };
-				kkm = defaultKktp[tingkatStr] || 75;
-			}
-		}
+		// 8. Ambil nilai KKM / KKTP spesifik untuk mapel, jenjang, dan periode ini
+		const { kkm } = await getKKTPForMapel(supabase, {
+			mapelId,
+			namaKelas: kelasData?.nama_kelas,
+			tahunAjaran,
+			semester,
+		});
 
 		// Susun struktur data gabungan per siswa
 		const descMap = {};

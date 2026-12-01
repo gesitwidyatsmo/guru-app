@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { createClient } from '@/utils/supabase/server';
+import { fetchSiswaSafe, compareStudentRanking } from '@/utils/erapor';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
+import { buildCategorizedAssignments, calculateStudentGradesList, isNonAcademicTask } from '@/lib/penilaianUtils';
 
 function detectTingkat(namaKelas = '') {
 	const raw = String(namaKelas || '').toUpperCase();
@@ -58,11 +60,9 @@ export async function GET(request) {
 		}));
 
 		// 3. Ambil seluruh siswa aktif
-		const { data: siswaListRaw, error: sErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap, kelas, jenis_kelamin')
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaListRaw, error: sErr } = await fetchSiswaSafe(supabase, {
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'jenis_kelamin'],
+		});
 
 		if (sErr) throw sErr;
 		const siswaList = siswaListRaw || [];
@@ -83,7 +83,7 @@ export async function GET(request) {
 				.map((m) => (m.mapel || '').toLowerCase())
 		);
 
-		// 4. Ambil nilai dari rapor_nilai_kuantitatif
+		// 4. Ambil nilai resmi dari rapor_nilai_kuantitatif
 		let grades = [];
 		const { data: rGrades, error: gErr } = await supabase
 			.from('rapor_nilai_kuantitatif')
@@ -105,42 +105,94 @@ export async function GET(request) {
 			}
 		});
 
-		// 5. Fallback jika nilai rapor_nilai_kuantitatif masih kosong: gunakan nilai_siswa KBM
-		if (Object.keys(gradeMap).length === 0) {
-			const { data: rawKbmScores } = await supabase
-				.from('nilai_siswa')
-				.select(`
-					siswa_id,
-					nilai,
-					nilai_tugas!inner (
-						mapel,
-						kelas
-					)
-				`);
+		// 5. Fallback per-(kelas, mapel) jika rapor_nilai_kuantitatif belum terisi untuk mapel/kelas tersebut:
+		// gunakan seluruh header nilai_tugas periode aktif dengan Aturan Dua Tingkat terpusat.
+		const mapelNameToId = new Map();
+		(mapelList || []).forEach((m) => {
+			if (m.mapel) mapelNameToId.set(String(m.mapel).trim().toLowerCase(), m.id);
+			if (m.nama_resmi) mapelNameToId.set(String(m.nama_resmi).trim().toLowerCase(), m.id);
+		});
 
-			if (rawKbmScores && rawKbmScores.length > 0) {
-				const tempAccum = {}; // { [siswa_id]: { [mapel]: [scores...] } }
-				rawKbmScores.forEach((row) => {
-					const sid = row.siswa_id;
-					const mapelName = row.nilai_tugas?.mapel;
-					const score = parseFloat(row.nilai);
-					if (sid && mapelName && !isNaN(score)) {
-						if (excludedMapelNames.has(String(mapelName).toLowerCase()) || isEkskulMapel(mapelName)) {
-							return;
-						}
-						if (!tempAccum[sid]) tempAccum[sid] = {};
-						if (!tempAccum[sid][mapelName]) tempAccum[sid][mapelName] = [];
-						tempAccum[sid][mapelName].push(score);
-					}
+		const { data: kbmTasks } = await supabase
+			.from('nilai_tugas')
+			.select('tugas_id, kategori, type, deskripsi, mapel, kelas, tanggal, tahun_ajar, semester')
+			.eq('tahun_ajar', tahunAjaran)
+			.eq('semester', semester);
+
+		const academicTasks = (kbmTasks || []).filter((t) => {
+			if (!t?.tugas_id || isNonAcademicTask(t)) return false;
+			const mName = String(t.mapel || '').trim().toLowerCase();
+			const resolvedId = mapelNameToId.get(mName);
+			if (resolvedId && excludedMapelIds.has(resolvedId)) return false;
+			if (excludedMapelNames.has(mName) || isEkskulMapel(resolvedId || t.mapel)) return false;
+			return Boolean(t.kelas && t.mapel);
+		});
+
+		if (academicTasks.length > 0 && siswaList.length > 0) {
+			const studentsByKelas = new Map();
+			siswaList.forEach((s) => {
+				if (!s.kelas) return;
+				if (!studentsByKelas.has(s.kelas)) studentsByKelas.set(s.kelas, []);
+				studentsByKelas.get(s.kelas).push(s);
+			});
+
+			// Identifikasi grup (kelas, mapel) yang memang membutuhkan fallback
+			const groupsMap = new Map();
+			academicTasks.forEach((t) => {
+				const mKey = mapelNameToId.get(String(t.mapel).trim().toLowerCase()) || String(t.mapel).trim();
+				const kelasStudents = studentsByKelas.get(t.kelas) || [];
+				const needsFallback = kelasStudents.some((s) => gradeMap[s.id]?.[mKey] === undefined);
+				if (!needsFallback) return;
+
+				const groupKey = `${t.kelas}::${mKey}`;
+				if (!groupsMap.has(groupKey)) {
+					groupsMap.set(groupKey, { kelas: t.kelas, mapelKey: mKey, tasks: [] });
+				}
+				groupsMap.get(groupKey).tasks.push(t);
+			});
+
+			const neededTugasIds = [];
+			groupsMap.forEach((grp) => {
+				grp.tasks.forEach((t) => neededTugasIds.push(t.tugas_id));
+			});
+
+			if (neededTugasIds.length > 0) {
+				const { data: rawKbmScores } = await supabase
+					.from('nilai_siswa')
+					.select('tugas_id, siswa_id, nilai')
+					.in('tugas_id', neededTugasIds);
+
+				const scoresByTugas = new Map();
+				(rawKbmScores || []).forEach((sc) => {
+					if (!scoresByTugas.has(sc.tugas_id)) scoresByTugas.set(sc.tugas_id, []);
+					scoresByTugas.get(sc.tugas_id).push(sc);
 				});
 
-				// Hitung rata-rata per mapel sebagai nilai_akhir
-				Object.keys(tempAccum).forEach((sid) => {
-					gradeMap[sid] = {};
-					Object.keys(tempAccum[sid]).forEach((mapel) => {
-						const list = tempAccum[sid][mapel];
-						const avg = list.reduce((a, b) => a + b, 0) / list.length;
-						gradeMap[sid][mapel] = Math.round(avg * 10) / 10;
+				groupsMap.forEach((grp) => {
+					const kelasStudents = studentsByKelas.get(grp.kelas) || [];
+					const groupScores = [];
+					grp.tasks.forEach((t) => {
+						const rows = scoresByTugas.get(t.tugas_id) || [];
+						rows.forEach((r) => groupScores.push(r));
+					});
+
+					const assignments = buildCategorizedAssignments(grp.tasks, groupScores, {
+						activeStudentIds: kelasStudents.map((s) => s.id),
+					});
+					const computed = calculateStudentGradesList({
+						siswaList: kelasStudents.map((s) => ({ siswa_id: s.id })),
+						assignments,
+						bobot: { harian: 50, sumatif: 25, uas: 25 },
+						calcMethod: 'persentase',
+						convertConfig: { useConversion: false },
+						countMissingAsZero: true,
+					});
+
+					computed.forEach((res) => {
+						if (!gradeMap[res.siswa_id]) gradeMap[res.siswa_id] = {};
+						if (gradeMap[res.siswa_id][grp.mapelKey] === undefined) {
+							gradeMap[res.siswa_id][grp.mapelKey] = Math.round(res.finalOrig);
+						}
 					});
 				});
 			}
@@ -197,12 +249,7 @@ export async function GET(request) {
 		const juaraKelasMap = {};
 		kelasList.forEach((k) => {
 			const inClass = studentScores.filter((s) => s.kelas === k.nama_kelas);
-			// Sortir: Rata-Rata tertinggi -> Total Nilai tertinggi -> Nama
-			inClass.sort((a, b) => {
-				if (b.rata_rata !== a.rata_rata) return b.rata_rata - a.rata_rata;
-				if (b.total_nilai !== a.total_nilai) return b.total_nilai - a.total_nilai;
-				return a.nama_lengkap.localeCompare(b.nama_lengkap);
-			});
+			inClass.sort(compareStudentRanking);
 
 			// Berikan predikat juara
 			const rankedClass = inClass.map((st, idx) => {
@@ -245,11 +292,7 @@ export async function GET(request) {
 		// 8. Hitung Juara Umum per Tingkat (VII, VIII, IX) - Top 3 Saja
 		const hitungJuaraTingkat = (tingkat) => {
 			const inTingkat = studentScores.filter((s) => s.tingkat === tingkat && s.rata_rata > 0);
-			inTingkat.sort((a, b) => {
-				if (b.rata_rata !== a.rata_rata) return b.rata_rata - a.rata_rata;
-				if (b.total_nilai !== a.total_nilai) return b.total_nilai - a.total_nilai;
-				return a.nama_lengkap.localeCompare(b.nama_lengkap);
-			});
+			inTingkat.sort(compareStudentRanking);
 
 			return inTingkat.slice(0, 3).map((st, idx) => {
 				const rank = idx + 1;
@@ -282,11 +325,7 @@ export async function GET(request) {
 
 		// 9. Hitung Juara Umum Keseluruhan Sekolah (Grand Champions) - Top 3 Saja
 		const allValidStudents = [...studentScores].filter((s) => s.rata_rata > 0);
-		allValidStudents.sort((a, b) => {
-			if (b.rata_rata !== a.rata_rata) return b.rata_rata - a.rata_rata;
-			if (b.total_nilai !== a.total_nilai) return b.total_nilai - a.total_nilai;
-			return a.nama_lengkap.localeCompare(b.nama_lengkap);
-		});
+		allValidStudents.sort(compareStudentRanking);
 
 		const juaraUmumSekolah = allValidStudents.slice(0, 3).map((st, idx) => {
 			const rank = idx + 1;

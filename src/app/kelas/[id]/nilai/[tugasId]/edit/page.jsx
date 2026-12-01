@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import SectionHeader from '@/app/components/SectionHeader';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
+import { calcNilaiFromBenar as calcNilaiFromBenarUtil, clampScore, getTaskDisplayTitle, isOnlineTaskId, isValidScore } from '@/lib/penilaianUtils';
+import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
 
 export default function EditNilaiPage() {
 	const params = useParams();
@@ -88,9 +90,10 @@ export default function EditNilaiPage() {
 				}
 
 				if (tugasDetail) {
-					setJudul(tugasDetail.kategori);
+					const isOnline = isOnlineTaskId(tugasId);
+					setJudul(getTaskDisplayTitle(tugasDetail));
 					setType(tugasDetail.type || 'Formatif');
-					setDeskripsi(tugasDetail.deskripsi || '');
+					setDeskripsi(isOnline ? '' : (tugasDetail.deskripsi || ''));
 					setKelas(tugasDetail.kelas);
 					setMapel(tugasDetail.mapel);
 					setTanggal(tugasDetail.tanggal);
@@ -99,14 +102,27 @@ export default function EditNilaiPage() {
 					setSkalaMaks(tugasDetail.skala_maks || 100);
 					setPembulatan(tugasDetail.pembulatan || 'decimal_1');
 
-					// Fetch all students for this class
-					const { data: daftarSiswa, error: errSiswa } = await supabase
+					// Fetch all students for this class (urutkan nomor_absen lalu nama_lengkap, dengan fallback)
+					let daftarSiswa = null;
+					let { data: dSiswa, error: errSiswa } = await supabase
 						.from('siswa')
 						.select('id, nama_lengkap, status, nomor_absen')
 						.eq('kelas', tugasDetail.kelas)
+						.order('nomor_absen', { ascending: true, nullsFirst: false })
 						.order('nama_lengkap', { ascending: true });
-					
-					if (errSiswa) console.error("Error fetching siswa", errSiswa);
+
+					if (errSiswa && (errSiswa.code === '42703' || errSiswa.message?.includes('nomor_absen'))) {
+						const fallback = await supabase
+							.from('siswa')
+							.select('id, nama_lengkap, status')
+							.eq('kelas', tugasDetail.kelas)
+							.order('nama_lengkap', { ascending: true });
+						daftarSiswa = fallback.data;
+					} else {
+						daftarSiswa = dSiswa;
+					}
+
+					if (errSiswa && !daftarSiswa) console.error('Error fetching siswa', errSiswa);
 
 					let finalSiswaList = [];
 
@@ -165,18 +181,9 @@ export default function EditNilaiPage() {
 		fetchDetailTugas();
 	}, [tugasId]);
 
-	// Kalkulasi Nilai dari Jumlah Benar
+	// Kalkulasi Nilai dari Jumlah Benar (helper terpusat)
 	const calcNilaiFromBenar = (benar, total = totalSoal, skala = skalaMaks, roundType = pembulatan) => {
-		if (benar === '' || benar === undefined || benar === null) return '';
-		const b = parseFloat(benar);
-		const t = parseFloat(total) || 100;
-		const s = parseFloat(skala) || 100;
-		if (isNaN(b) || t <= 0) return '';
-		const clamped = Math.min(Math.max(b, 0), t);
-		const calculated = (clamped / t) * s;
-		if (roundType === 'round') return Math.round(calculated);
-		if (roundType === 'decimal_2') return parseFloat(calculated.toFixed(2));
-		return parseFloat(calculated.toFixed(1));
+		return calcNilaiFromBenarUtil(benar, total, skala, roundType);
 	};
 
 	// Handle perubahan nilai siswa (Mode Langsung)
@@ -207,35 +214,36 @@ export default function EditNilaiPage() {
 	};
 
 	// Recalculate saat konfigurasi Total Soal / Skala / Pembulatan berubah
-	const handleTotalSoalChange = (newTotal) => {
-		setTotalSoal(newTotal);
-		const t = parseFloat(newTotal) || 100;
+	const recalculateLiveScores = (nextTotal = totalSoal, nextSkala = skalaMaks, nextPembulatan = pembulatan) => {
+		if (modePenilaian !== 'jumlah_benar') return;
+		const t = Math.max(1, parseFloat(nextTotal) || 100);
 		const updatedNilai = {};
 		const updatedBenar = {};
 		Object.keys(jumlahBenarSiswa).forEach((id) => {
 			const b = jumlahBenarSiswa[id];
-			if (b !== '' && b !== undefined && b !== null) {
+			if (isValidScore(b)) {
 				const clamped = Math.min(Math.max(parseFloat(b) || 0, 0), t);
 				updatedBenar[id] = String(clamped);
-				updatedNilai[id] = String(calcNilaiFromBenar(clamped, t, skalaMaks, pembulatan));
+				updatedNilai[id] = String(calcNilaiFromBenar(clamped, t, nextSkala, nextPembulatan));
 			}
 		});
 		setJumlahBenarSiswa((prev) => ({ ...prev, ...updatedBenar }));
 		setNilaiSiswa((prev) => ({ ...prev, ...updatedNilai }));
 	};
 
+	const handleTotalSoalChange = (newTotal) => {
+		setTotalSoal(newTotal);
+		recalculateLiveScores(newTotal, skalaMaks, pembulatan);
+	};
+
+	const handleSkalaMaksChange = (newSkala) => {
+		setSkalaMaks(newSkala);
+		recalculateLiveScores(totalSoal, newSkala, pembulatan);
+	};
+
 	const handlePembulatanChange = (newPembulatan) => {
 		setPembulatan(newPembulatan);
-		if (modePenilaian === 'jumlah_benar') {
-			const updatedNilai = {};
-			Object.keys(jumlahBenarSiswa).forEach((id) => {
-				const b = jumlahBenarSiswa[id];
-				if (b !== '' && b !== undefined && b !== null) {
-					updatedNilai[id] = String(calcNilaiFromBenar(b, totalSoal, skalaMaks, newPembulatan));
-				}
-			});
-			setNilaiSiswa((prev) => ({ ...prev, ...updatedNilai }));
-		}
+		recalculateLiveScores(totalSoal, skalaMaks, newPembulatan);
 	};
 
 	// Quick Actions (Set All Max & Clear)
@@ -272,8 +280,8 @@ export default function EditNilaiPage() {
 	};
 
 	const getNilaiColor = (nilaiValue) => {
-		if (!nilaiValue || nilaiValue === '') return 'bg-[#E8E8E8] text-[#0D0D0D]';
-		const n = parseFloat(nilaiValue);
+		if (!isValidScore(nilaiValue)) return 'bg-[#E8E8E8] text-[#0D0D0D]';
+		const n = Number(nilaiValue);
 		if (n >= 90) return 'bg-[#00A693] text-white';
 		if (n >= 80) return 'bg-[#2F80ED] text-white';
 		if (n >= 70) return 'bg-[#F5C518] text-[#0D0D0D]';
@@ -316,21 +324,36 @@ export default function EditNilaiPage() {
 				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 					throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
 				}
-				const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', kelas).eq('mapel', mapel).single();
+				const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
 				if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
 			}
 
+			const safeTotalSoal = Math.max(1, parseInt(totalSoal) || 100);
+			const safeSkalaMaks = clampScore(parseInt(skalaMaks) || 100, 1, 100);
+
 			// Update Header
-			const updates = {
-				kategori: judul,
-				tanggal: tanggal,
-				type,
-				deskripsi,
-				mode_penilaian: modePenilaian,
-				total_soal: parseInt(totalSoal) || 100,
-				skala_maks: parseInt(skalaMaks) || 100,
-				pembulatan,
-			};
+			const isOnline = isOnlineTaskId(tugasId);
+			const updates = isOnline
+				? {
+						kategori: type || 'Formatif',
+						deskripsi: judul.trim(),
+						tanggal: tanggal,
+						type,
+						mode_penilaian: modePenilaian,
+						total_soal: safeTotalSoal,
+						skala_maks: safeSkalaMaks,
+						pembulatan,
+				  }
+				: {
+						kategori: judul,
+						tanggal: tanggal,
+						type,
+						deskripsi,
+						mode_penilaian: modePenilaian,
+						total_soal: safeTotalSoal,
+						skala_maks: safeSkalaMaks,
+						pembulatan,
+				  };
 			const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
 			if (updateError) throw updateError;
 
@@ -340,11 +363,9 @@ export default function EditNilaiPage() {
 			
 			const siswaIdsToUpdate = siswaList.map(s => s.id).filter(id => {
 				if (modePenilaian === 'jumlah_benar') {
-					const b = jumlahBenarSiswa[id];
-					return b !== undefined && b !== null && String(b).trim() !== '';
+					return isValidScore(jumlahBenarSiswa[id]);
 				}
-				const n = nilaiSiswa[id];
-				return n !== undefined && n !== null && String(n).trim() !== '';
+				return isValidScore(nilaiSiswa[id]);
 			});
 
 			const newSiswaIds = siswaIdsToUpdate.filter(id => !existingIds.has(id));
@@ -362,12 +383,14 @@ export default function EditNilaiPage() {
 				const n = nilaiSiswa[idSiswa];
 				const b = jumlahBenarSiswa[idSiswa];
 				
-				const hasValidBenar = b !== undefined && b !== null && String(b).trim() !== '';
-				const hasValidScore = n !== undefined && n !== null && String(n).trim() !== '';
+				const hasValidBenar = isValidScore(b);
+				const hasValidScore = isValidScore(n);
 				const isValid = modePenilaian === 'jumlah_benar' ? hasValidBenar : hasValidScore;
 
 				if (isValid) {
-					const finalNilai = modePenilaian === 'jumlah_benar' ? calcNilaiFromBenar(b, totalSoal, skalaMaks, pembulatan) : parseFloat(n) || 0;
+					const finalNilai = modePenilaian === 'jumlah_benar'
+						? Number(calcNilaiFromBenar(b, safeTotalSoal, safeSkalaMaks, pembulatan))
+						: clampScore(Number(n), 0, 100);
 					const finalJumlahBenar = hasValidBenar ? parseFloat(b) : null;
 
 					if (existingIds.has(idSiswa)) {
@@ -525,14 +548,14 @@ export default function EditNilaiPage() {
 									</div>
 									<div>
 										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase tracking-tight mb-1'>
-											Skala Target Nilai
+											Skala Target Nilai (1–100)
 										</label>
 										<input
 											type='number'
-											min='10'
-											max='1000'
+											min='1'
+											max='100'
 											value={skalaMaks}
-											onChange={(e) => setSkalaMaks(e.target.value)}
+											onChange={(e) => handleSkalaMaksChange(e.target.value)}
 											onWheel={(e) => e.target.blur()}
 											className='w-full px-3 py-2 border-2 border-[#0D0D0D] font-black text-lg text-center bg-white shadow-[2px_2px_0px_0px_#0D0D0D] outline-none'
 											placeholder='100'
@@ -758,7 +781,7 @@ export default function EditNilaiPage() {
 													value={nilaiVal}
 													onChange={(e) => {
 														const value = e.target.value;
-														if (value === '' || (parseInt(value) >= 0 && parseInt(value) <= 100)) {
+														if (value === '' || (parseFloat(value) >= 0 && parseFloat(value) <= 100)) {
 															handleNilaiChange(siswa.id, value);
 														}
 													}}

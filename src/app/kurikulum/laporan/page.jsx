@@ -10,10 +10,13 @@ import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
 import { getTodayDateString } from '@/lib/dateUtils';
 import { normStatus } from '@/lib/absensiUtils';
+import { buildCategorizedAssignments, calculateStudentGradesList, isNonAcademicTask } from '@/lib/penilaianUtils';
 import { createClient } from '@/utils/supabase/client';
 
 export default function KurikulumLaporanPage() {
-	const { tahunAjarAktif, semesterAktif } = useAcademic();
+	const { tahunAjar, semester, tahunAjarAktif, semesterAktif } = useAcademic();
+	const activeTahunAjar = tahunAjar || tahunAjarAktif || '2026/2027';
+	const activeSemester = parseInt(semester || semesterAktif || 1, 10);
 	const [activeTab, setActiveTab] = useState('absensi'); // 'absensi' | 'nilai' | 'jurnal'
 	const [loading, setLoading] = useState(true);
 
@@ -64,9 +67,9 @@ export default function KurikulumLaporanPage() {
 		fetchInitial();
 	}, []);
 
-	// Fetch Rekap Data whenever selectedKelas or activeTab changes
+	// Fetch Rekap Data whenever selectedKelas, selectedMapel, activeTab, or periode changes
 	useEffect(() => {
-		if (!selectedKelas) return;
+		if (!selectedKelas || !activeTahunAjar || !activeSemester) return;
 
 		const fetchRekap = async () => {
 			try {
@@ -81,11 +84,13 @@ export default function KurikulumLaporanPage() {
 						.eq('status', 'Aktif')
 						.order('nama_lengkap', { ascending: true });
 
-					// 2. Ambil sesi absensi harian kelas
+					// 2. Ambil sesi absensi harian kelas sesuai periode aktif
 					const { data: sessions } = await supabase
 						.from('absensi_harian')
 						.select('sesi_id, tanggal')
-						.eq('kelas', selectedKelas);
+						.eq('kelas', selectedKelas)
+						.eq('tahun_ajar', activeTahunAjar)
+						.eq('semester', activeSemester);
 
 					const sesiIds = (sessions || []).map((s) => s.sesi_id);
 					let details = [];
@@ -132,13 +137,22 @@ export default function KurikulumLaporanPage() {
 						.eq('status', 'Aktif')
 						.order('nama_lengkap', { ascending: true });
 
-					// 2. Ambil tugas nilai untuk kelas ini
-					const { data: tasks } = await supabase
+					// 2. Ambil seluruh tugas akademik kelas ini sesuai periode & opsional mapel
+					let tasksQuery = supabase
 						.from('nilai_tugas')
-						.select('tugas_id, kategori, type, mapel, tanggal')
-						.eq('kelas', selectedKelas);
+						.select('tugas_id, kategori, type, deskripsi, mapel, tanggal, tahun_ajar, semester')
+						.eq('kelas', selectedKelas)
+						.eq('tahun_ajar', activeTahunAjar)
+						.eq('semester', activeSemester);
 
-					const tugasIds = (tasks || []).map((t) => t.tugas_id);
+					if (selectedMapel && selectedMapel !== 'Semua') {
+						tasksQuery = tasksQuery.eq('mapel', selectedMapel);
+					}
+
+					const { data: tasksRaw } = await tasksQuery;
+					const academicTasks = (tasksRaw || []).filter((t) => !isNonAcademicTask(t));
+
+					const tugasIds = academicTasks.map((t) => t.tugas_id).filter(Boolean);
 					let allNilai = [];
 					if (tugasIds.length > 0) {
 						const { data: nData } = await supabase
@@ -148,77 +162,57 @@ export default function KurikulumLaporanPage() {
 						allNilai = nData || [];
 					}
 
-					const taskMap = {};
-					(tasks || []).forEach((t) => {
-						taskMap[t.tugas_id] = t;
+					// Kelompokkan tugas per mapel dan hitung dengan Aturan Dua Tingkat (Formatif 50%, Sumatif 25%, SAS 25%)
+					const tasksByMapel = new Map();
+					academicTasks.forEach((t) => {
+						const mName = t.mapel || 'Tanpa Mapel';
+						if (!tasksByMapel.has(mName)) tasksByMapel.set(mName, []);
+						tasksByMapel.get(mName).push(t);
 					});
 
-					const mapped = (siswaData || []).map((s) => {
-						const studentScores = allNilai.filter((n) => String(n.siswa_id) === String(s.id));
-						let tugasScores = [];
-						let utsScores = [];
-						let uasScores = [];
-						let allScores = [];
+					const activeStudentIds = (siswaData || []).map((s) => s.id);
+					const mapelNames = Array.from(tasksByMapel.keys()).sort((a, b) => a.localeCompare(b, 'id'));
+					const mappedRows = [];
 
-						studentScores.forEach((n) => {
-							const val = parseFloat(n.nilai);
-							if (!isNaN(val)) {
-								allScores.push(val);
-								const t = taskMap[n.tugas_id];
-								const typeLower = (t?.type || '').toLowerCase();
-								const titleLower = (t?.kategori || '').toLowerCase();
+					mapelNames.forEach((mName) => {
+						const groupTasks = tasksByMapel.get(mName) || [];
+						const groupTaskIds = new Set(groupTasks.map((t) => t.tugas_id));
+						const groupScores = allNilai.filter((n) => groupTaskIds.has(n.tugas_id));
 
-								if (
-									typeLower === 'formatif' ||
-									typeLower === 'harian' ||
-									titleLower.includes('formatif') ||
-									titleLower.includes('tugas')
-								) {
-									tugasScores.push(val);
-								} else if (
-									typeLower === 'sumatif' ||
-									typeLower === 'pts' ||
-									typeLower === 'uts' ||
-									typeLower === 'sts' ||
-									titleLower.includes('sts') ||
-									titleLower.includes('uts') ||
-									titleLower.includes('pts')
-								) {
-									utsScores.push(val);
-								} else if (
-									typeLower === 'sas' ||
-									typeLower === 'uas' ||
-									typeLower === 'pas' ||
-									titleLower.includes('sas') ||
-									titleLower.includes('pas') ||
-									titleLower.includes('uas')
-								) {
-									uasScores.push(val);
-								}
-							}
+						const assignments = buildCategorizedAssignments(groupTasks, groupScores, { activeStudentIds });
+						const calculated = calculateStudentGradesList({
+							siswaList: (siswaData || []).map((s) => ({
+								siswa_id: s.id,
+								nama_lengkap: s.nama_lengkap,
+								nis: s.nis,
+							})),
+							assignments,
+							bobot: { harian: 50, sumatif: 25, uas: 25 },
+							calcMethod: 'persentase',
+							convertConfig: { useConversion: false },
+							countMissingAsZero: true,
 						});
 
-						const avgAll = allScores.length > 0 ? (allScores.reduce((a, b) => a + b, 0) / allScores.length).toFixed(1) : '-';
-						const avgTugas = tugasScores.length > 0 ? (tugasScores.reduce((a, b) => a + b, 0) / tugasScores.length).toFixed(1) : '-';
-						const avgUts = utsScores.length > 0 ? (utsScores.reduce((a, b) => a + b, 0) / utsScores.length).toFixed(1) : '-';
-						const avgUas = uasScores.length > 0 ? (uasScores.reduce((a, b) => a + b, 0) / uasScores.length).toFixed(1) : '-';
-
-						return {
-							nama_siswa: s.nama_lengkap,
-							mapel: 'Semua Mapel',
-							nilai_tugas: avgTugas,
-							nilai_uts: avgUts,
-							nilai_uas: avgUas,
-							nilai_akhir: avgAll,
-						};
+						calculated.forEach((st) => {
+							mappedRows.push({
+								nama_siswa: st.nama_lengkap,
+								mapel: mName,
+								nilai_tugas: st.harian !== null ? st.harian.toFixed(1) : '-',
+								nilai_uts: st.sumatif !== null ? st.sumatif.toFixed(1) : '-',
+								nilai_uas: st.uas !== null ? st.uas.toFixed(1) : '-',
+								nilai_akhir: st.finalOrig.toFixed(1),
+							});
+						});
 					});
 
-					setRekapNilai(mapped);
+					setRekapNilai(mappedRows);
 				} else if (activeTab === 'jurnal') {
 					const { data: journals } = await supabase
 						.from('jurnal')
 						.select('*, users!jurnal_guru_id_fkey(nama_lengkap, username)')
 						.eq('kelas', selectedKelas)
+						.eq('tahun_ajar', activeTahunAjar)
+						.eq('semester', activeSemester)
 						.order('tanggal', { ascending: false });
 
 					setRekapJurnal(journals || []);
@@ -229,7 +223,7 @@ export default function KurikulumLaporanPage() {
 		};
 
 		fetchRekap();
-	}, [selectedKelas, activeTab]);
+	}, [selectedKelas, selectedMapel, activeTab, activeTahunAjar, activeSemester]);
 
 	// Cetak PDF Laporan
 	const handlePrintPDF = () => {
@@ -249,7 +243,7 @@ export default function KurikulumLaporanPage() {
 
 			doc.setFont('helvetica', 'normal');
 			doc.setFontSize(9);
-			doc.text(`Tahun Ajaran: ${tahunAjarAktif || '2026/2027'} | Semester: ${semesterAktif || '1'} | Tanggal Cetak: ${todayStr}`, 105, 54, { align: 'center' });
+			doc.text(`Tahun Ajaran: ${activeTahunAjar} | Semester: ${activeSemester} | Tanggal Cetak: ${todayStr}`, 105, 54, { align: 'center' });
 
 			if (activeTab === 'absensi') {
 				const body = (Array.isArray(rekapAbsensi) ? rekapAbsensi : []).map((s, idx) => [
@@ -370,18 +364,36 @@ export default function KurikulumLaporanPage() {
 					</button>
 				</div>
 
-				<div className='flex items-center gap-2 w-full md:w-auto'>
-					<label className='text-xs font-black uppercase shrink-0'>Pilih Rombel:</label>
-					<select
-						value={selectedKelas}
-						onChange={(e) => setSelectedKelas(e.target.value)}
-						className='px-3.5 py-2 border-2 border-black rounded-xl text-xs font-bold bg-[#FFFDF0] focus:outline-none'>
-						{kelasList.map((k) => (
-							<option key={k.id} value={k.nama_kelas}>
-								{k.nama_kelas}
-							</option>
-						))}
-					</select>
+				<div className='flex flex-wrap items-center gap-3 w-full md:w-auto'>
+					<div className='flex items-center gap-2'>
+						<label className='text-xs font-black uppercase shrink-0'>Pilih Rombel:</label>
+						<select
+							value={selectedKelas}
+							onChange={(e) => setSelectedKelas(e.target.value)}
+							className='px-3.5 py-2 border-2 border-black rounded-xl text-xs font-bold bg-[#FFFDF0] focus:outline-none'>
+							{kelasList.map((k) => (
+								<option key={k.id} value={k.nama_kelas}>
+									{k.nama_kelas}
+								</option>
+							))}
+						</select>
+					</div>
+					{activeTab === 'nilai' && (
+						<div className='flex items-center gap-2'>
+							<label className='text-xs font-black uppercase shrink-0'>Mapel:</label>
+							<select
+								value={selectedMapel}
+								onChange={(e) => setSelectedMapel(e.target.value)}
+								className='px-3.5 py-2 border-2 border-black rounded-xl text-xs font-bold bg-[#FFFDF0] focus:outline-none'>
+								<option value='Semua'>Semua Mapel</option>
+								{mapelList.map((m) => (
+									<option key={m.id} value={m.mapel}>
+										{m.mapel}
+									</option>
+								))}
+							</select>
+						</div>
+					)}
 				</div>
 			</div>
 

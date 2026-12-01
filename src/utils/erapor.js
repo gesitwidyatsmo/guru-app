@@ -2,6 +2,13 @@
  * Helper & Utility Functions untuk Modul E-Rapor (Kurikulum Merdeka)
  * SMP IT Tebuireng 4 Al-Ishlah
  */
+import {
+	isEkskulMapel,
+	isMatchingEkskulMapel,
+	getOfficialEkskulName,
+	getPredikatFromNilai,
+	getDefaultNarasiEkskul,
+} from '@/lib/eraporEkskulUtils';
 
 /**
  * Ekstrak tingkat kelas dari nama rombel (misal: "VII.A" -> 7, "VIII.B" -> 8, "IX.C" -> 9)
@@ -17,6 +24,57 @@ export function extractTingkat(namaKelas = '') {
 	if (clean.includes('8')) return 8;
 	if (clean.includes('9')) return 9;
 	return 7;
+}
+
+export function extractTingkatRoman(namaKelas = '') {
+	const num = extractTingkat(namaKelas);
+	if (num === 8) return 'VIII';
+	if (num === 9) return 'IX';
+	return 'VII';
+}
+
+export const DEFAULT_KKTP_BY_TINGKAT = { VII: 70, VIII: 72, IX: 75 };
+
+/**
+ * Mengambil nilai KKM / KKTP resmi dari kurikulum_kktp berdasarkan mapel, jenjang, dan periode.
+ */
+export async function getKKTPForMapel(supabase, { mapelId, namaKelas, tahunAjaran, semester }) {
+	const tingkat = extractTingkatRoman(namaKelas);
+	const fallbackKkm = DEFAULT_KKTP_BY_TINGKAT[tingkat] || 75;
+	if (!mapelId || !namaKelas) {
+		return { kkm: fallbackKkm, kkmSource: 'Standar Sekolah', tingkat };
+	}
+
+	if (tahunAjaran && semester) {
+		const { data: exactRows } = await supabase
+			.from('kurikulum_kktp')
+			.select('nilai_kktp')
+			.eq('mapel_id', mapelId)
+			.eq('tingkat_kelas', tingkat)
+			.eq('tahun_ajar_id', tahunAjaran)
+			.eq('semester', parseInt(semester, 10))
+			.limit(1);
+
+		const row = exactRows?.[0];
+		if (row && row.nilai_kktp !== null && !isNaN(Number(row.nilai_kktp))) {
+			return { kkm: Number(row.nilai_kktp), kkmSource: `Kurikulum (Kelas ${tingkat})`, tingkat };
+		}
+	}
+
+	const { data: fallbackRows } = await supabase
+		.from('kurikulum_kktp')
+		.select('nilai_kktp')
+		.eq('mapel_id', mapelId)
+		.eq('tingkat_kelas', tingkat)
+		.order('updated_at', { ascending: false })
+		.limit(1);
+
+	const fb = fallbackRows?.[0];
+	if (fb && fb.nilai_kktp !== null && !isNaN(Number(fb.nilai_kktp))) {
+		return { kkm: Number(fb.nilai_kktp), kkmSource: `Kurikulum (Kelas ${tingkat})`, tingkat };
+	}
+
+	return { kkm: fallbackKkm, kkmSource: `Standar Jenjang (Kelas ${tingkat})`, tingkat };
 }
 
 /**
@@ -194,4 +252,185 @@ export async function checkClassLock(supabase, { kelasId, kelas_id, tahunAjaran,
 	}
 
 	return { isLocked: false, isGlobal: false, lockedByName: '' };
+}
+
+/**
+ * Ambil data siswa dengan progressive column fallback apabila kolom opsional
+ * (mis. `nisn` atau `nomor_absen`) belum dimigrasi di database Supabase live
+ * (PostgreSQL SQLSTATE 42703 / undefined_column).
+ *
+ * @param {object} supabase - Instance Supabase client atau admin client
+ * @param {object} [options]
+ * @param {string|null} [options.kelasNama=null] - Filter nama kelas (`eq('kelas', kelasNama)` jika diisi)
+ * @param {string|null} [options.status='Aktif'] - Filter status siswa (`null` untuk tanpa filter status)
+ * @param {string[]} [options.columns=['id', 'nis', 'nisn', 'nama_lengkap']] - Daftar kolom yang diminta
+ * @param {string[]} [options.optionalColumns=['nisn', 'nomor_absen']] - Kolom opsional yang aman di-drop bila belum ada di DB
+ * @param {boolean} [options.orderByAbsen=false] - Urutkan berdasarkan `nomor_absen` lalu `nama_lengkap`
+ * @returns {Promise<{ data: Array|null, error: object|null, hasNomorAbsen: boolean }>}
+ */
+export async function fetchSiswaSafe(supabase, options = {}) {
+	const {
+		kelasNama = null,
+		status = 'Aktif',
+		columns = ['id', 'nis', 'nisn', 'nama_lengkap'],
+		optionalColumns = ['nisn', 'nomor_absen'],
+		orderByAbsen = false,
+	} = options;
+
+	let activeCols = [...columns];
+	let useAbsenOrder = Boolean(orderByAbsen && activeCols.includes('nomor_absen'));
+	let hasNomorAbsen = activeCols.includes('nomor_absen');
+
+	// Retry hanya selama masih ada kolom opsional yang bisa diturunkan bila error 42703
+	const maxAttempts = optionalColumns.length + 2;
+	for (let attempt = 0; attempt < maxAttempts; attempt++) {
+		let query = supabase.from('siswa').select(activeCols.join(', '));
+		if (kelasNama) {
+			query = query.eq('kelas', kelasNama);
+		}
+		if (status) {
+			query = query.eq('status', status);
+		}
+		if (useAbsenOrder) {
+			query = query.order('nomor_absen', { ascending: true, nullsFirst: false });
+		}
+		query = query.order('nama_lengkap', { ascending: true });
+
+		const { data, error } = await query;
+		if (!error) {
+			return { data: data || [], error: null, hasNomorAbsen };
+		}
+
+		const msg = String(error.message || '');
+		const isMissingColError =
+			error.code === '42703' ||
+			/does not exist/i.test(msg) ||
+			/could not find the .* column/i.test(msg);
+
+		if (!isMissingColError) {
+			return { data: null, error, hasNomorAbsen };
+		}
+
+		const remainingOpts = optionalColumns.filter((col) => activeCols.includes(col));
+		if (remainingOpts.length === 0) {
+			return { data: null, error, hasNomorAbsen: false };
+		}
+
+		const matchedOpt = remainingOpts.find((col) =>
+			new RegExp(`(?:^|[^a-zA-Z0-9_])${col}(?:[^a-zA-Z0-9_]|$)`, 'i').test(msg)
+		);
+
+		const colsToDrop = matchedOpt ? [matchedOpt] : remainingOpts;
+		activeCols = activeCols.filter((c) => !colsToDrop.includes(c));
+		if (colsToDrop.includes('nomor_absen')) {
+			useAbsenOrder = false;
+			hasNomorAbsen = false;
+		}
+	}
+
+	return { data: [], error: null, hasNomorAbsen: false };
+}
+
+/**
+ * Komparator peringkat siswa seragam untuk Leger dan Juara Kelas E-Rapor.
+ * Mengutamakan rata-rata tertinggi, lalu total nilai tertinggi, lalu urutan abjad nama.
+ *
+ * @param {{ rata_rata?: number, total_nilai?: number, nama_lengkap?: string }} a
+ * @param {{ rata_rata?: number, total_nilai?: number, nama_lengkap?: string }} b
+ * @returns {number}
+ */
+export function compareStudentRanking(a, b) {
+	const avgDiff = (Number(b?.rata_rata) || 0) - (Number(a?.rata_rata) || 0);
+	if (Math.abs(avgDiff) > 1e-6) return avgDiff;
+	const totalDiff = (Number(b?.total_nilai) || 0) - (Number(a?.total_nilai) || 0);
+	if (Math.abs(totalDiff) > 1e-6) return totalDiff;
+	return String(a?.nama_lengkap || '').localeCompare(String(b?.nama_lengkap || ''), 'id');
+}
+
+/**
+ * Menyinkronkan nilai akhir kuantitatif ke tabel `rapor_ekstrakurikuler`
+ * apabila mata pelajaran bertipe Ekstrakurikuler (`kelompok === 'Ekskul'`).
+ */
+export async function syncEkskulFromKuantitatif(
+	supabase,
+	{ kelasId, mapelId, semester, tahunAjaran, grades = [] }
+) {
+	if (!kelasId || !mapelId || !Array.isArray(grades) || grades.length === 0) return;
+
+	const { data: mapelInfo } = await supabase
+		.from('mapel')
+		.select('id, mapel, nama_resmi, kelompok')
+		.eq('id', mapelId)
+		.maybeSingle();
+
+	if (!(mapelInfo?.kelompok === 'Ekskul' || isEkskulMapel(mapelId, mapelInfo))) {
+		return;
+	}
+
+	const semNum = parseInt(semester, 10) || 1;
+	const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapelId, mapelInfo);
+	const validGrades = grades.filter(
+		(g) => g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir)
+	);
+	if (validGrades.length === 0) return;
+
+	const siswaIds = validGrades.map((g) => g.siswa_id).filter(Boolean);
+	const { data: existingRows } = await supabase
+		.from('rapor_ekstrakurikuler')
+		.select('id, siswa_id, nama_ekskul, keterangan')
+		.in('siswa_id', siswaIds)
+		.eq('kelas_id', kelasId)
+		.eq('semester', semNum)
+		.eq('tahun_ajaran', tahunAjaran);
+
+	const existingByStudent = new Map();
+	(existingRows || []).forEach((row) => {
+		if (!isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId)) return;
+		if (!existingByStudent.has(row.siswa_id)) {
+			existingByStudent.set(row.siswa_id, row);
+		}
+	});
+
+	const nowIso = new Date().toISOString();
+	const toInsert = [];
+	const updatePromises = [];
+
+	for (const g of validGrades) {
+		const numScore = parseFloat(g.nilai_akhir);
+		const pred = getPredikatFromNilai(numScore);
+		const existingEks = existingByStudent.get(g.siswa_id);
+		const ket =
+			g.deskripsi?.trim() ||
+			(existingEks?.keterangan && existingEks.keterangan !== '-' ? existingEks.keterangan : '') ||
+			getDefaultNarasiEkskul(mapelId, pred) ||
+			'-';
+
+		if (existingEks) {
+			updatePromises.push(
+				supabase
+					.from('rapor_ekstrakurikuler')
+					.update({
+						nama_ekskul: ekskulName,
+						predikat: pred,
+						keterangan: ket,
+						updated_at: nowIso,
+					})
+					.eq('id', existingEks.id)
+			);
+		} else {
+			toInsert.push({
+				siswa_id: g.siswa_id,
+				kelas_id: kelasId,
+				semester: semNum,
+				tahun_ajaran: tahunAjaran,
+				nama_ekskul: ekskulName,
+				predikat: pred,
+				keterangan: ket,
+				updated_at: nowIso,
+			});
+		}
+	}
+
+	if (updatePromises.length > 0) await Promise.all(updatePromises);
+	if (toInsert.length > 0) await supabase.from('rapor_ekstrakurikuler').insert(toInsert);
 }

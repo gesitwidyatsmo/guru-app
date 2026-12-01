@@ -10,13 +10,24 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { DEFAULT_PROFIL_SEKOLAH, drawKopSuratPDF } from '@/lib/pdfKopSurat';
 import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
+import {
+	buildCategorizedAssignments,
+	calculateStudentGradesList,
+	getActiveGradedScoreRows,
+	getTaskDisplayTitle,
+	isNonAcademicTask,
+	isOnlineTaskId,
+	isValidScore,
+} from '@/lib/penilaianUtils';
+import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
 
 export default function KurikulumPenilaianPage() {
-	const { tahunAjarAktif, semesterAktif } = useAcademic();
+	const { tahunAjar, semester, tahunAjarAktif, semesterAktif } = useAcademic();
 	const [tasks, setTasks] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
 	const [siswaList, setSiswaList] = useState([]);
+	const [kktpList, setKktpList] = useState([]);
 	const [schoolProfile, setSchoolProfile] = useState(DEFAULT_PROFIL_SEKOLAH);
 	const [loading, setLoading] = useState(true);
 
@@ -26,20 +37,24 @@ export default function KurikulumPenilaianPage() {
 	const [searchQuery, setSearchQuery] = useState('');
 
 	useEffect(() => {
+		if (!tahunAjar || !semester) return;
 		const fetchPenilaianData = async () => {
 			try {
 				setLoading(true);
 				const supabase = createClient();
 
-				const [resTasks, resKelas, resMapel, resSiswa, resProfil] = await Promise.all([
+				const [resTasks, resKelas, resMapel, resSiswa, resProfil, resKktp] = await Promise.all([
 					supabase
 						.from('nilai_tugas')
 						.select('*, users!nilai_tugas_guru_id_fkey(nama_lengkap, username), nilai_siswa(id, nilai, siswa_id, nama_siswa)')
+						.eq('tahun_ajar', tahunAjar)
+						.eq('semester', semester)
 						.order('tanggal', { ascending: false }),
 					supabase.from('kelas').select('id, nama_kelas').order('nama_kelas', { ascending: true }),
 					supabase.from('mapel').select('id, mapel').order('mapel', { ascending: true }),
 					supabase.from('siswa').select('id, nama_lengkap, nis, kelas, status').eq('status', 'Aktif').order('nama_lengkap', { ascending: true }),
 					fetch('/api/settings?key=profil_sekolah').catch(() => ({ ok: false })),
+					fetch(`/api/kktp?tahun_ajar=${encodeURIComponent(tahunAjar)}&semester=${semester}`).catch(() => ({ ok: false })),
 				]);
 
 				setTasks(resTasks.data || []);
@@ -57,6 +72,10 @@ export default function KurikulumPenilaianPage() {
 						setSchoolProfile({ ...DEFAULT_PROFIL_SEKOLAH, ...pData.value });
 					}
 				}
+				if (resKktp && resKktp.ok) {
+					const kktpData = await resKktp.json();
+					setKktpList(Array.isArray(kktpData) ? kktpData : []);
+				}
 			} catch (err) {
 				console.error('Gagal memuat rekap nilai:', err);
 				Swal.fire('Terjadi Kesalahan', 'Gagal memuat data penilaian.', 'error');
@@ -66,7 +85,33 @@ export default function KurikulumPenilaianPage() {
 		};
 
 		fetchPenilaianData();
-	}, []);
+	}, [tahunAjar, semester]);
+
+	// Peta KKTP dinamis berdasarkan mapel + tingkat kelas
+	const kktpMap = useMemo(() => {
+		const map = {};
+		kktpList.forEach((item) => {
+			const tingkat = String(item.tingkat_kelas || '').toUpperCase().trim();
+			const val = Number(item.nilai_kktp);
+			if (!tingkat || Number.isNaN(val)) return;
+			if (item.mapel?.mapel) {
+				map[`${String(item.mapel.mapel).toLowerCase().trim()}_${tingkat}`] = val;
+			}
+			if (item.mapel_id) {
+				map[`${String(item.mapel_id).toLowerCase().trim()}_${tingkat}`] = val;
+			}
+		});
+		return map;
+	}, [kktpList]);
+
+	const activeTingkat = useMemo(() => extractTingkatRoman(filterKelas || ''), [filterKelas]);
+	const defaultKelasKKTP = DEFAULT_KKTP_BY_TINGKAT[activeTingkat] || 75;
+
+	const getMapelKKTP = (mapelObj) => {
+		const byName = mapelObj?.mapel ? kktpMap[`${String(mapelObj.mapel).toLowerCase().trim()}_${activeTingkat}`] : undefined;
+		const byId = mapelObj?.id ? kktpMap[`${String(mapelObj.id).toLowerCase().trim()}_${activeTingkat}`] : undefined;
+		return byId ?? byName ?? defaultKelasKKTP;
+	};
 
 	// Filter tasks list
 	const filteredTasks = useMemo(() => {
@@ -75,17 +120,58 @@ export default function KurikulumPenilaianPage() {
 			const matchMapel = filterMapel === 'Semua' || t.mapel === filterMapel;
 			const q = searchQuery.toLowerCase();
 			const matchQuery =
-				t.judul_tugas?.toLowerCase().includes(q) ||
+				t.deskripsi?.toLowerCase().includes(q) ||
+				t.kategori?.toLowerCase().includes(q) ||
 				t.mapel?.toLowerCase().includes(q) ||
 				t.users?.nama_lengkap?.toLowerCase().includes(q);
 			return matchKelas && matchMapel && matchQuery;
 		});
 	}, [tasks, filterKelas, filterMapel, searchQuery]);
 
-	// Leger Nilai Data Generation untuk kelas yang dipilih
+	// Leger Nilai Data Generation (Aturan Dua Tingkat: Tingkat 1 kosong=0 + Tingkat 2 bobot Formatif/Sumatif/SAS)
 	const legerData = useMemo(() => {
 		if (!filterKelas || filterKelas === 'Semua') return [];
 		const siswaInKelas = siswaList.filter((s) => s.kelas === filterKelas);
+		if (siswaInKelas.length === 0) return [];
+
+		const activeStudentIds = siswaInKelas.map((s) => s.id);
+		const scoresByStudentAndMapel = new Map();
+
+		mapelList.forEach((m) => {
+			const relevantTasks = tasks.filter(
+				(t) => t.kelas === filterKelas && t.mapel === m.mapel && !isNonAcademicTask(t)
+			);
+			if (relevantTasks.length === 0) return;
+
+			const relevantScores = [];
+			relevantTasks.forEach((t) => {
+				(t.nilai_siswa || []).forEach((ns) => {
+					if (ns?.siswa_id !== undefined && ns?.siswa_id !== null) {
+						relevantScores.push({
+							tugas_id: t.tugas_id,
+							siswa_id: String(ns.siswa_id),
+							nilai: ns.nilai,
+						});
+					}
+				});
+			});
+
+			const assignments = buildCategorizedAssignments(relevantTasks, relevantScores, { activeStudentIds });
+			const calculated = calculateStudentGradesList({
+				siswaList: siswaInKelas.map((s) => ({ siswa_id: s.id })),
+				assignments,
+				bobot: { harian: 50, sumatif: 25, uas: 25 },
+				calcMethod: 'persentase',
+				convertConfig: { useConversion: false },
+				countMissingAsZero: true,
+			});
+
+			const mapelScoreMap = new Map();
+			calculated.forEach((res) => {
+				mapelScoreMap.set(String(res.siswa_id), Math.round(res.finalOrig));
+			});
+			scoresByStudentAndMapel.set(m.mapel, mapelScoreMap);
+		});
 
 		return siswaInKelas.map((siswa, idx) => {
 			const nilaiPerMapel = {};
@@ -93,25 +179,15 @@ export default function KurikulumPenilaianPage() {
 			let mapelCount = 0;
 
 			mapelList.forEach((m) => {
-				// Cari tugas mapel ini di kelas ini
-				const relevantTasks = tasks.filter((t) => t.kelas === filterKelas && t.mapel === m.mapel);
-				const scores = [];
-
-				relevantTasks.forEach((t) => {
-					const scoreObj = (t.nilai_siswa || []).find((ns) => ns.siswa_id === siswa.id || ns.nama_siswa === siswa.nama_lengkap);
-					if (scoreObj && scoreObj.nilai !== null && scoreObj.nilai !== undefined) {
-						scores.push(Number(scoreObj.nilai));
-					}
-				});
-
-				if (scores.length > 0) {
-					const avg = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
-					nilaiPerMapel[m.mapel] = avg;
-					totalNilai += avg;
-					mapelCount += 1;
-				} else {
+				const mapelScoreMap = scoresByStudentAndMapel.get(m.mapel);
+				if (!mapelScoreMap) {
 					nilaiPerMapel[m.mapel] = '-';
+					return;
 				}
+				const avg = mapelScoreMap.get(String(siswa.id)) ?? 0;
+				nilaiPerMapel[m.mapel] = avg;
+				totalNilai += avg;
+				mapelCount += 1;
 			});
 
 			const rataRata = mapelCount > 0 ? (totalNilai / mapelCount).toFixed(1) : '-';
@@ -145,7 +221,8 @@ export default function KurikulumPenilaianPage() {
 			const ws = XLSX.utils.json_to_sheet(exportRows);
 			const wb = XLSX.utils.book_new();
 			XLSX.utils.book_append_sheet(wb, ws, `Leger_${filterKelas}`);
-			XLSX.writeFile(wb, `Leger_Nilai_${filterKelas}_${tahunAjarAktif || '2026-2027'}.xlsx`);
+			const taLabel = (tahunAjar || tahunAjarAktif || '2026-2027').replace(/\//g, '-');
+			XLSX.writeFile(wb, `Leger_Nilai_${filterKelas}_${taLabel}.xlsx`);
 
 			Swal.fire('Berhasil!', 'Leger nilai berhasil diekspor ke Excel.', 'success');
 		} catch (err) {
@@ -165,7 +242,7 @@ export default function KurikulumPenilaianPage() {
 
 			doc.setFont('helvetica', 'normal');
 			doc.setFontSize(10);
-			doc.text(`Tahun Ajaran: ${tahunAjarAktif || '2026/2027'} | Semester: ${semesterAktif || '1'} | KKM/KKTP: 75.00`, 148, 54, { align: 'center' });
+			doc.text(`Tahun Ajaran: ${tahunAjar || tahunAjarAktif || '2026/2027'} | Semester: ${semester || semesterAktif || '1'} | Acuan KKTP Standar: ${defaultKelasKKTP}`, 148, 54, { align: 'center' });
 
 			const head = [['No', 'NIS', 'Nama Siswa', ...mapelList.map((m) => m.mapel), 'Rata2']];
 			const body = legerData.map((row) => [
@@ -282,16 +359,31 @@ export default function KurikulumPenilaianPage() {
 										</tr>
 									) : (
 										filteredTasks.map((t, idx) => {
-											const scoredCount = (t.nilai_siswa || []).filter((ns) => ns.nilai !== null && ns.nilai !== undefined).length;
-											const totalScores = (t.nilai_siswa || []).reduce((acc, curr) => acc + (Number(curr.nilai) || 0), 0);
+											const activeClassIds = siswaList
+												.filter((s) => s.kelas === t.kelas)
+												.map((s) => String(s.id));
+											const hasSiswaMaster = siswaList.length > 0;
+											const uniqueActiveScores = getActiveGradedScoreRows(
+												t.nilai_siswa || [],
+												hasSiswaMaster ? activeClassIds : null
+											);
+											const scoredCount = uniqueActiveScores.length;
+											const activeTotal = activeClassIds.length;
+											const totalScores = uniqueActiveScores.reduce((acc, curr) => acc + Number(curr.nilai), 0);
 											const avgScore = scoredCount > 0 ? (totalScores / scoredCount).toFixed(1) : '-';
+											const isOnline = isOnlineTaskId(t.tugas_id);
+											const taskTitle = getTaskDisplayTitle(t, '-');
 
 											return (
 												<tr key={t.tugas_id || t.id || idx} className='hover:bg-amber-50/60 transition-colors'>
 													<td className='py-3 px-3 font-mono font-bold'>{t.tanggal}</td>
 													<td className='py-3 px-3'>
-														<span className='font-black text-black block'>{t.judul_tugas || t.kategori}</span>
-														<span className='text-[10px] text-gray-500 uppercase font-mono'>{t.type ? `${t.type} • ` : ''}{t.kategori || 'Tugas'}</span>
+														<span className='font-black text-black block'>{taskTitle}</span>
+														<span className='text-[10px] text-gray-500 uppercase font-mono'>
+															{isOnline
+																? `Tugas Online • ${t.type || t.kategori || 'Tugas'}`
+																: `${t.type ? `${t.type} • ` : ''}${t.deskripsi || t.kategori || 'Tugas'}`}
+														</span>
 													</td>
 													<td className='py-3 px-3'>
 														<span className='px-2 py-0.5 bg-sky-100 border border-sky-400 rounded text-sky-950 font-black inline-block mr-1'>
@@ -306,7 +398,7 @@ export default function KurikulumPenilaianPage() {
 													</td>
 													<td className='py-3 px-3'>
 														<span className='px-2.5 py-1 bg-yellow-200 border border-black rounded-lg text-xs font-black'>
-															{scoredCount} Siswa
+															{hasSiswaMaster ? `${scoredCount}/${activeTotal} Siswa` : `${scoredCount} Siswa`}
 														</span>
 													</td>
 													<td className='py-3 px-3'>
@@ -385,10 +477,12 @@ export default function KurikulumPenilaianPage() {
 												<td className='py-2.5 px-2.5 font-black text-black'>{row.nama}</td>
 												{mapelList.map((m, mIdx) => {
 													const score = row.nilaiPerMapel[m.mapel];
-													const isBelow = score !== '-' && Number(score) < 75;
+													const mapelKktp = getMapelKKTP(m);
+													const isBelow = score !== '-' && Number(score) < mapelKktp;
 													return (
 														<td
 															key={m.id || m.mapel || mIdx}
+															title={score !== '-' ? `KKTP ${m.mapel}: ${mapelKktp}` : undefined}
 															className={`py-2.5 px-2 text-center font-mono ${
 																isBelow ? 'text-rose-600 font-black bg-rose-50' : 'text-gray-800'
 															}`}>

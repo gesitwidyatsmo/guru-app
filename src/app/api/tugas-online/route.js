@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
 
 const getAuthData = (request) => {
 	const role = request.headers.get('x-user-role');
@@ -120,11 +121,30 @@ export async function DELETE(request) {
 
 		const supabase = await createClient();
 
-		// Optional: auth check if they can delete (The original didn't check ownership for delete, just id existence)
-		const { data: rowToDelete, error: fetchError } = await supabase.from('tugas_online').select('id').eq('id', id).single();
+		const { data: rowToDelete, error: fetchError } = await supabase
+			.from('tugas_online')
+			.select('id, pin, created_by')
+			.eq('id', id)
+			.single();
 		if (fetchError || !rowToDelete) return NextResponse.json({ error: 'Tugas tidak ditemukan' }, { status: 404 });
 
-		const { error: deleteError } = await supabase.from('tugas_online').delete().eq('id', id);
+		const isPrivileged = auth.role === 'Admin' || auth.role === 'Kurikulum';
+		const isOwner =
+			rowToDelete.created_by &&
+			(rowToDelete.created_by === auth.id || rowToDelete.created_by === auth.name);
+		if (!isPrivileged && !isOwner) {
+			return NextResponse.json({ error: 'Forbidden: Anda tidak berhak menghapus tugas ini' }, { status: 403 });
+		}
+
+		// Bersihkan data nilai tersinkronisasi dan pengumpulan terkait PIN ini
+		if (rowToDelete.pin) {
+			const pinUpper = String(rowToDelete.pin).toUpperCase();
+			await supabaseAdmin.from('nilai_siswa').delete().like('tugas_id', `TGS-ONLINE-${pinUpper}-%`);
+			await supabaseAdmin.from('nilai_tugas').delete().like('tugas_id', `TGS-ONLINE-${pinUpper}-%`);
+			await supabaseAdmin.from('pengumpulan_tugas').delete().eq('pin', pinUpper);
+		}
+
+		const { error: deleteError } = await supabaseAdmin.from('tugas_online').delete().eq('id', id);
 		if (deleteError) throw deleteError;
 
 		return NextResponse.json({ message: 'Tugas berhasil dihapus' }, { status: 200 });
@@ -148,10 +168,31 @@ export async function PUT(request) {
 
 		const supabase = await createClient();
 
-		const { data: rowToUpdate, error: fetchError } = await supabase.from('tugas_online').select('id').eq('id', id).single();
+		const { data: rowToUpdate, error: fetchError } = await supabase
+			.from('tugas_online')
+			.select('id, pin, soal, created_by')
+			.eq('id', id)
+			.single();
 		if (fetchError || !rowToUpdate) return NextResponse.json({ error: 'Tugas tidak ditemukan' }, { status: 404 });
 
-		const finalSoal = typeof soal === 'object' && soal !== null ? { ...soal, kategori: kategori || 'Formatif', type: type || 'Tugas Online' } : soal;
+		const isPrivileged = auth.role === 'Admin' || auth.role === 'Kurikulum';
+		const isOwner =
+			rowToUpdate.created_by &&
+			(rowToUpdate.created_by === auth.id || rowToUpdate.created_by === auth.name);
+		if (!isPrivileged && !isOwner) {
+			return NextResponse.json({ error: 'Forbidden: Anda tidak berhak mengubah tugas ini' }, { status: 403 });
+		}
+
+		let existingParsedSoal = null;
+		try {
+			existingParsedSoal = typeof rowToUpdate.soal === 'string' ? JSON.parse(rowToUpdate.soal) : rowToUpdate.soal;
+		} catch (e) {}
+
+		const preservedKategori = kategori || existingParsedSoal?.kategori || 'Formatif';
+		const preservedType = type || existingParsedSoal?.type || 'Tugas Online';
+		const finalSoal = typeof soal === 'object' && soal !== null
+			? { ...soal, kategori: preservedKategori, type: preservedType }
+			: soal;
 
 		const updates = {
 			judul: judul,
@@ -161,8 +202,22 @@ export async function PUT(request) {
 			soal: finalSoal,
 		};
 
-		const { error: updateError } = await supabase.from('tugas_online').update(updates).eq('id', id);
+		const { error: updateError } = await supabaseAdmin.from('tugas_online').update(updates).eq('id', id);
 		if (updateError) throw updateError;
+
+		// Sinkronkan perubahan judul/mapel/kategori ke header nilai_tugas terkait
+		if (rowToUpdate.pin) {
+			const pinUpper = String(rowToUpdate.pin).toUpperCase();
+			await supabaseAdmin
+				.from('nilai_tugas')
+				.update({
+					deskripsi: judul,
+					mapel: mapel || '',
+					kategori: preservedKategori,
+					type: preservedType,
+				})
+				.like('tugas_id', `TGS-ONLINE-${pinUpper}-%`);
+		}
 
 		return NextResponse.json({ message: 'Tugas berhasil diperbarui' }, { status: 200 });
 	} catch (error) {

@@ -5,11 +5,14 @@ import { useParams, useRouter } from 'next/navigation';
 import Swal from 'sweetalert2';
 import * as XLSX from 'xlsx';
 import { createClient } from '@/utils/supabase/client';
+import { useAcademic } from '@/context/AcademicContext';
+import { buildCategorizedAssignments, calculateStudentGradesList } from '@/lib/penilaianUtils';
 
 export default function LaporanPage() {
 	const params = useParams();
 	const router = useRouter();
 	const { id } = params;
+	const { tahunAjar, semester } = useAcademic();
 
 	// State Data
 	const [kelasInfo, setKelasInfo] = useState(null);
@@ -29,6 +32,7 @@ export default function LaporanPage() {
 	const [loading, setLoading] = useState(true);
 
 	// State Settings Weights
+	const [countMissingAsZero, setCountMissingAsZero] = useState(true);
 	const [calcMethod, setCalcMethod] = useState('persentase'); // 'persentase' | 'sederhana'
 	const [bobot, setBobot] = useState({
 		harian: 50,
@@ -147,14 +151,21 @@ export default function LaporanPage() {
 					setSelectedMapel(mapelObjects[0].mapel);
 				}
 
-				// Fetch Poin Siswa di Kelas Ini
+				// Fetch Poin Siswa di Kelas Ini (tabel resmi: poin, terfilter periode aktif)
 				let poinMap = {};
-				const { data: dataPoin } = await supabase.from('poin_siswa').select('*').eq('kelas', namaKelas);
-				(dataPoin || []).forEach((p) => {
-					if (!poinMap[p.siswa_id]) poinMap[p.siswa_id] = { positif: 0, negatif: 0 };
-					if (p.tipe === 'positif') poinMap[p.siswa_id].positif += p.poin || 0;
-					if (p.tipe === 'negatif') poinMap[p.siswa_id].negatif += p.poin || 0;
-				});
+				const { data: siswaIdsRows } = await supabase.from('siswa').select('id').eq('kelas', namaKelas).eq('status', 'Aktif');
+				const activeIds = (siswaIdsRows || []).map((s) => s.id);
+				if (activeIds.length > 0) {
+					let poinQuery = supabase.from('poin').select('siswa_id, tipe, poin, tahun_ajar, semester').in('siswa_id', activeIds);
+					if (tahunAjar) poinQuery = poinQuery.eq('tahun_ajar', tahunAjar);
+					if (semester) poinQuery = poinQuery.eq('semester', parseInt(semester, 10));
+					const { data: dataPoin } = await poinQuery;
+					(dataPoin || []).forEach((p) => {
+						if (!poinMap[p.siswa_id]) poinMap[p.siswa_id] = { positif: 0, negatif: 0 };
+						if (p.tipe === 'positif') poinMap[p.siswa_id].positif += p.poin || 0;
+						if (p.tipe === 'negatif') poinMap[p.siswa_id].negatif += p.poin || 0;
+					});
+				}
 
 				// Fetch Siswa Aktif di Kelas Ini
 				const { data: dataSiswa } = await supabase.from('siswa').select('*').eq('kelas', namaKelas).eq('status', 'Aktif');
@@ -180,11 +191,14 @@ export default function LaporanPage() {
 		};
 
 		init();
-	}, [id]);
+	}, [id, tahunAjar, semester]);
 
-	// --- 2. Fetch Nilai when Mapel changes ---
+	const [tugasList, setTugasList] = useState([]);
+
+	// --- 2. Fetch Nilai & Daftar Tugas when Mapel / Periode changes ---
 	useEffect(() => {
 		if (!kelasInfo || !selectedMapel || !isAuthorized) {
+			setTugasList([]);
 			setNilaiList([]);
 			return;
 		}
@@ -198,6 +212,7 @@ export default function LaporanPage() {
 				if (currentUser?.role === 'Guru' && !isWaliKelas) {
 					const allowed = mapelList.map((m) => m.mapel);
 					if (!allowed.includes(selectedMapel)) {
+						setTugasList([]);
 						setNilaiList([]);
 						setLoading(false);
 						return;
@@ -205,43 +220,49 @@ export default function LaporanPage() {
 				}
 
 				const supabase = createClient();
-				let query = supabase.from('nilai_siswa').select(`
-					id,
-					tugas_id,
-					siswa_id,
-					nama_siswa,
-					nilai,
-					nilai_tugas!inner (
-						guru_id,
-						kategori,
-						type,
-						deskripsi,
-						kelas,
-						mapel,
-						tanggal
-					)
-				`).eq('nilai_tugas.kelas', namaKelas).eq('nilai_tugas.mapel', selectedMapel);
+				let tugasQuery = supabase
+					.from('nilai_tugas')
+					.select('tugas_id, guru_id, kategori, type, deskripsi, kelas, mapel, tanggal, tahun_ajar, semester')
+					.eq('kelas', namaKelas)
+					.eq('mapel', selectedMapel);
 
-				// Guru mapel biasa hanya dapat melihat tugas yang ia buat sendiri
-				if (currentUser?.role === 'Guru' && !isWaliKelas && currentUser?.id) {
-					query = query.eq('nilai_tugas.guru_id', currentUser.id);
+				if (tahunAjar) tugasQuery = tugasQuery.eq('tahun_ajar', tahunAjar);
+				if (semester) tugasQuery = tugasQuery.eq('semester', parseInt(semester, 10));
+
+				const { data: tugasRows, error: tErr } = await tugasQuery;
+				if (tErr) throw tErr;
+
+				const tList = tugasRows || [];
+				setTugasList(tList);
+
+				const tugasIds = tList.map((t) => t.tugas_id);
+				let rawData = [];
+				if (tugasIds.length > 0) {
+					const { data: scoreRows, error: sErr } = await supabase
+						.from('nilai_siswa')
+						.select('id, tugas_id, siswa_id, nama_siswa, nilai')
+						.in('tugas_id', tugasIds);
+					if (sErr) throw sErr;
+					rawData = scoreRows || [];
 				}
 
-				const { data: rawData, error } = await query;
-				if (error) throw error;
+				const tugasMap = {};
+				tList.forEach((t) => {
+					tugasMap[t.tugas_id] = t;
+				});
 
-				const formattedData = (rawData || []).map((row) => ({
+				const formattedData = rawData.map((row) => ({
 					id: row.id + '_' + row.siswa_id,
-					guru_id: row.nilai_tugas.guru_id || '',
+					guru_id: tugasMap[row.tugas_id]?.guru_id || '',
 					siswa_id: row.siswa_id,
 					nama_siswa: row.nama_siswa,
-					kelas: row.nilai_tugas.kelas,
-					mapel: row.nilai_tugas.mapel,
-					kategori: row.nilai_tugas.kategori,
-					type: row.nilai_tugas.type || '',
-					deskripsi: row.nilai_tugas.deskripsi || '',
+					kelas: tugasMap[row.tugas_id]?.kelas || namaKelas,
+					mapel: tugasMap[row.tugas_id]?.mapel || selectedMapel,
+					kategori: tugasMap[row.tugas_id]?.kategori || '',
+					type: tugasMap[row.tugas_id]?.type || '',
+					deskripsi: tugasMap[row.tugas_id]?.deskripsi || '',
 					nilai: row.nilai,
-					tanggal: row.nilai_tugas.tanggal,
+					tanggal: tugasMap[row.tugas_id]?.tanggal || '',
 					tugas_id: row.tugas_id,
 				}));
 
@@ -254,113 +275,25 @@ export default function LaporanPage() {
 		};
 
 		fetchNilai();
-	}, [kelasInfo, selectedMapel, isAuthorized, currentUser, isWaliKelas, mapelList]);
+	}, [kelasInfo, selectedMapel, isAuthorized, currentUser, isWaliKelas, mapelList, tahunAjar, semester]);
 
-	// --- 3. Calculation Logic ---
-
-	// Categorize Assignments
+	// --- 3. Calculation Logic (Aturan Dua Tingkat via helper terpusat) ---
 	const assignments = useMemo(() => {
-		const groups = {};
-		nilaiList.forEach((n) => {
-			if (!groups[n.tugas_id]) {
-				groups[n.tugas_id] = {
-					id: n.tugas_id,
-					title: n.kategori || 'Tanpa Judul',
-					date: n.tanggal,
-					scores: [], // { siswa_id, nilai }
-					type: 'harian', // default
-				};
-				// Priority 1: Strict match based on 'type' from DB
-				const typeLower = (n.type || '').toLowerCase();
-				const titleLower = (n.kategori || '').toLowerCase();
-				
-				if (typeLower === 'sas' || typeLower === 'uas' || typeLower === 'pas') {
-					groups[n.tugas_id].type = 'uas';
-				} else if (typeLower === 'sumatif' || typeLower === 'pts' || typeLower === 'uts' || typeLower === 'sts') {
-					groups[n.tugas_id].type = 'sumatif';
-				} else if (typeLower === 'formatif' || typeLower === 'harian' || typeLower === 'tugas' || typeLower === 'kuis') {
-					groups[n.tugas_id].type = 'harian';
-				} else {
-					// Fallback to title inspection
-					if (titleLower.includes('sas') || titleLower.includes('uas') || titleLower.includes('akhir semester') || titleLower.includes('pas')) {
-						groups[n.tugas_id].type = 'uas';
-					} else if (titleLower.includes('sumatif') || titleLower.includes('pts') || titleLower.includes('uts') || titleLower.includes('tengah semester')) {
-						groups[n.tugas_id].type = 'sumatif';
-					} else {
-						groups[n.tugas_id].type = 'harian';
-					}
-				}
-			}
-			groups[n.tugas_id].scores.push({
-				siswa_id: n.siswa_id,
-				nilai: n.nilai,
-			});
+		return buildCategorizedAssignments(tugasList, nilaiList, {
+			activeStudentIds: siswaList.map((s) => s.id),
 		});
+	}, [tugasList, nilaiList, siswaList]);
 
-		const list = Object.values(groups);
-		return {
-			harian: list.filter((a) => a.type === 'harian'),
-			sumatif: list.filter((a) => a.type === 'sumatif'),
-			uas: list.filter((a) => a.type === 'uas'),
-			all: list,
-		};
-	}, [nilaiList]);
-
-	// Calculate Average per Category for each Student
 	const studentGrades = useMemo(() => {
-		return siswaList.map((siswa) => {
-			// Helper to calc avg
-			const getAvg = (assignList) => {
-				if (!assignList || assignList.length === 0) return null;
-				let total = 0;
-				let count = 0;
-				assignList.forEach((a) => {
-					const scoreObj = a.scores.find((s) => s.siswa_id === siswa.id);
-					if (scoreObj && scoreObj.nilai !== null && scoreObj.nilai !== undefined) {
-						total += Number(scoreObj.nilai);
-						count++;
-					}
-				});
-				return count > 0 ? total / count : null;
-			};
-
-			const nilaiHarian = getAvg(assignments.harian);
-			const nilaiSumatif = getAvg(assignments.sumatif);
-			const nilaiUAS = getAvg(assignments.uas);
-
-			// Final Score Calculation
-			let finalOrig = 0;
-			if (calcMethod === 'sederhana') {
-				let totalScore = 0;
-				let totalCount = 0;
-				if (nilaiHarian !== null) { totalScore += nilaiHarian; totalCount++; }
-				if (nilaiSumatif !== null) { totalScore += nilaiSumatif; totalCount++; }
-				if (nilaiUAS !== null) { totalScore += nilaiUAS; totalCount++; }
-				finalOrig = totalCount > 0 ? totalScore / totalCount : 0;
-			} else {
-				// Weighted Percentage
-				finalOrig = ((nilaiHarian || 0) * bobot.harian + (nilaiSumatif || 0) * bobot.sumatif + (nilaiUAS || 0) * bobot.uas) / 100;
-			}
-
-			// Conversion
-			let finalConvert = finalOrig;
-			if (convertConfig.useConversion) {
-				const { ncMin, ncMax, nhMin, nhMax } = convertConfig;
-				if (ncMax - ncMin !== 0) {
-					finalConvert = nhMin + ((finalOrig - ncMin) / (ncMax - ncMin)) * (nhMax - nhMin);
-				}
-			}
-
-			return {
-				...siswa,
-				harian: nilaiHarian,
-				sumatif: nilaiSumatif,
-				uas: nilaiUAS,
-				finalOrig,
-				finalConvert,
-			};
+		return calculateStudentGradesList({
+			siswaList,
+			assignments,
+			bobot,
+			calcMethod,
+			convertConfig,
+			countMissingAsZero,
 		});
-	}, [siswaList, assignments, bobot, convertConfig, calcMethod]);
+	}, [siswaList, assignments, bobot, convertConfig, calcMethod, countMissingAsZero]);
 
 	// --- 3.5 Kalkulasi Nilai Aktual Min & Max ---
 	const actualStats = useMemo(() => {
@@ -378,7 +311,18 @@ export default function LaporanPage() {
 
 	// --- Handlers ---
 	const toggleConversion = () => {
-		setConvertConfig((prev) => ({ ...prev, useConversion: !prev.useConversion }));
+		setConvertConfig((prev) => {
+			const nextUse = !prev.useConversion;
+			if (nextUse) {
+				return {
+					...prev,
+					useConversion: true,
+					ncMin: actualStats.min,
+					ncMax: actualStats.max,
+				};
+			}
+			return { ...prev, useConversion: false };
+		});
 	};
 
 	const handleDownloadExcel = () => {
@@ -476,9 +420,9 @@ export default function LaporanPage() {
 							Daftar Kelas
 						</button>
 						<button
-							onClick={() => router.push('/dashboard')}
+							onClick={() => router.push('/')}
 							className='bg-white text-[#0D0D0D] border-[3px] border-[#0D0D0D] font-black uppercase px-6 py-3 shadow-[4px_4px_0px_0px_#0D0D0D] hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_0px_#0D0D0D] active:translate-y-1 active:shadow-none transition-all'>
-							Dashboard
+							Beranda
 						</button>
 					</div>
 				</div>
@@ -541,7 +485,18 @@ export default function LaporanPage() {
 				</div>
 
 				{selectedMapel && (
-					<div className='flex justify-end'>
+					<div className='flex flex-wrap items-center justify-between gap-3'>
+						<label
+							className='inline-flex items-center gap-2 px-4 py-2.5 bg-[#FEF08A] border-[3px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] text-xs font-black uppercase cursor-pointer select-none'
+							title='Jika aktif, tugas kelas yang belum dikerjakan siswa dihitung 0 dalam pembagi rata-rata kategori'>
+							<input
+								type='checkbox'
+								checked={countMissingAsZero}
+								onChange={(e) => setCountMissingAsZero(e.target.checked)}
+								className='accent-[#0D0D0D] w-4 h-4 cursor-pointer'
+							/>
+							<span>Tugas Kosong = 0</span>
+						</label>
 						<button
 							onClick={handleDownloadExcel}
 							className='flex items-center gap-3 px-6 py-3 bg-[#A3E635] text-[#0D0D0D] border-[4px] border-[#0D0D0D] font-black uppercase tracking-wider shadow-[6px_6px_0px_0px_#0D0D0D] hover:-translate-y-1 hover:shadow-[8px_8px_0px_0px_#0D0D0D] active:translate-y-1 active:translate-x-1 active:shadow-none transition-all rounded-none'>
@@ -559,6 +514,21 @@ export default function LaporanPage() {
 							</svg>
 							DOWNLOAD EXCEL
 						</button>
+					</div>
+				)}
+
+				{selectedMapel && assignments.incompleteTasks && assignments.incompleteTasks.length > 0 && (
+					<div className='bg-[#FEF08A] border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] p-4'>
+						<p className='text-xs sm:text-sm font-black uppercase text-[#0D0D0D]'>
+							PERHATIAN: {assignments.incompleteTasks.length} TUGAS BELUM TERISI PENUH
+						</p>
+						<p className='text-xs font-bold text-[#0D0D0D]/80 mt-1'>
+							{assignments.incompleteTasks.slice(0, 3).map((t) => `${t.title} (${t.filledCount}/${t.totalStudents} siswa)`).join(', ')}
+							{assignments.incompleteTasks.length > 3 ? `, dan ${assignments.incompleteTasks.length - 3} tugas lainnya` : ''}.{' '}
+							{countMissingAsZero
+								? 'Siswa yang belum dinilai otomatis dihitung 0 pada pembagi kategori.'
+								: 'Mode preview aktif: sementara hanya menghitung tugas yang terisi.'}
+						</p>
 					</div>
 				)}
 

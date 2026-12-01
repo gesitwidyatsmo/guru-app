@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { clampScore, isValidScore } from '@/lib/penilaianUtils';
+import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
 
 function generateId() {
 	return 'TGS-' + Math.random().toString(36).substring(2, 11);
@@ -8,7 +10,7 @@ function generateId() {
 export async function POST(req) {
 	try {
 		const body = await req.json();
-		const { judul, mapel, kelas, tanggal, nilai } = body;
+		const { judul, mapel, kelas, tanggal, nilai, tahun_ajar, semester, type, deskripsi } = body;
 
 		if (!judul || !mapel || !kelas || !tanggal) {
 			return NextResponse.json({ error: 'Data tidak lengkap' }, { status: 400 });
@@ -22,14 +24,7 @@ export async function POST(req) {
 		const supabase = await createClient();
 
 		if (role === 'Guru' && userId) {
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', kelas)
-				.eq('mapel', mapel)
-				.single();
-
+			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda di luar yurisdiksi kelas ini.' }, { status: 403 });
 			}
@@ -42,34 +37,35 @@ export async function POST(req) {
 			tugas_id: tugasId,
 			guru_id: userId || null,
 			kategori: judul,
-			type: '',
-			deskripsi: '',
+			type: type || '',
+			deskripsi: deskripsi || '',
 			kelas,
 			mapel,
 			tanggal,
+			tahun_ajar: tahun_ajar || '2026/2027',
+			semester: semester ? parseInt(semester, 10) : 1,
 		});
 
 		if (tugasError) throw tugasError;
 
-		// 2. Format students and insert to nilai_siswa
+		// 2. Format students and insert to nilai_siswa (nilai 0 tetap sah)
 		const data_nilai = [];
 		if (nilai && Array.isArray(nilai)) {
-			const siswaIds = nilai.filter(n => n.nilai && parseInt(n.nilai) > 0).map(n => n.siswa_id);
+			const validItems = nilai.filter((n) => isValidScore(n.nilai));
+			const siswaIds = validItems.map((n) => n.siswa_id);
 			
 			if (siswaIds.length > 0) {
 				const { data: siswaData } = await supabase.from('siswa').select('id, nama_lengkap').in('id', siswaIds);
 				const siswaMap = new Map((siswaData || []).map(s => [s.id, s.nama_lengkap]));
 
-				for (const item of nilai) {
-					if (item.nilai && parseInt(item.nilai) > 0) {
-						if (siswaMap.has(item.siswa_id)) {
-							data_nilai.push({
-								tugas_id: tugasId,
-								siswa_id: item.siswa_id,
-								nama_siswa: siswaMap.get(item.siswa_id),
-								nilai: item.nilai,
-							});
-						}
+				for (const item of validItems) {
+					if (siswaMap.has(item.siswa_id)) {
+						data_nilai.push({
+							tugas_id: tugasId,
+							siswa_id: item.siswa_id,
+							nama_siswa: siswaMap.get(item.siswa_id),
+							nilai: clampScore(Number(item.nilai), 0, 100),
+						});
 					}
 				}
 			}
@@ -101,6 +97,8 @@ export async function GET(req) {
 		const kelas = searchParams.get('kelas');
 		const mapel = searchParams.get('mapel');
 		const tugasId = searchParams.get('tugasId');
+		const tahunAjar = searchParams.get('tahun_ajar');
+		const semester = searchParams.get('semester');
 
 		const role = req.headers.get('x-user-role');
 		const userId = req.headers.get('x-user-id');
@@ -119,16 +117,36 @@ export async function GET(req) {
 				deskripsi,
 				kelas,
 				mapel,
-				tanggal
+				tanggal,
+				tahun_ajar,
+				semester
 			)
 		`);
 
 		if (tugasId) query = query.eq('tugas_id', tugasId);
 		if (kelas) query = query.eq('nilai_tugas.kelas', kelas);
 		if (mapel) query = query.eq('nilai_tugas.mapel', mapel);
+		if (tahunAjar) query = query.eq('nilai_tugas.tahun_ajar', tahunAjar);
+		if (semester) query = query.eq('nilai_tugas.semester', parseInt(semester, 10));
 		
 		if (role === 'Guru' && userId) {
-			query = query.eq('nilai_tugas.guru_id', userId);
+			let isClassMapelAuthorized = false;
+			if (kelas && mapel) {
+				isClassMapelAuthorized = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+				if (!isClassMapelAuthorized) {
+					const { data: kelasRow } = await supabase
+						.from('kelas')
+						.select('id, id_wali_kelas')
+						.eq('nama_kelas', kelas)
+						.maybeSingle();
+					if (kelasRow?.id_wali_kelas === userId) {
+						isClassMapelAuthorized = true;
+					}
+				}
+			}
+			if (!isClassMapelAuthorized) {
+				query = query.eq('nilai_tugas.guru_id', userId);
+			}
 		}
 
 		const { data: rawData, error } = await query;
@@ -187,14 +205,7 @@ export async function PUT(req) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.' }, { status: 403 });
 			}
 			
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', kelas)
-				.eq('mapel', mapel)
-				.single();
-
+			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.' }, { status: 403 });
 			}
@@ -208,7 +219,7 @@ export async function PUT(req) {
 			const { data: existingGrades } = await supabase.from('nilai_siswa').select('siswa_id').eq('tugas_id', tugasId);
 			const existingIds = new Set((existingGrades || []).map(g => g.siswa_id));
 			
-			const siswaIdsToUpdate = nilai.filter(n => n.nilai && String(n.nilai).trim() !== '').map(n => n.siswa_id);
+			const siswaIdsToUpdate = nilai.filter((n) => isValidScore(n.nilai)).map((n) => n.siswa_id);
 			
 			const newSiswaIds = siswaIdsToUpdate.filter(id => !existingIds.has(id));
 			let siswaMap = new Map();
@@ -221,18 +232,19 @@ export async function PUT(req) {
 			let insertCount = 0;
 
 			for (const item of nilai) {
-				const hasValidScore = item.nilai && String(item.nilai).trim() !== '';
+				const hasValidScore = isValidScore(item.nilai);
 				
 				if (hasValidScore) {
+					const numericNilai = clampScore(Number(item.nilai), 0, 100);
 					if (existingIds.has(item.siswa_id)) {
-						await supabase.from('nilai_siswa').update({ nilai: item.nilai }).eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
+						await supabase.from('nilai_siswa').update({ nilai: numericNilai }).eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
 						updateCount++;
 					} else if (siswaMap.has(item.siswa_id)) {
 						await supabase.from('nilai_siswa').insert({
 							tugas_id: tugasId,
 							siswa_id: item.siswa_id,
 							nama_siswa: siswaMap.get(item.siswa_id),
-							nilai: item.nilai
+							nilai: numericNilai
 						});
 						insertCount++;
 					}
@@ -288,14 +300,7 @@ export async function DELETE(req) {
 				return NextResponse.json({ error: 'Akses Ditolak: Dilarang menghapus riwayat penilaian kepunyaan rekan Guru Anda.' }, { status: 403 });
 			}
 			
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', existingTugas.kelas)
-				.eq('mapel', existingTugas.mapel)
-				.single();
-
+			const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda tidak berhak menghapus tugas dari kelas eksternal.' }, { status: 403 });
 			}

@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { konversiPoinKeSikap } from '@/lib/poinUtils';
+import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman, fetchSiswaSafe } from '@/utils/erapor';
 
 async function getAuthInfo(request, supabase) {
 	const cookieStore = await cookies();
@@ -50,18 +51,19 @@ export async function GET(request) {
 			return NextResponse.json({ error: 'Data kelas tidak ditemukan' }, { status: 404 });
 		}
 
-		const { data: siswaList, error: sErr } = await supabase
-			.from('siswa')
-			.select('id, nama_lengkap, nis, nisn, kelas')
-			.eq('kelas', klsData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: sErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: klsData.nama_kelas,
+			columns: ['id', 'nama_lengkap', 'nis', 'nisn', 'kelas'],
+		});
 
 		if (sErr || !siswaList) {
 			return NextResponse.json({ error: 'Data siswa tidak ditemukan' }, { status: 404 });
 		}
 
 		const siswaIds = siswaList.map((s) => s.id);
+
+		const tingkatKelas = extractTingkatRoman(klsData.nama_kelas);
+		const defaultKKTP = DEFAULT_KKTP_BY_TINGKAT[tingkatKelas] || 75;
 
 		// 2. Ambil Nilai Semester 1 & 2 untuk tahun ajaran ini
 		const [nk1Res, nk2Res, abs1Res, abs2Res, mapelRes, kktpRes, savedPlenoRes] = await Promise.all([
@@ -70,7 +72,7 @@ export async function GET(request) {
 			supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 1).eq('tahun_ajaran', tahunAjaran),
 			supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran),
 			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok').neq('kelompok', 'Ekskul').not('id', 'in', '("MP-ASW","MP-KHOT")'),
-			supabase.from('kktp').select('mapel_id, nilai_kktp').maybeSingle ? supabase.from('kktp').select('*') : Promise.resolve({ data: [] }),
+			supabase.from('kurikulum_kktp').select('mapel_id, nilai_kktp, tahun_ajar_id, semester, updated_at').eq('tingkat_kelas', tingkatKelas),
 			supabase.from('app_settings').select('value').eq('key', `rapor_pleno_${tahunAjaran}_${kelasId}`).maybeSingle(),
 		]);
 
@@ -79,8 +81,21 @@ export async function GET(request) {
 		const abs1 = abs1Res.data || [];
 		const abs2 = abs2Res.data || [];
 		const mapelList = mapelRes.data || [];
-		const defaultKKTP = 75;
 		const savedPlenoMap = savedPlenoRes?.data?.value || {};
+
+		// Bangun peta KKTP per mapel (prioritas periode tahunAjaran terbaru, fallback ke entri terbaru)
+		const kktpByMapel = {};
+		const kktpRows = [...(kktpRes.data || [])].sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));
+		kktpRows.forEach((row) => {
+			if (!row.mapel_id || row.nilai_kktp === null || isNaN(Number(row.nilai_kktp))) return;
+			if (row.tahun_ajar_id === tahunAjaran) {
+				if (kktpByMapel[row.mapel_id] === undefined || row.semester === 2) {
+					kktpByMapel[row.mapel_id] = Number(row.nilai_kktp);
+				}
+			} else if (kktpByMapel[row.mapel_id] === undefined) {
+				kktpByMapel[row.mapel_id] = Number(row.nilai_kktp);
+			}
+		});
 
 		// 3. Ambil Akumulasi Poin Pelanggaran / Prestasi Siswa
 		const { data: poinRows } = await supabase
@@ -120,9 +135,10 @@ export async function GET(request) {
 					rataRata = Number(val1);
 				}
 
-				if (rataRata !== null && rataRata < defaultKKTP) {
+				const mapelKktp = kktpByMapel[m.id] ?? defaultKKTP;
+				if (rataRata !== null && rataRata < mapelKktp) {
 					mapelTidakTuntas++;
-					rincianTidakTuntas.push(`${m.nama_resmi || m.mapel} (${rataRata} < ${defaultKKTP})`);
+					rincianTidakTuntas.push(`${m.nama_resmi || m.mapel} (${rataRata} < ${mapelKktp})`);
 				}
 			});
 

@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
+import { calcNilaiFromBenar, clampScore, isValidScore } from '@/lib/penilaianUtils';
+import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
 
 function generateId() {
 	return Math.random().toString(36).substring(2, 11);
+}
+
+function computeEntryScore(mode, totalSoal, skalaMaks, pembulatan, benar, rawNilai) {
+	if (mode === 'jumlah_benar' && totalSoal > 0 && isValidScore(benar)) {
+		return Number(calcNilaiFromBenar(benar, totalSoal, skalaMaks, pembulatan));
+	}
+	return isValidScore(rawNilai) ? clampScore(Number(rawNilai), 0, 100) : 0;
 }
 
 export async function POST(req) {
@@ -37,22 +47,15 @@ export async function POST(req) {
 		const supabase = await createClient();
 
 		if (role === 'Guru' && userId) {
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', kelas)
-				.eq('mapel', mapel)
-				.single();
-
+			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda di luar yurisdiksi kelas ini.' }, { status: 403 });
 			}
 		}
 
 		const tugasId = customTugasId || ('TGS-' + generateId());
-		const numTotalSoal = parseInt(total_soal) || 100;
-		const numSkalaMaks = parseInt(skala_maks) || 100;
+		const numTotalSoal = Math.max(1, parseInt(total_soal) || 100);
+		const numSkalaMaks = clampScore(parseInt(skala_maks) || 100, 1, 100);
 		
 		// 1. Insert header to nilai_tugas
 		const { error: tugasError } = await supabase.from('nilai_tugas').insert({
@@ -74,27 +77,15 @@ export async function POST(req) {
 
 		if (tugasError) throw tugasError;
 
-		// Helper kalkulasi nilai dari jumlah benar
-		const calculateScore = (benar, rawNilai) => {
-			if (mode_penilaian === 'jumlah_benar' && numTotalSoal > 0 && benar !== undefined && benar !== null && String(benar).trim() !== '') {
-				const numBenar = Math.min(Math.max(parseFloat(benar) || 0, 0), numTotalSoal);
-				const rawCalculated = (numBenar / numTotalSoal) * numSkalaMaks;
-				if (pembulatan === 'round') return Math.round(rawCalculated);
-				if (pembulatan === 'decimal_2') return parseFloat(rawCalculated.toFixed(2));
-				return parseFloat(rawCalculated.toFixed(1));
-			}
-			return rawNilai !== undefined && rawNilai !== null ? parseFloat(rawNilai) || 0 : 0;
-		};
-
 		// 2. Format students and insert to nilai_siswa
 		const data_nilai = [];
 		if (nilai && Array.isArray(nilai)) {
 			// Kita perlu nama siswa, ambil batch dari DB jika hanya ada ID
 			const validItems = nilai.filter(n => {
 				if (mode_penilaian === 'jumlah_benar') {
-					return n.jumlah_benar !== undefined && n.jumlah_benar !== null && String(n.jumlah_benar).trim() !== '';
+					return isValidScore(n.jumlah_benar);
 				}
-				return n.nilai !== undefined && n.nilai !== null && String(n.nilai).trim() !== '';
+				return isValidScore(n.nilai);
 			});
 
 			const siswaIds = validItems.map(n => n.siswa_id);
@@ -105,10 +96,8 @@ export async function POST(req) {
 
 				for (const item of validItems) {
 					if (siswaMap.has(item.siswa_id)) {
-						const finalNilai = calculateScore(item.jumlah_benar, item.nilai);
-						const finalJumlahBenar = item.jumlah_benar !== undefined && item.jumlah_benar !== null && String(item.jumlah_benar).trim() !== ''
-							? parseFloat(item.jumlah_benar)
-							: null;
+						const finalNilai = computeEntryScore(mode_penilaian, numTotalSoal, numSkalaMaks, pembulatan, item.jumlah_benar, item.nilai);
+						const finalJumlahBenar = isValidScore(item.jumlah_benar) ? parseFloat(item.jumlah_benar) : null;
 
 						data_nilai.push({
 							tugas_id: tugasId,
@@ -269,23 +258,16 @@ export async function PUT(req) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.' }, { status: 403 });
 			}
 			
-			// Cek Yurisdiksi KBM
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', kelas)
-				.eq('mapel', mapel)
-				.single();
-
+			// Cek Yurisdiksi KBM / Jadwal
+			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.' }, { status: 403 });
 			}
 		}
 
 		const activeMode = mode_penilaian || existingTugas.mode_penilaian || 'langsung';
-		const numTotalSoal = total_soal !== undefined ? parseInt(total_soal) : (existingTugas.total_soal || 100);
-		const numSkalaMaks = skala_maks !== undefined ? parseInt(skala_maks) : (existingTugas.skala_maks || 100);
+		const numTotalSoal = Math.max(1, total_soal !== undefined ? (parseInt(total_soal) || 100) : (existingTugas.total_soal || 100));
+		const numSkalaMaks = clampScore(skala_maks !== undefined ? (parseInt(skala_maks) || 100) : (existingTugas.skala_maks || 100), 1, 100);
 		const activePembulatan = pembulatan || existingTugas.pembulatan || 'decimal_1';
 
 		// Update Header (nilai_tugas)
@@ -303,29 +285,16 @@ export async function PUT(req) {
 		const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
 		if (updateError) throw updateError;
 
-		// Helper kalkulasi nilai
-		const calculateScore = (benar, rawNilai) => {
-			if (activeMode === 'jumlah_benar' && numTotalSoal > 0 && benar !== undefined && benar !== null && String(benar).trim() !== '') {
-				const numBenar = Math.min(Math.max(parseFloat(benar) || 0, 0), numTotalSoal);
-				const rawCalculated = (numBenar / numTotalSoal) * numSkalaMaks;
-				if (activePembulatan === 'round') return Math.round(rawCalculated);
-				if (activePembulatan === 'decimal_2') return parseFloat(rawCalculated.toFixed(2));
-				return parseFloat(rawCalculated.toFixed(1));
-			}
-			return rawNilai !== undefined && rawNilai !== null ? parseFloat(rawNilai) || 0 : 0;
-		};
-
-		// Update Nilai Siswa (Hapus lama, buat baru - upsert like approach)
+		// Update Nilai Siswa (Hapus lama jika dikosongkan, simpan/update yg sah)
 		if (nilai && Array.isArray(nilai)) {
-			// Get current student grades for this task
 			const { data: existingGrades } = await supabase.from('nilai_siswa').select('siswa_id').eq('tugas_id', tugasId);
 			const existingIds = new Set((existingGrades || []).map(g => g.siswa_id));
 			
 			const validItems = nilai.filter(n => {
 				if (activeMode === 'jumlah_benar') {
-					return n.jumlah_benar !== undefined && n.jumlah_benar !== null && String(n.jumlah_benar).trim() !== '';
+					return isValidScore(n.jumlah_benar);
 				}
-				return n.nilai !== undefined && n.nilai !== null && String(n.nilai).trim() !== '';
+				return isValidScore(n.nilai);
 			});
 
 			const siswaIdsToUpdate = validItems.map(n => n.siswa_id);
@@ -339,12 +308,12 @@ export async function PUT(req) {
 			}
 
 			for (const item of nilai) {
-				const hasValidBenar = item.jumlah_benar !== undefined && item.jumlah_benar !== null && String(item.jumlah_benar).trim() !== '';
-				const hasValidScore = item.nilai !== undefined && item.nilai !== null && String(item.nilai).trim() !== '';
+				const hasValidBenar = isValidScore(item.jumlah_benar);
+				const hasValidScore = isValidScore(item.nilai);
 				const isValid = activeMode === 'jumlah_benar' ? hasValidBenar : hasValidScore;
 				
 				if (isValid) {
-					const finalNilai = calculateScore(item.jumlah_benar, item.nilai);
+					const finalNilai = computeEntryScore(activeMode, numTotalSoal, numSkalaMaks, activePembulatan, item.jumlah_benar, item.nilai);
 					const finalJumlahBenar = hasValidBenar ? parseFloat(item.jumlah_benar) : null;
 
 					if (existingIds.has(item.siswa_id)) {
@@ -386,14 +355,39 @@ export async function DELETE(req) {
 
 		if (!tugasId) return NextResponse.json({ error: 'tugasId tidak ditemukan' }, { status: 400 });
 
-		const role = req.headers.get('x-user-role');
+		const supabase = await createClient();
+		let role = req.headers.get('x-user-role');
+		let userId = req.headers.get('x-user-id');
+
+		if (!role || !userId) {
+			const {
+				data: { user },
+			} = await supabase.auth.getUser();
+			if (user) {
+				const clientForProfile = supabaseAdmin || supabase;
+				const { data: userProfile } = await clientForProfile
+					.from('users')
+					.select('role, id_user')
+					.eq('auth_id', user.id)
+					.maybeSingle();
+				if (userProfile) {
+					role = role || userProfile.role;
+					userId = userId || userProfile.id_user;
+				}
+			}
+		}
+
+		if (!role) {
+			return NextResponse.json({ error: 'Unauthorized: Sesi tidak valid' }, { status: 401 });
+		}
+
 		if (role === 'Kepala Sekolah') {
 			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
 		}
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
 
-		const { data: existingTugas, error: fetchError } = await supabase
+		const db = supabaseAdmin || supabase;
+
+		const { data: existingTugas, error: fetchError } = await db
 			.from('nilai_tugas')
 			.select('guru_id, kelas, mapel')
 			.eq('tugas_id', tugasId)
@@ -407,24 +401,17 @@ export async function DELETE(req) {
 			if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 				return NextResponse.json({ error: 'Akses Ditolak: Dilarang menghapus riwayat penilaian kepunyaan rekan Guru Anda.' }, { status: 403 });
 			}
-			
-			// Cek Yurisdiksi KBM
-			const { data: isAllowed } = await supabase
-				.from('guru_kbm')
-				.select('id_kbm')
-				.eq('id_user', userId)
-				.eq('kelas', existingTugas.kelas)
-				.eq('mapel', existingTugas.mapel)
-				.single();
 
+			// Cek Yurisdiksi KBM / Jadwal
+			const isAllowed = await verifyGuruTaskPermission(db, userId, existingTugas.kelas, existingTugas.mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda tidak berhak menghapus tugas dari kelas eksternal.' }, { status: 403 });
 			}
 		}
 
 		// Delete Header (akan cascade mendelete detail di nilai_siswa)
-		const { error: deleteError } = await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
-		
+		const { error: deleteError } = await db.from('nilai_tugas').delete().eq('tugas_id', tugasId);
+
 		if (deleteError) throw deleteError;
 
 		return NextResponse.json({ success: true, message: 'Tugas berhasil dihapus' }, { status: 200 });

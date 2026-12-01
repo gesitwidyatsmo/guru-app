@@ -6,15 +6,24 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 export async function GET(request) {
 	try {
 		const { searchParams } = new URL(request.url);
-		const tahunAjar = searchParams.get('tahun_ajar') || '2026/2027';
-		const semester = searchParams.get('semester') ? parseInt(searchParams.get('semester')) : 1;
+		const tahunAjarParam = searchParams.get('tahun_ajar');
+		const semesterParam = searchParams.get('semester');
 
 		const supabase = supabaseAdmin || (await createClient());
 
-		const { data, error } = await supabase
+		let query = supabase
 			.from('kurikulum_kktp')
 			.select('*, mapel:mapel_id(id, mapel)')
 			.order('id', { ascending: true });
+
+		if (tahunAjarParam) {
+			query = query.eq('tahun_ajar_id', tahunAjarParam);
+		}
+		if (semesterParam) {
+			query = query.eq('semester', parseInt(semesterParam, 10));
+		}
+
+		const { data, error } = await query;
 
 		if (error) throw error;
 

@@ -8,12 +8,14 @@ import { createClient } from '@/utils/supabase/client';
 import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 import { getTodayDateString } from '@/lib/dateUtils';
+import { calcNilaiFromBenar as calcNilaiFromBenarUtil, clampScore, getTaskDisplayTitle, isOnlineTaskId, isValidScore } from '@/lib/penilaianUtils';
+import { fetchTaskSidebarList, recalculateTaskScoresFromJumlahBenar, verifyGuruTaskPermission, deleteTugasById, resolveClientUserContext } from '@/lib/penilaianClient';
 
 export default function BuatTugasKelasPage() {
 	const params = useParams();
 	const classId = params.id;
 	const router = useRouter();
-	const { tahunAjar, semester, tahunAjarAktif, semesterAktif } = useAcademic();
+	const { tahunAjar, semester, tahunAjarAktif, semesterAktif, buildPeriodeQuery, isViewingActive } = useAcademic();
 
 	// State Data Master
 	const [kelasList, setKelasList] = useState([]);
@@ -21,6 +23,8 @@ export default function BuatTugasKelasPage() {
 	const [siswaList, setSiswaList] = useState([]);
 
 	// State Filter & Form
+	const [userRole, setUserRole] = useState('');
+	const [currentUserId, setCurrentUserId] = useState('');
 	const [selectedKelas, setSelectedKelas] = useState('');
 	const [selectedMapel, setSelectedMapel] = useState('');
 	const [judul, setJudul] = useState('');
@@ -46,22 +50,26 @@ export default function BuatTugasKelasPage() {
 	const [initialSiswaIds, setInitialSiswaIds] = useState([]);
 	const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-	// --- 1. Fetch Data Awal (Kelas, Mapel, Siswa) ---
+	// --- 1. Fetch Data Awal (Kelas, Mapel, Siswa, User) secara paralel ---
 	useEffect(() => {
 		const fetchAll = async () => {
 			try {
 				const supabase = createClient();
-				
-				const { data: kelas } = await supabase.from('kelas').select('*').eq('id', classId).single();
-				if (kelas) {
-					setSelectedKelas(kelas.nama_kelas);
-					setKelasList([kelas]);
-				}
 
-				const [dataMapel, dataSiswa] = await Promise.all([
-					fetch('/api/mapel?all=false').then(res => res.json()),
+				const [userCtx, kelasRes, dataMapel, dataSiswa] = await Promise.all([
+					resolveClientUserContext(supabase).catch(() => ({ role: '', userId: '' })),
+					supabase.from('kelas').select('*').eq('id', classId).single(),
+					fetch(`/api/mapel?all=false&${buildPeriodeQuery()}`).then(res => res.json()),
 					fetch('/api/siswa').then(res => res.json())
 				]);
+
+				if (userCtx?.role) setUserRole(userCtx.role);
+				if (userCtx?.userId) setCurrentUserId(userCtx.userId);
+
+				if (kelasRes?.data) {
+					setSelectedKelas(kelasRes.data.nama_kelas);
+					setKelasList([kelasRes.data]);
+				}
 
 				setMapelList(dataMapel || []);
 				setSiswaList(dataSiswa || []);
@@ -107,43 +115,21 @@ export default function BuatTugasKelasPage() {
 			try {
 				setLoadingTugas(true);
 				const supabase = createClient();
-				const { data: { user } } = await supabase.auth.getUser();
-				const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-				const userId = userData?.id_user;
-				const role = userData?.role;
+				const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
+				if (role && !userRole) setUserRole(role);
+				if (userId && !currentUserId) setCurrentUserId(userId);
 
-				let query = supabase.from('nilai_tugas').select('tugas_id, kategori, tanggal, kelas, mapel, guru_id').eq('kelas', selectedKelas).eq('mapel', selectedMapel).eq('tahun_ajar', tahunAjar).eq('semester', semester);
-				if (role === 'Guru' && userId) {
-					query = query.eq('guru_id', userId);
-				}
+				const mappedTugas = await fetchTaskSidebarList(supabase, {
+					kelas: selectedKelas,
+					mapel: selectedMapel,
+					tahunAjar,
+					semester,
+					role,
+					userId,
+					siswaList,
+				});
 
-				const { data: tugasData } = await query;
-				
-				const list = tugasData || [];
-				const tugasIds = list.map(t => t.tugas_id);
-				let counts = {};
-				if (tugasIds.length > 0) {
-					const { data: siswaData } = await supabase.from('nilai_siswa').select('tugas_id, siswa_id, nilai').in('tugas_id', tugasIds);
-					if (siswaData) {
-						siswaData.forEach(s => {
-							if (s.nilai && parseInt(s.nilai) > 0) {
-								counts[s.tugas_id] = (counts[s.tugas_id] || 0) + 1;
-							}
-						});
-					}
-				}
-
-				const mappedTugas = list.map(t => ({
-					tugas_id: t.tugas_id,
-					judul: t.kategori,
-					tanggal: t.tanggal,
-					kelas: t.kelas,
-					mapel: t.mapel,
-					jumlahSiswaMengumpulkan: counts[t.tugas_id] || 0,
-					totalSiswa: siswaList.filter(s => s.kelas === t.kelas).length
-				}));
-
-				setDaftarTugas(mappedTugas.sort((a, b) => new Date(b.tanggal) - new Date(a.tanggal)));
+				setDaftarTugas(mappedTugas);
 			} catch (err) {
 				console.error('Error fetching tugas:', err);
 			} finally {
@@ -151,7 +137,7 @@ export default function BuatTugasKelasPage() {
 			}
 		};
 		fetchTugas();
-	}, [selectedKelas, selectedMapel, tahunAjar, semester, refreshTrigger]);
+	}, [selectedKelas, selectedMapel, tahunAjar, semester, refreshTrigger, siswaList.length, userRole, currentUserId]);
 
 	// --- 3. Load Nilai Detail saat Tugas Dipilih ---
 	useEffect(() => {
@@ -177,9 +163,10 @@ export default function BuatTugasKelasPage() {
 				
 				const { data: headerData } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', selectedTugasId).single();
 				if (headerData) {
-					setJudul(headerData.kategori);
+					const isOnline = isOnlineTaskId(headerData.tugas_id || selectedTugasId);
+					setJudul(getTaskDisplayTitle(headerData));
 					setType(headerData.type || 'Formatif');
-					setDeskripsi(headerData.deskripsi || '');
+					setDeskripsi(isOnline ? '' : (headerData.deskripsi || ''));
 					setTanggal(headerData.tanggal);
 					setModePenilaian(headerData.mode_penilaian || 'langsung');
 					setTotalSoal(headerData.total_soal || 25);
@@ -215,8 +202,8 @@ export default function BuatTugasKelasPage() {
 	};
 
 	const getNilaiColor = (nilaiValue) => {
-		if (!nilaiValue || nilaiValue === '') return 'bg-[#E8E8E8] text-[#0D0D0D]';
-		const n = parseFloat(nilaiValue);
+		if (!isValidScore(nilaiValue)) return 'bg-[#E8E8E8] text-[#0D0D0D]';
+		const n = Number(nilaiValue);
 		if (n >= 90) return 'bg-[#00A693] text-white';
 		if (n >= 80) return 'bg-[#2F80ED] text-white';
 		if (n >= 70) return 'bg-[#F5C518] text-[#0D0D0D]';
@@ -225,8 +212,8 @@ export default function BuatTugasKelasPage() {
 	};
 
 	const getPredikat = (nilaiValue) => {
-		if (!nilaiValue || nilaiValue === '') return '-';
-		const n = parseFloat(nilaiValue);
+		if (!isValidScore(nilaiValue)) return '-';
+		const n = Number(nilaiValue);
 		if (n >= 90) return 'A';
 		if (n >= 80) return 'B';
 		if (n >= 70) return 'C';
@@ -234,18 +221,9 @@ export default function BuatTugasKelasPage() {
 		return 'E';
 	};
 
-	// Kalkulasi Nilai dari Jumlah Benar
+	// Kalkulasi Nilai dari Jumlah Benar (helper terpusat)
 	const calcNilaiFromBenar = (benar, total = totalSoal, skala = skalaMaks, roundType = pembulatan) => {
-		if (benar === '' || benar === undefined || benar === null) return '';
-		const b = parseFloat(benar);
-		const t = parseFloat(total) || 100;
-		const s = parseFloat(skala) || 100;
-		if (isNaN(b) || t <= 0) return '';
-		const clamped = Math.min(Math.max(b, 0), t);
-		const calculated = (clamped / t) * s;
-		if (roundType === 'round') return Math.round(calculated);
-		if (roundType === 'decimal_2') return parseFloat(calculated.toFixed(2));
-		return parseFloat(calculated.toFixed(1));
+		return calcNilaiFromBenarUtil(benar, total, skala, roundType);
 	};
 
 	// Handle input manual (Mode Langsung)
@@ -276,35 +254,71 @@ export default function BuatTugasKelasPage() {
 	};
 
 	// Recalculate saat konfigurasi Total Soal / Skala / Pembulatan berubah
-	const handleTotalSoalChange = (newTotal) => {
-		setTotalSoal(newTotal);
-		const t = parseFloat(newTotal) || 100;
+	const recalculateLiveScores = (nextTotal = totalSoal, nextSkala = skalaMaks, nextPembulatan = pembulatan) => {
+		if (modePenilaian !== 'jumlah_benar') return;
+		const t = Math.max(1, parseFloat(nextTotal) || 100);
 		const updatedNilai = {};
 		const updatedBenar = {};
 		Object.keys(jumlahBenar).forEach((id) => {
 			const b = jumlahBenar[id];
-			if (b !== '' && b !== undefined && b !== null) {
+			if (isValidScore(b)) {
 				const clamped = Math.min(Math.max(parseFloat(b) || 0, 0), t);
 				updatedBenar[id] = String(clamped);
-				updatedNilai[id] = String(calcNilaiFromBenar(clamped, t, skalaMaks, pembulatan));
+				updatedNilai[id] = String(calcNilaiFromBenar(clamped, t, nextSkala, nextPembulatan));
 			}
 		});
 		setJumlahBenar((prev) => ({ ...prev, ...updatedBenar }));
 		setNilai((prev) => ({ ...prev, ...updatedNilai }));
 	};
 
+	const handleTotalSoalChange = (newTotal) => {
+		setTotalSoal(newTotal);
+		recalculateLiveScores(newTotal, skalaMaks, pembulatan);
+	};
+
+	const handleSkalaMaksChange = (newSkala) => {
+		setSkalaMaks(newSkala);
+		recalculateLiveScores(totalSoal, newSkala, pembulatan);
+	};
+
 	const handlePembulatanChange = (newPembulatan) => {
 		setPembulatan(newPembulatan);
-		if (modePenilaian === 'jumlah_benar') {
-			const updatedNilai = {};
-			Object.keys(jumlahBenar).forEach((id) => {
-				const b = jumlahBenar[id];
-				if (b !== '' && b !== undefined && b !== null) {
-					updatedNilai[id] = String(calcNilaiFromBenar(b, totalSoal, skalaMaks, newPembulatan));
+		recalculateLiveScores(totalSoal, skalaMaks, newPembulatan);
+	};
+
+	// Aksi Cepat Eksplisit: Tandai siswa aktif yang masih kosong dengan nilai 0
+	const handleFillEmptyWithZero = () => {
+		const activeStudents = siswaKelasIni.filter((s) => s.status === 'Aktif');
+		const nextNilai = { ...nilai };
+		const nextBenar = { ...jumlahBenar };
+		let filledCount = 0;
+
+		activeStudents.forEach((s) => {
+			if (modePenilaian === 'jumlah_benar') {
+				if (!isValidScore(nextBenar[s.id])) {
+					nextBenar[s.id] = '0';
+					nextNilai[s.id] = '0';
+					filledCount++;
 				}
-			});
-			setNilai((prev) => ({ ...prev, ...updatedNilai }));
-		}
+			} else if (!isValidScore(nextNilai[s.id])) {
+				nextNilai[s.id] = '0';
+				filledCount++;
+			}
+		});
+
+		setJumlahBenar(nextBenar);
+		setNilai(nextNilai);
+
+		Swal.mixin({
+			toast: true,
+			position: 'top-end',
+			showConfirmButton: false,
+			timer: 2000,
+			timerProgressBar: true,
+		}).fire({
+			icon: filledCount > 0 ? 'success' : 'info',
+			title: filledCount > 0 ? `${filledCount} siswa kosong diisi nilai 0` : 'Semua siswa aktif sudah memiliki nilai',
+		});
 	};
 
 	// Quick Actions (Set All Max & Clear)
@@ -358,14 +372,8 @@ export default function BuatTugasKelasPage() {
 					nilaiMap[item.siswa_id] = item.nilai !== null ? String(item.nilai) : '';
 					benarMap[item.siswa_id] = item.jumlah_benar !== null && item.jumlah_benar !== undefined ? String(item.jumlah_benar) : '';
 				});
-				setNilai((prev) => ({
-					...prev,
-					...nilaiMap,
-				}));
-				setJumlahBenar((prev) => ({
-					...prev,
-					...benarMap,
-				}));
+				setNilai(nilaiMap);
+				setJumlahBenar(benarMap);
 			}
 		} catch (err) {
 			console.error('Error refreshing current tugas data:', err);
@@ -386,35 +394,70 @@ export default function BuatTugasKelasPage() {
 			return;
 		}
 
-		// Prepare payload
-		const nilaiArray = filteredSiswa.map((s) => ({
-			siswa_id: s.id,
-			nilai: nilai[s.id] || '0',
-			jumlah_benar: modePenilaian === 'jumlah_benar' && jumlahBenar[s.id] !== undefined && jumlahBenar[s.id] !== ''
-				? parseFloat(jumlahBenar[s.id])
-				: null,
-		}));
+		// Prepare payload hanya dari siswa aktif yang nilainya memang diisi
+		if (!isViewingActive) {
+			Swal.fire({
+				icon: 'warning',
+				title: 'Mode Arsip',
+				text: 'Anda sedang melihat periode lampau. Pindah ke periode aktif terlebih dahulu untuk membuat penilaian baru.',
+			});
+			return;
+		}
 
-		const terisi = nilaiArray.filter((n) => {
+		const activeStudents = siswaKelasIni.filter((s) => s.status === 'Aktif');
+		const filledEntries = [];
+		activeStudents.forEach((s) => {
 			if (modePenilaian === 'jumlah_benar') {
-				return n.jumlah_benar !== null && n.jumlah_benar !== undefined;
+				const b = jumlahBenar[s.id];
+				if (isValidScore(b)) {
+					const score = calcNilaiFromBenar(b, totalSoal, skalaMaks, pembulatan);
+					filledEntries.push({
+						siswa_id: s.id,
+						nilai: Number(score),
+						jumlah_benar: parseFloat(b),
+					});
+				}
+			} else {
+				const n = nilai[s.id];
+				if (isValidScore(n)) {
+					filledEntries.push({
+						siswa_id: s.id,
+						nilai: clampScore(Number(n), 0, 100),
+						jumlah_benar: null,
+					});
+				}
 			}
-			return n.nilai && parseFloat(n.nilai) > 0;
-		}).length;
+		});
+
+		const terisi = filledEntries.length;
+		const kosongCount = Math.max(0, activeStudents.length - terisi);
 
 		if (terisi === 0) {
 			Swal.fire({
 				icon: 'warning',
 				title: 'Tidak Ada Nilai',
-				text: 'Masukkan minimal 1 nilai atau jumlah benar siswa',
+				text: 'Masukkan minimal 1 nilai (atau 0) untuk siswa aktif',
 				confirmButtonColor: '#4F46E5',
 			});
 			return;
 		}
 
+		if (!navigator.onLine) {
+			await Swal.fire({
+				icon: 'warning',
+				title: 'Koneksi Terputus',
+				text: 'Anda sedang offline. Silakan hubungkan kembali internet Anda sebelum menyimpan penilaian agar data tidak hilang.',
+			});
+			return;
+		}
+
+		const confirmMsg = kosongCount > 0
+			? `Menyimpan nilai untuk ${terisi} siswa (${kosongCount} siswa aktif belum diisi dan dibiarkan Belum Dinilai).`
+			: `Menyimpan nilai untuk seluruh ${terisi} siswa aktif (${modePenilaian === 'jumlah_benar' ? 'Mode Jumlah Benar' : 'Mode Nilai Langsung'}).`;
+
 		const result = await Swal.fire({
 			title: 'Simpan Nilai Baru?',
-			text: `Menyimpan nilai untuk ${terisi} siswa (${modePenilaian === 'jumlah_benar' ? 'Mode Jumlah Benar' : 'Mode Nilai Langsung'})`,
+			text: confirmMsg,
 			icon: 'question',
 			showCancelButton: true,
 			confirmButtonColor: '#4F46E5',
@@ -427,6 +470,9 @@ export default function BuatTugasKelasPage() {
 
 		setSaving(true);
 
+		const safeTotalSoal = Math.max(1, parseInt(totalSoal) || 100);
+		const safeSkalaMaks = clampScore(parseInt(skalaMaks) || 100, 1, 100);
+
 		const payload = {
 			judul,
 			type,
@@ -435,36 +481,19 @@ export default function BuatTugasKelasPage() {
 			mapel: selectedMapel,
 			tanggal,
 			mode_penilaian: modePenilaian,
-			total_soal: parseInt(totalSoal) || 100,
-			skala_maks: parseInt(skalaMaks) || 100,
+			total_soal: safeTotalSoal,
+			skala_maks: safeSkalaMaks,
 			pembulatan,
-			nilai: nilaiArray,
+			nilai: filledEntries,
 		};
-
-		// Jika tidak ada koneksi, simpan ke antrian lokal
-		if (!navigator.onLine) {
-			addToQueue('nilai', payload, 'POST', '/api/nilai_local_queue');
-			await Swal.fire({
-				icon: 'info',
-				title: 'Disimpan Sementara',
-				text: 'Tidak ada koneksi internet. Data penilaian disimpan lokal dan akan dikirim otomatis saat online.',
-				timer: 3000,
-				showConfirmButton: false,
-			});
-			setSaving(false);
-			return;
-		}
 
 		try {
 			const supabase = createClient();
-			const { data: { user } } = await supabase.auth.getUser();
-			const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-			const userId = userData?.id_user;
-			const role = userData?.role;
+			const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
 
 			// Validate
 			if (role === 'Guru' && userId) {
-				const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', selectedKelas).eq('mapel', selectedMapel).single();
+				const isAllowed = await verifyGuruTaskPermission(supabase, userId, selectedKelas, selectedMapel);
 				if (!isAllowed) throw new Error('Akses Ditolak: Anda tidak mengajar mapel ini di kelas tersebut.');
 			}
 
@@ -483,20 +512,20 @@ export default function BuatTugasKelasPage() {
 				tahun_ajar: tahunAjarAktif,
 				semester: semesterAktif,
 				mode_penilaian: modePenilaian,
-				total_soal: parseInt(totalSoal) || 100,
-				skala_maks: parseInt(skalaMaks) || 100,
+				total_soal: payload.total_soal,
+				skala_maks: payload.skala_maks,
 				pembulatan: pembulatan,
 			});
 			if (insertHeaderError) throw insertHeaderError;
 
-			// Insert scores
+			// Insert hanya nilai yang memang diisi (termasuk 0)
 			const validGrades = payload.nilai.map(n => {
 				const siswa = getSiswaById(n.siswa_id);
 				return {
 					tugas_id: tugasId,
 					siswa_id: n.siswa_id,
 					nama_siswa: siswa?.nama_lengkap || 'Unknown',
-					nilai: parseFloat(n.nilai) || 0,
+					nilai: clampScore(Number(n.nilai), 0, 100),
 					jumlah_benar: n.jumlah_benar,
 				};
 			});
@@ -539,8 +568,10 @@ export default function BuatTugasKelasPage() {
 		if (!siswa) return;
 
 		const isJumlahBenarMode = modePenilaian === 'jumlah_benar';
-		const curBenar = currentBenar !== undefined && currentBenar !== null ? currentBenar : '';
-		const curNilai = currentNilai || 0;
+		const curBenar = isValidScore(currentBenar) ? currentBenar : '';
+		const curNilai = isValidScore(currentNilai) ? String(currentNilai) : '';
+		const safeSkala = clampScore(parseFloat(skalaMaks) || 100, 1, 100);
+		const fallbackBenar = curNilai !== '' ? Math.round((parseFloat(curNilai) / safeSkala) * (parseFloat(totalSoal) || 25)) : 0;
 
 		const { value: resultData } = await Swal.fire({
 			title: `<h3 class="text-2xl font-black text-[#0D0D0D] uppercase tracking-tight">Edit Nilai</h3>`,
@@ -562,12 +593,12 @@ export default function BuatTugasKelasPage() {
             class="w-full px-4 py-3 border-4 border-[#0D0D0D] bg-white text-3xl text-center font-black text-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] outline-none focus:bg-[#A3E635] transition-colors"
             min="0" 
             max="${totalSoal}" 
-            value="${curBenar !== '' ? curBenar : (curNilai ? Math.round((parseFloat(curNilai)/100)*totalSoal) : 0)}"
+            value="${curBenar !== '' ? curBenar : fallbackBenar}"
             placeholder="0"
           >
           <div class="mt-4 p-3 bg-[#E8E8E8] border-2 border-[#0D0D0D] flex items-center justify-between shadow-[2px_2px_0px_0px_#0D0D0D]">
             <span class="text-xs font-black uppercase tracking-wider text-[#0D0D0D]">Nilai Terkonversi:</span>
-            <span id="swal-preview-nilai" class="text-2xl font-black text-[#00A693]">${curNilai || 0}</span>
+            <span id="swal-preview-nilai" class="text-2xl font-black text-[#00A693]">${curNilai !== '' ? curNilai : '0'}</span>
           </div>
         </div>
         ` : `
@@ -580,7 +611,7 @@ export default function BuatTugasKelasPage() {
             min="0" 
             max="100" 
             value="${curNilai}"
-            placeholder="0"
+            placeholder="Kosongkan untuk menghapus"
           >
         </div>
         `}
@@ -612,19 +643,21 @@ export default function BuatTugasKelasPage() {
 				if (isJumlahBenarMode) {
 					const val = document.getElementById('swal-input-benar').value;
 					const max = parseFloat(totalSoal) || 100;
-					if (val === '' || parseFloat(val) < 0 || parseFloat(val) > max) {
+					if (val.trim() === '') return { isDelete: true, finalScore: null, jumlahBenar: null };
+					if (isNaN(parseFloat(val)) || parseFloat(val) < 0 || parseFloat(val) > max) {
 						Swal.showValidationMessage(`Masukkan jumlah benar valid (0 - ${max})`);
 						return false;
 					}
-					const finalScore = calcNilaiFromBenar(val, totalSoal, skalaMaks, pembulatan);
-					return { finalScore, jumlahBenar: parseFloat(val) };
+					const finalScore = Number(calcNilaiFromBenar(val, totalSoal, skalaMaks, pembulatan));
+					return { finalScore, jumlahBenar: parseFloat(val), isDelete: false };
 				} else {
 					const val = document.getElementById('swal-input-nilai').value;
-					if (val === '' || parseFloat(val) < 0 || parseFloat(val) > 100) {
+					if (val.trim() === '') return { isDelete: true, finalScore: null, jumlahBenar: null };
+					if (isNaN(parseFloat(val)) || parseFloat(val) < 0 || parseFloat(val) > 100) {
 						Swal.showValidationMessage('Masukkan nilai valid (0-100)');
 						return false;
 					}
-					return { finalScore: parseFloat(val), jumlahBenar: null };
+					return { finalScore: parseFloat(val), jumlahBenar: null, isDelete: false };
 				}
 			},
 		});
@@ -632,12 +665,9 @@ export default function BuatTugasKelasPage() {
 		if (resultData) {
 			try {
 				const supabase = createClient();
-				
+
 				// Validate
-				const { data: { user } } = await supabase.auth.getUser();
-				const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-				const role = userData?.role;
-				const userId = userData?.id_user;
+				const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
 
 				const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', selectedTugasId).single();
 				if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
@@ -646,39 +676,45 @@ export default function BuatTugasKelasPage() {
 					if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 						throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
 					}
-					const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', existingTugas.kelas).eq('mapel', existingTugas.mapel).single();
+					const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
 					if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
 				}
 
-				// Check existing
-				const { data: existingNilai } = await supabase.from('nilai_siswa').select('id').eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId).single();
-				if (existingNilai) {
-					await supabase.from('nilai_siswa').update({
-						nilai: resultData.finalScore,
-						jumlah_benar: resultData.jumlahBenar,
-					}).eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId);
+				if (resultData.isDelete) {
+					const { error: delErr } = await supabase.from('nilai_siswa').delete().eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId);
+					if (delErr) throw delErr;
 				} else {
-					await supabase.from('nilai_siswa').insert({
-						tugas_id: selectedTugasId,
-						siswa_id: siswaId,
-						nama_siswa: siswa.nama_lengkap,
-						nilai: resultData.finalScore,
-						jumlah_benar: resultData.jumlahBenar,
-					});
+					const { data: existingNilai } = await supabase.from('nilai_siswa').select('id').eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId).maybeSingle();
+					if (existingNilai) {
+						await supabase.from('nilai_siswa').update({
+							nilai: resultData.finalScore,
+							jumlah_benar: resultData.jumlahBenar,
+						}).eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId);
+					} else {
+						await supabase.from('nilai_siswa').insert({
+							tugas_id: selectedTugasId,
+							siswa_id: siswaId,
+							nama_siswa: siswa.nama_lengkap,
+							nilai: resultData.finalScore,
+							jumlah_benar: resultData.jumlahBenar,
+						});
+					}
 				}
 
 				Swal.fire({
 					icon: 'success',
-					title: 'Tersimpan',
-					text: `Nilai ${siswa.nama_lengkap} diupdate menjadi ${resultData.finalScore}`,
-					timer: 1000,
+					title: resultData.isDelete ? 'Nilai Dihapus' : 'Tersimpan',
+					text: resultData.isDelete
+						? `Nilai ${siswa.nama_lengkap} berhasil dikosongkan`
+						: `Nilai ${siswa.nama_lengkap} diupdate menjadi ${resultData.finalScore}`,
+					timer: 1500,
 					showConfirmButton: false,
 				});
 				// Refresh data lokal
 				refreshCurrentTugasData(selectedTugasId);
 			} catch (err) {
 				console.error(err);
-				Swal.fire('Error', 'Gagal mengupdate nilai', 'error');
+				Swal.fire('Error', err.message || 'Gagal mengupdate nilai', 'error');
 			}
 		}
 	};
@@ -705,99 +741,43 @@ export default function BuatTugasKelasPage() {
 			cancelButtonColor: '#6B7280',
 			confirmButtonText: 'Ya, Hapus!',
 			cancelButtonText: 'Batal',
+			showLoaderOnConfirm: true,
+			allowOutsideClick: () => !Swal.isLoading(),
+			preConfirm: async () => {
+				try {
+					await deleteTugasById(selectedTugasId);
+					return true;
+				} catch (err) {
+					Swal.showValidationMessage(err.message || 'Gagal menghapus tugas');
+					return false;
+				}
+			}
 		});
 
 		if (!result.isConfirmed) return;
 
-		setSaving(true);
-		try {
-			const supabase = createClient();
-			const { data: { user } } = await supabase.auth.getUser();
-			const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-			const role = userData?.role;
-			const userId = userData?.id_user;
+		// Reset ke mode "Tugas Baru"
+		setSelectedTugasId('');
+		setRefreshTrigger(prev => prev + 1);
+		setJudul('');
+		setType('Formatif');
+		setDeskripsi('');
+		setNilai({});
+		setJumlahBenar({});
+		setModePenilaian('langsung');
+		setTotalSoal(25);
+		setSkalaMaks(100);
+		setPembulatan('decimal_1');
+		setInitialSiswaIds([]);
+		setTanggal(getTodayDateString());
 
-			const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', selectedTugasId).single();
-			if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
-
-			if (role === 'Guru' && userId) {
-				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
-					throw new Error('Akses Ditolak: Dilarang menghapus riwayat penilaian kepunyaan rekan Guru Anda.');
-				}
-				const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', existingTugas.kelas).eq('mapel', existingTugas.mapel).single();
-				if (!isAllowed) throw new Error('Akses Ditolak: Anda tidak berhak menghapus tugas dari kelas eksternal.');
-			}
-
-			const { error: deleteError } = await supabase.from('nilai_tugas').delete().eq('tugas_id', selectedTugasId);
-			if (deleteError) throw deleteError;
-
-			await Swal.fire({
-				icon: 'success',
-				title: 'Berhasil Dihapus!',
-				text: `Data nilai berhasil dihapus`,
-				timer: 1500,
-				showConfirmButton: false,
-			});
-
-			// Reset ke mode "Tugas Baru"
-			setSelectedTugasId('');
-			setRefreshTrigger(prev => prev + 1);
-			setJudul('');
-			setType('Formatif');
-			setDeskripsi('');
-			setNilai({});
-			setJumlahBenar({});
-			setModePenilaian('langsung');
-			setTotalSoal(25);
-			setSkalaMaks(100);
-			setPembulatan('decimal_1');
-			setInitialSiswaIds([]);
-			setTanggal(getTodayDateString());
-
-			// Refresh daftar tugas
-			let query = supabase.from('nilai_tugas').select('tugas_id, kategori, tanggal, kelas, mapel, guru_id').eq('kelas', selectedKelas).eq('mapel', selectedMapel);
-			if (role === 'Guru' && userId) {
-				query = query.eq('guru_id', userId);
-			}
-
-			const { data: tugasData } = await query;
-			if (tugasData) {
-				const tugasIds = tugasData.map(t => t.tugas_id);
-				let counts = {};
-				if (tugasIds.length > 0) {
-					const { data: siswaData } = await supabase.from('nilai_siswa').select('tugas_id, siswa_id, nilai').in('tugas_id', tugasIds);
-					if (siswaData) {
-						siswaData.forEach(s => {
-							if (s.nilai && parseInt(s.nilai) > 0) {
-								counts[s.tugas_id] = (counts[s.tugas_id] || 0) + 1;
-							}
-						});
-					}
-				}
-
-				const mappedTugas = tugasData.map(t => ({
-					tugas_id: t.tugas_id,
-					judul: t.kategori,
-					tanggal: t.tanggal,
-					kelas: t.kelas,
-					mapel: t.mapel,
-					jumlahSiswaMengumpulkan: counts[t.tugas_id] || 0,
-					totalSiswa: siswaList.filter(s => s.kelas === t.kelas).length
-				}));
-
-				setDaftarTugas(mappedTugas.sort((a, b) => new Date(b.tanggal) - new Date(a.tanggal)));
-			}
-		} catch (error) {
-			console.error(error);
-			Swal.fire({
-				icon: 'error',
-				title: 'Gagal Menghapus',
-				text: error.message,
-				confirmButtonColor: '#4F46E5',
-			});
-		} finally {
-			setSaving(false);
-		}
+		await Swal.fire({
+			icon: 'success',
+			title: 'Berhasil Dihapus!',
+			text: `Data nilai berhasil dihapus`,
+			timer: 1500,
+			showConfirmButton: false,
+		});
 	};
 
 	// Update Judul / Tanggal / Konfigurasi (Mode Edit)
@@ -811,10 +791,7 @@ export default function BuatTugasKelasPage() {
 		setSaving(true);
 		try {
 			const supabase = createClient();
-			const { data: { user } } = await supabase.auth.getUser();
-			const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-			const role = userData?.role;
-			const userId = userData?.id_user;
+			const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
 
 			const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', selectedTugasId).single();
 			if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
@@ -823,22 +800,42 @@ export default function BuatTugasKelasPage() {
 				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 					throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
 				}
-				const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', existingTugas.kelas).eq('mapel', existingTugas.mapel).single();
+				const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
 				if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
 			}
 
-			const updates = {
-				kategori: judul,
-				tanggal: tanggal,
-				deskripsi,
-				type,
-				mode_penilaian: modePenilaian,
-				total_soal: parseInt(totalSoal) || 100,
-				skala_maks: parseInt(skalaMaks) || 100,
-				pembulatan,
-			};
+			const safeTotalSoal = Math.max(1, parseInt(totalSoal) || 100);
+			const safeSkalaMaks = clampScore(parseInt(skalaMaks) || 100, 1, 100);
+
+			const isOnline = isOnlineTaskId(selectedTugasId);
+			const updates = isOnline
+				? {
+						kategori: type || 'Formatif',
+						deskripsi: judul.trim(),
+						tanggal: tanggal,
+						type,
+						mode_penilaian: modePenilaian,
+						total_soal: safeTotalSoal,
+						skala_maks: safeSkalaMaks,
+						pembulatan,
+				  }
+				: {
+						kategori: judul,
+						tanggal: tanggal,
+						deskripsi,
+						type,
+						mode_penilaian: modePenilaian,
+						total_soal: safeTotalSoal,
+						skala_maks: safeSkalaMaks,
+						pembulatan,
+				  };
 			const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', selectedTugasId);
 			if (updateError) throw updateError;
+
+			if (modePenilaian === 'jumlah_benar') {
+				await recalculateTaskScoresFromJumlahBenar(supabase, selectedTugasId, safeTotalSoal, safeSkalaMaks, pembulatan);
+				await refreshCurrentTugasData(selectedTugasId);
+			}
 
 			const Toast = Swal.mixin({
 				toast: true,
@@ -852,39 +849,17 @@ export default function BuatTugasKelasPage() {
 				title: 'Informasi tugas diperbarui',
 			});
 
-			// Refresh sidebar
-			let query = supabase.from('nilai_tugas').select('tugas_id, kategori, tanggal, kelas, mapel, guru_id').eq('kelas', selectedKelas).eq('mapel', selectedMapel);
-			if (role === 'Guru' && userId) {
-				query = query.eq('guru_id', userId);
-			}
-
-			const { data: tugasData } = await query;
-			if (tugasData) {
-				const tugasIds = tugasData.map(t => t.tugas_id);
-				let counts = {};
-				if (tugasIds.length > 0) {
-					const { data: siswaData } = await supabase.from('nilai_siswa').select('tugas_id, siswa_id, nilai').in('tugas_id', tugasIds);
-					if (siswaData) {
-						siswaData.forEach(s => {
-							if (s.nilai && parseInt(s.nilai) > 0) {
-								counts[s.tugas_id] = (counts[s.tugas_id] || 0) + 1;
-							}
-						});
-					}
-				}
-
-				const mappedTugas = tugasData.map(t => ({
-					tugas_id: t.tugas_id,
-					judul: t.kategori,
-					tanggal: t.tanggal,
-					kelas: t.kelas,
-					mapel: t.mapel,
-					jumlahSiswaMengumpulkan: counts[t.tugas_id] || 0,
-					totalSiswa: siswaList.filter(s => s.kelas === t.kelas).length
-				}));
-
-				setDaftarTugas(mappedTugas.sort((a, b) => new Date(b.tanggal) - new Date(a.tanggal)));
-			}
+			// Refresh sidebar sesuai periode aktif
+			const mappedTugas = await fetchTaskSidebarList(supabase, {
+				kelas: selectedKelas,
+				mapel: selectedMapel,
+				tahunAjar,
+				semester,
+				role,
+				userId,
+				siswaList,
+			});
+			setDaftarTugas(mappedTugas);
 		} catch (err) {
 			console.error(err);
 			require('sweetalert2').fire('Error', 'Terjadi kesalahan saat menyimpan', 'error');
@@ -1002,14 +977,24 @@ export default function BuatTugasKelasPage() {
 											className={`p-3 rounded-xl cursor-pointer transition-all border-2 border-[#0D0D0D] group ${
 												selectedTugasId === t.tugas_id ? 'bg-[#F5C518] text-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D]' : 'bg-white text-[#0D0D0D] shadow-[3px_3px_0px_0px_#0D0D0D] hover:-translate-y-[1px] hover:-translate-x-[1px] hover:shadow-[4px_4px_0px_0px_#0D0D0D]'
 											}`}>
-											<div className='flex justify-between items-start mb-1'>
+											<div className='flex justify-between items-start gap-2 mb-1'>
 												<p className='font-bold text-sm line-clamp-1'>{t.judul}</p>
-												<span className='text-[10px] bg-white border-2 border-[#0D0D0D] px-1.5 py-0.5 rounded font-mono font-bold shadow-[1px_1px_0px_0px_#0D0D0D]'>
+												<span className='text-[10px] shrink-0 bg-white border-2 border-[#0D0D0D] px-1.5 py-0.5 rounded font-mono font-bold shadow-[1px_1px_0px_0px_#0D0D0D]'>
 													{new Date(t.tanggal).toLocaleDateString('id-ID', {
 														day: '2-digit',
 														month: 'short',
 													})}
 												</span>
+											</div>
+											<div className='flex flex-wrap items-center gap-1.5 mb-2'>
+												<span className='text-[10px] font-black uppercase bg-[#00A693] text-white border border-[#0D0D0D] px-1.5 py-0.5 rounded'>
+													{t.type || 'Formatif'}
+												</span>
+												{t.isOnline && (
+													<span className='text-[10px] font-black uppercase bg-[#2F80ED] text-white border border-[#0D0D0D] px-1.5 py-0.5 rounded'>
+														Online
+													</span>
+												)}
 											</div>
 											<div className='flex justify-between items-center mt-2'>
 												<span className='text-xs font-bold text-[#0D0D0D] bg-white border-2 border-[#0D0D0D] px-2 py-0.5 rounded-md shadow-[1px_1px_0px_0px_#0D0D0D]'>
@@ -1079,14 +1064,14 @@ export default function BuatTugasKelasPage() {
 											</div>
 											<div>
 												<label className='block text-[11px] font-black text-[#0D0D0D] uppercase tracking-tight mb-1'>
-													Skala Target Nilai
+													Skala Target Nilai (1–100)
 												</label>
 												<input
 													type='number'
-													min='10'
-													max='1000'
+													min='1'
+													max='100'
 													value={skalaMaks}
-													onChange={(e) => setSkalaMaks(e.target.value)}
+													onChange={(e) => handleSkalaMaksChange(e.target.value)}
 													onWheel={(e) => e.target.blur()}
 													className='neo-input w-full font-black text-lg text-center bg-white'
 													placeholder='100'
@@ -1261,16 +1246,24 @@ export default function BuatTugasKelasPage() {
 									/>
 								</div>
 
-								{/* Toolbar Cepat untuk Mode Jumlah Benar (Hanya di mode tugas baru) */}
-								{!selectedTugasId && modePenilaian === 'jumlah_benar' && (
+								{/* Toolbar Cepat (Hanya di mode tugas baru) */}
+								{!selectedTugasId && (
 									<div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
-										<div className='flex items-center gap-2'>
+										<div className='flex flex-wrap items-center gap-2'>
+											{modePenilaian === 'jumlah_benar' && (
+												<button
+													type='button'
+													onClick={handleSetAllMax}
+													className='px-3 py-1.5 bg-[#00A693] text-white font-black text-xs uppercase tracking-wider border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] hover:-translate-y-0.5 hover:shadow-[3px_3px_0px_0px_#0D0D0D] transition-all flex items-center gap-1.5'>
+													<span>✨</span>
+													<span>Isi Semua Benar ({totalSoal})</span>
+												</button>
+											)}
 											<button
 												type='button'
-												onClick={handleSetAllMax}
-												className='px-3 py-1.5 bg-[#00A693] text-white font-black text-xs uppercase tracking-wider border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] hover:-translate-y-0.5 hover:shadow-[3px_3px_0px_0px_#0D0D0D] transition-all flex items-center gap-1.5'>
-												<span>✨</span>
-												<span>Isi Semua Benar ({totalSoal})</span>
+												onClick={handleFillEmptyWithZero}
+												className='px-3 py-1.5 bg-white text-[#0D0D0D] font-black text-xs uppercase tracking-wider border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] hover:-translate-y-0.5 hover:shadow-[3px_3px_0px_0px_#0D0D0D] transition-all'>
+												0️⃣ Isi Kosong = 0
 											</button>
 											<button
 												type='button'
@@ -1279,9 +1272,11 @@ export default function BuatTugasKelasPage() {
 												🧹 Kosongkan
 											</button>
 										</div>
-										<span className='text-xs font-black text-[#0D0D0D] bg-white px-2 py-1 border-2 border-[#0D0D0D] shadow-[1px_1px_0px_0px_#0D0D0D]'>
-											Maks: {totalSoal} Soal
-										</span>
+										{modePenilaian === 'jumlah_benar' && (
+											<span className='text-xs font-black text-[#0D0D0D] bg-white px-2 py-1 border-2 border-[#0D0D0D] shadow-[1px_1px_0px_0px_#0D0D0D]'>
+												Maks: {totalSoal} Soal
+											</span>
+										)}
 									</div>
 								)}
 							</div>
@@ -1392,7 +1387,7 @@ export default function BuatTugasKelasPage() {
 																className={`w-16 h-10 flex items-center justify-center rounded-xl font-black border-2 border-[#0D0D0D] shadow-[3px_3px_0px_0px_#0D0D0D] transform transition-transform group-hover:-translate-y-1 group-hover:shadow-[4px_4px_0px_0px_#0D0D0D] ${getNilaiColor(
 																	nilaiSiswa,
 																)}`}>
-																{Number(nilaiSiswa) > 0 ? nilaiSiswa : <span className="text-[10px] tracking-widest text-[#E8451A]">KOSONG</span>}
+																{isValidScore(nilaiSiswa) ? nilaiSiswa : <span className="text-[10px] tracking-widest text-[#E8451A]">KOSONG</span>}
 															</div>
 														) : (
 															// --- INPUT MODE (Form) ---
@@ -1413,7 +1408,7 @@ export default function BuatTugasKelasPage() {
 
 												{/* Predikat */}
 												<div className='col-span-2 text-center'>
-													<span className={`inline-block w-8 h-8 leading-7 border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] rounded-full font-black text-sm ${nilaiSiswa ? 'bg-[#2F80ED] text-white' : 'bg-white text-[#0D0D0D]'}`}>
+													<span className={`inline-block w-8 h-8 leading-7 border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] rounded-full font-black text-sm ${isValidScore(nilaiSiswa) ? 'bg-[#2F80ED] text-white' : 'bg-white text-[#0D0D0D]'}`}>
 														{getPredikat(nilaiSiswa)}
 													</span>
 												</div>

@@ -41,6 +41,8 @@ export default function EditTugas({ params }) {
 		mapel: '',
 		materi: '',
 		tipe_soal: 'Tunggal',
+		kategori: 'Formatif',
+		type: 'Tugas Online',
 	});
 
 	const [soalTunggal, setSoalTunggal] = useState('');
@@ -66,6 +68,8 @@ export default function EditTugas({ params }) {
 						mapel: data.mapel,
 						materi: data.materi,
 						tipe_soal: data.tipe_soal,
+						kategori: data.kategori || 'Formatif',
+						type: data.type || 'Tugas Online',
 					});
 
 					let parsedSoal;
@@ -475,6 +479,44 @@ export default function EditTugas({ params }) {
 										placeholder='Contoh: Microsoft Excel'
 										className='w-full px-4 py-2.5 rounded-xl border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all'
 									/>
+								</div>
+							</div>
+
+							<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+								<div>
+									<label className='block text-sm font-semibold text-gray-700 mb-1.5'>Kategori Nilai</label>
+									<select
+										value={form.kategori}
+										onChange={(e) => setForm({ ...form, kategori: e.target.value })}
+										className='w-full px-4 py-2.5 rounded-xl border border-gray-300 bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all'
+									>
+										<option value='Formatif'>Formatif</option>
+										<option value='Sumatif'>Sumatif</option>
+										<option value='Pengetahuan'>Pengetahuan</option>
+										<option value='Keterampilan'>Keterampilan</option>
+										<option value='Sikap'>Sikap</option>
+										<option value='Spiritual'>Spiritual</option>
+										<option value='Lainnya'>Lainnya</option>
+										{!['Formatif', 'Sumatif', 'Pengetahuan', 'Keterampilan', 'Sikap', 'Spiritual', 'Lainnya'].includes(form.kategori) && form.kategori && (
+											<option value={form.kategori}>{form.kategori}</option>
+										)}
+									</select>
+								</div>
+								<div>
+									<label className='block text-sm font-semibold text-gray-700 mb-1.5'>Tipe Penilaian</label>
+									<select
+										value={form.type}
+										onChange={(e) => setForm({ ...form, type: e.target.value })}
+										className='w-full px-4 py-2.5 rounded-xl border border-gray-300 bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all'
+									>
+										<option value='Tugas Online'>Tugas Online</option>
+										<option value='Formatif'>Formatif</option>
+										<option value='Sumatif'>Sumatif</option>
+										<option value='SAS'>SAS</option>
+										{!['Tugas Online', 'Formatif', 'Sumatif', 'SAS'].includes(form.type) && form.type && (
+											<option value={form.type}>{form.type}</option>
+										)}
+									</select>
 								</div>
 							</div>
 						</div>

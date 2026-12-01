@@ -6,6 +6,8 @@ import Loader from '@/app/components/loading';
 import DragDropBoard from '@/app/components/DragDropBoard';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
+import { useAcademic } from '@/context/AcademicContext';
+import { isNonAcademicTask, isValidScore } from '@/lib/penilaianUtils';
 
 // Neobrutalism SweetAlert Mixin
 const brutalCustomClass = {
@@ -23,6 +25,7 @@ const brutalSwal = Swal.mixin({
 
 export default function CreateGroupPage() {
 	const router = useRouter();
+	const { tahunAjar, semester } = useAcademic();
 
 	// State Form
 	const [form, setForm] = useState({
@@ -143,25 +146,42 @@ export default function CreateGroupPage() {
 				const userId = userData?.id_user;
 				const role = userData?.role;
 
-				// Fetch siswa
+				// Fetch siswa aktif
 				const { data: siswaDataRaw } = await supabase.from('siswa').select('id, nis, nama_lengkap, status, kelas').eq('kelas', form.kelas).eq('status', 'Aktif');
 				let siswaData = siswaDataRaw || [];
 
-				// Fetch poin aktif
-				const { data: poinData } = await supabase.from('poin_siswa').select('siswa_id, tipe, poin').eq('kelas', form.kelas);
+				// Fetch poin dari tabel 'poin' berdasarkan siswaIds + periode aktif
+				const siswaIds = siswaData.map((s) => s.id);
+				let poinData = [];
+				if (siswaIds.length > 0) {
+					let poinQuery = supabase.from('poin').select('siswa_id, tipe, poin').in('siswa_id', siswaIds);
+					if (tahunAjar && semester) {
+						poinQuery = poinQuery.eq('tahun_ajar', tahunAjar).eq('semester', semester);
+					}
+					const { data: fetchedPoin } = await poinQuery;
+					poinData = fetchedPoin || [];
+				}
 				const poinMap = {};
-				(poinData || []).forEach(p => {
+				poinData.forEach(p => {
 					if (!poinMap[p.siswa_id]) poinMap[p.siswa_id] = 0;
-					if (p.tipe === 'positif') poinMap[p.siswa_id] += p.poin || 0;
-					if (p.tipe === 'negatif') poinMap[p.siswa_id] -= p.poin || 0;
+					const tipeLower = String(p.tipe || '').trim().toLowerCase();
+					const val = Math.abs(parseInt(p.poin || 0, 10)) || 0;
+					if (tipeLower === 'negatif') poinMap[p.siswa_id] -= val;
+					else poinMap[p.siswa_id] += val;
 				});
 
-				// Fetch tugas (to get the list of assignments)
-				let tugasQuery = supabase.from('nilai_tugas').select('tugas_id, kategori, tanggal, mapel').eq('kelas', form.kelas);
+				// Fetch tugas akademik di periode terpilih
+				let tugasQuery = supabase
+					.from('nilai_tugas')
+					.select('tugas_id, kategori, type, deskripsi, tanggal, mapel')
+					.eq('kelas', form.kelas);
 				if (form.mapel) tugasQuery = tugasQuery.eq('mapel', form.mapel);
+				if (tahunAjar && semester) {
+					tugasQuery = tugasQuery.eq('tahun_ajar', tahunAjar).eq('semester', semester);
+				}
 				if (role === 'Guru' && userId) tugasQuery = tugasQuery.eq('guru_id', userId);
 				const { data: tugasData } = await tugasQuery;
-				const tugasList = tugasData || [];
+				const tugasList = (tugasData || []).filter((t) => !isNonAcademicTask(t));
 
 				// Fetch nilai
 				const tugasIds = tugasList.map(t => t.tugas_id);
@@ -171,8 +191,9 @@ export default function CreateGroupPage() {
 					const { data: allNilai } = await supabase.from('nilai_siswa').select('siswa_id, tugas_id, nilai').in('tugas_id', tugasIds);
 					if (allNilai) {
 						allNilai.forEach(n => {
+							if (!isValidScore(n.nilai)) return;
 							if (!nilaiMap[n.siswa_id]) nilaiMap[n.siswa_id] = {};
-							nilaiMap[n.siswa_id][n.tugas_id] = parseFloat(n.nilai) || 0;
+							nilaiMap[n.siswa_id][n.tugas_id] = parseFloat(n.nilai);
 
 							if (!countNilaiMap[n.siswa_id]) countNilaiMap[n.siswa_id] = 0;
 							countNilaiMap[n.siswa_id]++;
@@ -223,7 +244,7 @@ export default function CreateGroupPage() {
 		};
 
 		fetchSiswa();
-	}, [form.kelas, form.mapel]);
+	}, [form.kelas, form.mapel, tahunAjar, semester]);
 
 	// --- 4. Kalkulasi Jumlah Siswa Aktif & Jumlah Kelompok Efektif ---
 	const activeSiswaCount = useMemo(() => {
@@ -632,7 +653,7 @@ export default function CreateGroupPage() {
 															<optgroup label='BERDASARKAN TUGAS SPESIFIK:'>
 																{tugasList.map((t) => (
 																	<option key={t.tugas_id} value={t.tugas_id}>
-																		{t.kategori} - {t.tanggal}
+																		{String(t.tugas_id || '').startsWith('TGS-ONLINE-') ? (t.deskripsi || t.kategori) : (t.kategori || t.deskripsi)} - {t.tanggal}
 																	</option>
 																))}
 															</optgroup>

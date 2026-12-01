@@ -2,11 +2,15 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
+import { clampScore } from '@/lib/penilaianUtils';
 
 export async function POST(request) {
 	try {
 		const role = request.headers.get('x-user-role');
-		if (role !== 'Guru' && role !== 'Admin') {
+		const userId = request.headers.get('x-user-id');
+		const userName = decodeURIComponent(request.headers.get('x-user-name') || '');
+
+		if (role !== 'Guru' && role !== 'Admin' && role !== 'Kurikulum') {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 		}
 
@@ -17,8 +21,43 @@ export async function POST(request) {
 			return NextResponse.json({ error: 'Data tidak lengkap' }, { status: 400 });
 		}
 
-		const numericNilai = nilai === '' ? null : Number(nilai);
+		let numericNilai = null;
+		if (nilai !== '' && nilai !== null && nilai !== undefined) {
+			const parsed = Number(nilai);
+			if (Number.isNaN(parsed)) {
+				return NextResponse.json({ error: 'Nilai harus berupa angka yang valid' }, { status: 400 });
+			}
+			numericNilai = clampScore(parsed);
+		}
+
 		const supabase = await createClient();
+
+		// Validasi tugas_online & kepemilikan untuk role Guru
+		const { data: taskRow, error: taskError } = await supabaseAdmin
+			.from('tugas_online')
+			.select('*')
+			.eq('pin', pin.toUpperCase())
+			.single();
+
+		if (!taskError && taskRow && role === 'Guru') {
+			let ownerGuruId = taskRow.created_by && taskRow.created_by.startsWith('UID-') ? taskRow.created_by : null;
+			if (!ownerGuruId && taskRow.created_by) {
+				const { data: ownerUser } = await supabaseAdmin
+					.from('users')
+					.select('id_user')
+					.eq('nama_lengkap', taskRow.created_by)
+					.maybeSingle();
+				ownerGuruId = ownerUser?.id_user || null;
+			}
+			const isOwner =
+				!taskRow.created_by ||
+				taskRow.created_by === userId ||
+				taskRow.created_by === userName ||
+				(ownerGuruId && ownerGuruId === userId);
+			if (!isOwner) {
+				return NextResponse.json({ error: 'Forbidden: Anda bukan pemilik tugas online ini' }, { status: 403 });
+			}
+		}
 
 		// 1. Update nilai di tabel pengumpulan_tugas
 		const { error: updatePengumpulanError } = await supabaseAdmin
@@ -53,12 +92,6 @@ export async function POST(request) {
 
 		// 3. Sinkronisasi ke nilai_tugas + nilai_siswa
 		if (numericNilai !== null) {
-			const { data: taskRow, error: taskError } = await supabase
-				.from('tugas_online')
-				.select('*')
-				.eq('pin', pin.toUpperCase())
-				.single();
-
 			if (!taskError && taskRow) {
 				let parsedTaskSoal = null;
 				try {
@@ -98,7 +131,7 @@ export async function POST(request) {
 				targetTA = targetTA || '2026/2027';
 				targetSem = targetSem || 1;
 
-				// Upsert Header (nilai_tugas) — satu per kelas
+				// Insert Header (nilai_tugas) — satu per kelas, jangan timpa tanggal jika sudah ada
 				const { error: headerError } = await supabaseAdmin.from('nilai_tugas').upsert({
 					tugas_id: tugasId,
 					guru_id: trueGuruId,
@@ -111,7 +144,8 @@ export async function POST(request) {
 					tahun_ajar: targetTA,
 					semester: targetSem
 				}, {
-					onConflict: 'tugas_id'
+					onConflict: 'tugas_id',
+					ignoreDuplicates: true
 				});
 
 				if (headerError) {

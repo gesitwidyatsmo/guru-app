@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
+import { fetchSiswaSafe, compareStudentRanking } from '@/utils/erapor';
 
 async function getAuthInfo(request, supabase) {
 	const cookieStore = await cookies();
@@ -94,29 +95,12 @@ export async function GET(request) {
 		}
 
 		// 2. Ambil seluruh siswa aktif (diurutkan berdasarkan nomor_absen resmi)
-		let siswaList = null;
-		let { data: sList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap, jenis_kelamin, nomor_absen')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nomor_absen', { ascending: true, nullsFirst: false })
-			.order('nama_lengkap', { ascending: true });
-
-		if (siswaErr && (siswaErr.code === '42703' || siswaErr.message?.includes('nomor_absen'))) {
-			const fallback = await supabase
-				.from('siswa')
-				.select('id, nis, nisn, nama_lengkap, jenis_kelamin')
-				.eq('kelas', kelasData.nama_kelas)
-				.eq('status', 'Aktif')
-				.order('nama_lengkap', { ascending: true });
-			if (fallback.error) throw fallback.error;
-			siswaList = fallback.data;
-		} else if (siswaErr) {
-			throw siswaErr;
-		} else {
-			siswaList = sList;
-		}
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin', 'nomor_absen'],
+			orderByAbsen: true,
+		});
+		if (siswaErr) throw siswaErr;
 
 		// 3. Ambil daftar mata pelajaran intrakurikuler terurut (Kelompok A & B, mengecualikan Ekskul)
 		const { data: allMapels, error: mapelErr } = await supabase
@@ -203,8 +187,8 @@ export async function GET(request) {
 			};
 		});
 
-		// 6. Urutkan berdasarkan total nilai tertinggi untuk perankingan
-		const sorted = [...rows].sort((a, b) => b.total_nilai - a.total_nilai);
+		// 6. Urutkan berdasarkan standar peringkat seragam (rata-rata -> total nilai -> nama)
+		const sorted = [...rows].sort(compareStudentRanking);
 		const rankingMap = {};
 		sorted.forEach((item, idx) => {
 			rankingMap[item.siswa_id] = idx + 1;

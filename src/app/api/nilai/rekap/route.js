@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { hitungTotalPoinBersih, konversiPoinKeSikap } from '@/lib/poinUtils';
+import {
+	buildCategorizedAssignments,
+	calculateStudentGradesList,
+	isNonAcademicTask,
+	isValidScore,
+} from '@/lib/penilaianUtils';
+import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
+import { fetchSiswaSafe, getKKTPForMapel } from '@/utils/erapor';
 
 export async function GET(req) {
 	try {
@@ -11,26 +19,30 @@ export async function GET(req) {
 		const mapel = searchParams.get('mapel');
 		const tahunAjar = searchParams.get('tahun_ajar');
 		const semester = searchParams.get('semester');
+		const countMissingParam = searchParams.get('count_missing_as_zero');
+		const countMissingAsZero = countMissingParam === null ? true : countMissingParam !== 'false';
 
 		if (!kelas) {
 			return NextResponse.json({ error: 'Parameter kelas harus diisi' }, { status: 400 });
 		}
 
+		const role = req.headers.get('x-user-role');
+		const userId = req.headers.get('x-user-id');
 		const supabase = await createClient();
 
-		// 1. Ambil data siswa aktif di kelas
-		const { data: siswaDiKelas, error: siswaError } = await supabase
-			.from('siswa')
-			.select('id, nis, nama_lengkap, kelas')
-			.eq('kelas', kelas)
-			.eq('status', 'Aktif');
+		// 1. Ambil data siswa aktif di kelas (aman bila kolom opsional belum ada)
+		const { data: siswaDiKelas, error: siswaError } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'nomor_absen'],
+			orderByAbsen: true,
+		});
 
 		if (siswaError) throw siswaError;
 
-		// 2. Ambil data tugas (header)
+		// 2. Ambil data tugas (header) periode aktif termasuk tugas yang belum ada entri nilai siswa
 		let queryTugas = supabase
 			.from('nilai_tugas')
-			.select('tugas_id, kategori, type, mapel, tanggal')
+			.select('tugas_id, guru_id, kategori, type, deskripsi, mapel, tanggal, tahun_ajar, semester')
 			.eq('kelas', kelas);
 
 		if (mapel) {
@@ -40,41 +52,64 @@ export async function GET(req) {
 			queryTugas = queryTugas.eq('tahun_ajar', tahunAjar);
 		}
 		if (semester) {
-			queryTugas = queryTugas.eq('semester', parseInt(semester, 10));
+			const semNum = parseInt(semester, 10);
+			if (!Number.isNaN(semNum)) {
+				queryTugas = queryTugas.eq('semester', semNum);
+			}
+		}
+
+		if (role === 'Guru' && userId) {
+			let isClassMapelAuthorized = false;
+			if (mapel) {
+				isClassMapelAuthorized = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+			}
+			if (!isClassMapelAuthorized) {
+				const { data: kelasRow } = await supabase
+					.from('kelas')
+					.select('id, id_wali_kelas')
+					.eq('nama_kelas', kelas)
+					.maybeSingle();
+				if (kelasRow?.id_wali_kelas === userId) {
+					isClassMapelAuthorized = true;
+				}
+			}
+			if (!isClassMapelAuthorized) {
+				queryTugas = queryTugas.eq('guru_id', userId);
+			}
 		}
 
 		const { data: semuaTugas, error: tugasError } = await queryTugas;
 		if (tugasError) throw tugasError;
 
-		// Filter tugas by bulan/tahun
+		// Saring tugas non-akademik dan filter bulan kalender hanya jika pengguna memilih bulan spesifik
 		const tugasFiltered = (semuaTugas || []).filter((t) => {
+			if (!t?.tugas_id || isNonAcademicTask(t)) return false;
+			if (bulan === 'all') {
+				return true;
+			}
 			if (!t.tanggal) return false;
 			const tanggalObj = new Date(t.tanggal);
+			if (Number.isNaN(tanggalObj.getTime())) return false;
 			const bulanTanggal = tanggalObj.getMonth() + 1;
 			const tahunTanggal = tanggalObj.getFullYear();
-
-			if (bulan === 'all') {
-				return tahunTanggal === parseInt(tahun);
-			} else {
-				return bulanTanggal === parseInt(bulan) && tahunTanggal === parseInt(tahun);
-			}
+			return bulanTanggal === parseInt(bulan, 10) && tahunTanggal === parseInt(tahun, 10);
 		});
 
 		// 3. Jika ada tugas, ambil nilai-nilainya
 		let nilaiSiswaRaw = [];
 		if (tugasFiltered.length > 0) {
-			const tugasIds = tugasFiltered.map(t => t.tugas_id);
+			const tugasIds = tugasFiltered.map((t) => t.tugas_id);
 			const { data: nilaiData, error: nilaiError } = await supabase
 				.from('nilai_siswa')
 				.select('tugas_id, siswa_id, nilai')
 				.in('tugas_id', tugasIds);
-				
+
 			if (nilaiError) throw nilaiError;
 			nilaiSiswaRaw = nilaiData || [];
 		}
 
 		// Sort tugas by tanggal
-		const tugasList = tugasFiltered.sort((a, b) => new Date(a.tanggal) - new Date(b.tanggal));
+		const tugasList = [...tugasFiltered].sort((a, b) => new Date(a.tanggal || 0) - new Date(b.tanggal || 0));
 
 		// 4. Ambil data poin perilaku untuk seluruh siswa di kelas ini
 		const siswaIds = (siswaDiKelas || []).map((s) => s.id);
@@ -89,7 +124,10 @@ export async function GET(req) {
 				queryPoin = queryPoin.eq('tahun_ajar', tahunAjar);
 			}
 			if (semester) {
-				queryPoin = queryPoin.eq('semester', parseInt(semester, 10));
+				const semNum = parseInt(semester, 10);
+				if (!Number.isNaN(semNum)) {
+					queryPoin = queryPoin.eq('semester', semNum);
+				}
 			}
 
 			const { data: poinData, error: poinError } = await queryPoin;
@@ -102,38 +140,71 @@ export async function GET(req) {
 			}
 		}
 
-		// 5. Proses rekap per siswa (Matrix build)
-		const rekapSiswa = (siswaDiKelas || []).map((siswa) => {
+		// 5. Terapkan Aturan Dua Tingkat terpusat + KKTP dinamis mapel & jenjang
+		let kkm = 75;
+		if (mapel) {
+			const { data: mapelRow } = await supabase
+				.from('mapel')
+				.select('id, mapel')
+				.eq('mapel', mapel)
+				.maybeSingle();
+			const kktpRes = await getKKTPForMapel(supabase, {
+				mapelId: mapelRow?.id || null,
+				namaKelas: kelas,
+				tahunAjaran: tahunAjar || '2026/2027',
+				semester: semester ? parseInt(semester, 10) : 1,
+			});
+			if (kktpRes?.kkm) kkm = kktpRes.kkm;
+		} else {
+			const kktpRes = await getKKTPForMapel(supabase, {
+				mapelId: null,
+				namaKelas: kelas,
+				tahunAjaran: tahunAjar || '2026/2027',
+				semester: semester ? parseInt(semester, 10) : 1,
+			});
+			if (kktpRes?.kkm) kkm = kktpRes.kkm;
+		}
+
+		const assignments = buildCategorizedAssignments(tugasList, nilaiSiswaRaw, {
+			activeStudentIds: siswaIds,
+		});
+		const gradedStudents = calculateStudentGradesList({
+			siswaList: siswaDiKelas || [],
+			assignments,
+			bobot: { harian: 50, sumatif: 25, uas: 25 },
+			calcMethod: 'persentase',
+			convertConfig: { useConversion: false },
+			countMissingAsZero,
+		});
+
+		const rekapSiswa = gradedStudents.map((siswa) => {
 			const nilaiSiswa = {};
-			let totalNilai = 0;
 			let countNilai = 0;
 
-			// Filter nilai just for this student
-			const studentGrades = nilaiSiswaRaw.filter(n => String(n.siswa_id) === String(siswa.id));
-			
+			const studentGrades = nilaiSiswaRaw.filter((n) => String(n.siswa_id) === String(siswa.id));
 			studentGrades.forEach((grade) => {
-				if (grade.nilai) {
-					const val = parseFloat(grade.nilai || 0);
-					nilaiSiswa[grade.tugas_id] = val;
-					totalNilai += val;
-					countNilai++;
+				if (isValidScore(grade.nilai)) {
+					nilaiSiswa[grade.tugas_id] = Number(grade.nilai);
+					countNilai += 1;
 				}
 			});
-
-			const avg = countNilai > 0 ? totalNilai / countNilai : 0;
 
 			// Kalkulasi poin & predikat sikap
 			const poinSiswa = poinPerSiswa[String(siswa.id)] || [];
 			const totalPoinBersih = hitungTotalPoinBersih(poinSiswa);
 			const predikatSikap = konversiPoinKeSikap(totalPoinBersih);
-			const poinPositif = poinSiswa.filter(p => p.tipe === 'positif').reduce((sum, p) => sum + parseInt(p.poin || 0, 10), 0);
-			const poinNegatif = poinSiswa.filter(p => p.tipe === 'negatif').reduce((sum, p) => sum + parseInt(p.poin || 0, 10), 0);
+			const poinPositif = poinSiswa.filter((p) => p.tipe === 'positif').reduce((sum, p) => sum + parseInt(p.poin || 0, 10), 0);
+			const poinNegatif = poinSiswa.filter((p) => p.tipe === 'negatif').reduce((sum, p) => sum + parseInt(p.poin || 0, 10), 0);
 
 			return {
 				...siswa,
 				nilai: nilaiSiswa,
-				avg: avg,
-				countNilai: countNilai,
+				harian: siswa.harian,
+				sumatif: siswa.sumatif,
+				uas: siswa.uas,
+				avg: siswa.finalOrig,
+				finalOrig: siswa.finalOrig,
+				countNilai,
 				totalPoinBersih,
 				predikatSikap,
 				poinPositif,
@@ -143,7 +214,10 @@ export async function GET(req) {
 
 		// 6. Format periode
 		const namaBulan = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-		const periode = bulan === 'all' ? `Semua Bulan ${tahun}` : `${namaBulan[parseInt(bulan) - 1]} ${tahun}`;
+		const periode =
+			bulan === 'all'
+				? `Periode TA ${tahunAjar || '-'} Sem ${semester || '-'}`
+				: `${namaBulan[parseInt(bulan, 10) - 1]} ${tahun}`;
 
 		return NextResponse.json({
 			kelas,
@@ -151,7 +225,9 @@ export async function GET(req) {
 			mapel: mapel || 'Semua Mapel',
 			tahun_ajar: tahunAjar || null,
 			semester: semester ? parseInt(semester, 10) : null,
+			kkm,
 			tugasList,
+			incompleteTasks: assignments.incompleteTasks || [],
 			siswa: rekapSiswa,
 			totalSiswa: rekapSiswa.length,
 			totalTugas: tugasList.length,

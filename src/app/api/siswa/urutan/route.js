@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
+import { fetchSiswaSafe } from '@/utils/erapor';
 
 export async function GET(req) {
 	try {
@@ -11,30 +12,14 @@ export async function GET(req) {
 			return NextResponse.json({ error: 'Parameter kelas wajib disertakan' }, { status: 400 });
 		}
 
-		// Coba query dengan nomor_absen
-		let { data: siswaList, error } = await supabaseAdmin
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap, kelas, jenis_kelamin, status, nomor_absen')
-			.eq('kelas', kelas)
-			.order('nomor_absen', { ascending: true, nullsFirst: false })
-			.order('nama_lengkap', { ascending: true });
-
-		let hasNomorAbsenColumn = true;
-
-		// Jika kolom nomor_absen belum dibuat (error 42703)
-		if (error && (error.code === '42703' || error.message?.includes('nomor_absen'))) {
-			hasNomorAbsenColumn = false;
-			const fallback = await supabaseAdmin
-				.from('siswa')
-				.select('id, nis, nisn, nama_lengkap, kelas, jenis_kelamin, status')
-				.eq('kelas', kelas)
-				.order('nama_lengkap', { ascending: true });
-
-			if (fallback.error) throw fallback.error;
-			siswaList = fallback.data;
-		} else if (error) {
-			throw error;
-		}
+		// Coba query dengan nomor_absen (otomatis fallback jika nisn/nomor_absen belum dimigrasi)
+		const { data: siswaList, error, hasNomorAbsen: hasNomorAbsenColumn } = await fetchSiswaSafe(supabaseAdmin, {
+			kelasNama: kelas,
+			status: null,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'jenis_kelamin', 'status', 'nomor_absen'],
+			orderByAbsen: true,
+		});
+		if (error) throw error;
 
 		return NextResponse.json({
 			success: true,

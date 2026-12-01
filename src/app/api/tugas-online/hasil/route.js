@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { isValidScore } from '@/lib/penilaianUtils';
 
 export async function GET(request) {
 	try {
@@ -28,7 +29,7 @@ export async function GET(request) {
 			absen: row.no_absen,
 			teks: row.jawaban_teks,
 			file: row.link_file,
-			nilai: row.nilai || '',
+			nilai: isValidScore(row.nilai) ? row.nilai : '',
 			siswa_id: row.siswa_id,
 		}));
 

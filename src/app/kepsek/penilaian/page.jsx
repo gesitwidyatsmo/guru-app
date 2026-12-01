@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import Loader from '@/app/components/loading';
 import { createClient } from '@/utils/supabase/client';
 import { useAcademic } from '@/context/AcademicContext';
@@ -11,6 +11,7 @@ import {
 	DEFAULT_PROFIL_SEKOLAH,
 	drawKopSuratPDF,
 } from '@/lib/pdfKopSurat';
+import { getActiveGradedScoreRows, getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
 
 // Ekstraksi tingkat jenjang kelas (VII, VIII, IX) dari nama rombel
 export const getTingkatKelas = (kelasStr) => {
@@ -61,10 +62,11 @@ export const getKategoriBadgeStyle = (kat) => {
 };
 
 export default function KepsekPenilaianPage() {
-	const { tahunAjarAktif, semesterAktif } = useAcademic();
+	const { tahunAjar, semester, tahunAjarAktif, semesterAktif } = useAcademic();
 	const [tasks, setTasks] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
+	const [siswaList, setSiswaList] = useState([]);
 	const [kktpList, setKktpList] = useState([]);
 	const [schoolProfile, setSchoolProfile] = useState(DEFAULT_PROFIL_SEKOLAH);
 	const [loading, setLoading] = useState(true);
@@ -81,25 +83,30 @@ export default function KepsekPenilaianPage() {
 	const itemsPerPage = 10;
 
 	useEffect(() => {
+		if (!tahunAjar || !semester) return;
 		const fetchPenilaianData = async () => {
 			try {
 				setLoading(true);
 				const supabase = createClient();
 
-				const [resTasks, resKelas, resMapel, resProfil, resKktp] = await Promise.all([
+				const [resTasks, resKelas, resMapel, resSiswa, resProfil, resKktp] = await Promise.all([
 					supabase
 						.from('nilai_tugas')
 						.select('*, users!nilai_tugas_guru_id_fkey(nama_lengkap, username), nilai_siswa(id, nilai, siswa_id, nama_siswa)')
+						.eq('tahun_ajar', tahunAjar)
+						.eq('semester', semester)
 						.order('tanggal', { ascending: false }),
 					supabase.from('kelas').select('id, nama_kelas').order('nama_kelas', { ascending: true }),
 					supabase.from('mapel').select('id, mapel').order('mapel', { ascending: true }),
+					supabase.from('siswa').select('id, kelas, status').eq('status', 'Aktif'),
 					fetch('/api/settings?key=profil_sekolah').catch(() => ({ ok: false })),
-					fetch('/api/kktp').catch(() => ({ ok: false })),
+					fetch(`/api/kktp?tahun_ajar=${encodeURIComponent(tahunAjar)}&semester=${semester}`).catch(() => ({ ok: false })),
 				]);
 
 				setTasks(resTasks.data || []);
 				setKelasList(resKelas.data || []);
 				setMapelList(resMapel.data || []);
+				setSiswaList(resSiswa.data || []);
 
 				if (resProfil && resProfil.ok) {
 					const pData = await resProfil.json();
@@ -120,7 +127,7 @@ export default function KepsekPenilaianPage() {
 		};
 
 		fetchPenilaianData();
-	}, []);
+	}, [tahunAjar, semester]);
 
 	// Peta KKTP/KKM berdasarkan nama mapel dan tingkat kelas
 	const kktpMap = useMemo(() => {
@@ -176,6 +183,24 @@ export default function KepsekPenilaianPage() {
 		});
 	}, [tasks, filterKelas, filterMapel, filterKategori, searchQuery]);
 
+	const activeStudentIdsByKelas = useMemo(() => {
+		const map = new Map();
+		siswaList.forEach((s) => {
+			if (!s?.kelas) return;
+			if (!map.has(s.kelas)) map.set(s.kelas, new Set());
+			map.get(s.kelas).add(String(s.id));
+		});
+		return map;
+	}, [siswaList]);
+
+	const getActiveTaskScoreRows = useCallback(
+		(task) => {
+			const activeIds = siswaList.length > 0 ? (activeStudentIdsByKelas.get(task?.kelas) || new Set()) : null;
+			return getActiveGradedScoreRows(task?.nilai_siswa || [], activeIds);
+		},
+		[activeStudentIdsByKelas, siswaList.length]
+	);
+
 	// Statistik Komprehensif (Menggunakan KKM spesifik masing-masing mapel & kelas)
 	const overallStats = useMemo(() => {
 		let totalScore = 0;
@@ -185,7 +210,8 @@ export default function KepsekPenilaianPage() {
 
 		tasks.forEach((t) => {
 			const taskKkm = getTaskKKM(t, kktpMap);
-			(t.nilai_siswa || []).forEach((s) => {
+			const activeRows = getActiveTaskScoreRows(t);
+			activeRows.forEach((s) => {
 				const val = parseFloat(s.nilai);
 				if (!isNaN(val)) {
 					totalScore += val;
@@ -206,7 +232,7 @@ export default function KepsekPenilaianPage() {
 			ketuntasan: passRate,
 			tertinggi: highest,
 		};
-	}, [tasks, kktpMap]);
+	}, [tasks, kktpMap, getActiveTaskScoreRows]);
 
 	// Pagination calculations
 	const totalPages = Math.max(1, Math.ceil(filteredTasks.length / itemsPerPage));
@@ -249,7 +275,7 @@ export default function KepsekPenilaianPage() {
 			doc.setFontSize(8.5);
 			doc.setTextColor(71, 85, 105);
 			doc.text(
-				`Tahun Ajaran: ${tahunAjarAktif || '-'}  •  Semester: ${semesterAktif || '-'}  •  Filter Kelas: ${filterKelas}  •  Filter Mapel: ${filterMapel}  •  Kategori: ${filterKategori}`,
+				`Tahun Ajaran: ${tahunAjar || tahunAjarAktif || '-'}  •  Semester: ${semester || semesterAktif || '-'}  •  Filter Kelas: ${filterKelas}  •  Filter Mapel: ${filterMapel}  •  Kategori: ${filterKategori}`,
 				doc.internal.pageSize.getWidth() / 2,
 				endKop + 6.5,
 				{ align: 'center' }
@@ -261,14 +287,14 @@ export default function KepsekPenilaianPage() {
 
 			const tableBody = filteredTasks.map((t, idx) => {
 				const taskKkm = getTaskKKM(t, kktpMap);
-				const scores = (t.nilai_siswa || []).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
+				const scores = getActiveTaskScoreRows(t).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
 				const taskAvg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '-';
 				const passRate = scores.length > 0 ? Math.round((scores.filter((v) => v >= taskKkm).length / scores.length) * 100) : 0;
 
 				return [
 					idx + 1,
 					t.tanggal || '-',
-					t.deskripsi || '-',
+					t.deskripsi || getTaskDisplayTitle(t, '-'),
 					t.users?.nama_lengkap || '-',
 					t.kelas || '-',
 					t.mapel || '-',
@@ -342,13 +368,13 @@ export default function KepsekPenilaianPage() {
 
 		const rows = filteredTasks.map((t) => {
 			const taskKkm = getTaskKKM(t, kktpMap);
-			const scores = (t.nilai_siswa || []).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
+			const scores = getActiveTaskScoreRows(t).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
 			const taskAvg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '-';
 			const passRate = scores.length > 0 ? Math.round((scores.filter((v) => v >= taskKkm).length / scores.length) * 100) : 0;
 
 			return [
 				t.tanggal || '',
-				`"${(t.deskripsi || '').replace(/"/g, '""')}"`,
+				`"${(t.deskripsi || getTaskDisplayTitle(t, '')).replace(/"/g, '""')}"`,
 				`"${(t.users?.nama_lengkap || '').replace(/"/g, '""')}"`,
 				`"${(t.kelas || '').replace(/"/g, '""')}"`,
 				`"${(t.mapel || '').replace(/"/g, '""')}"`,
@@ -378,14 +404,15 @@ export default function KepsekPenilaianPage() {
 
 	// Export single task to CSV dengan KKM tugas yang sesuai
 	const handleExportSingleTaskCSV = (task) => {
-		if (!task || !task.nilai_siswa || task.nilai_siswa.length === 0) {
+		const activeRows = getActiveTaskScoreRows(task);
+		if (!task || activeRows.length === 0) {
 			Swal.fire('Info', 'Tidak ada data nilai siswa untuk diunduh.', 'info');
 			return;
 		}
 
 		const taskKkm = getTaskKKM(task, kktpMap);
 		const headers = ['No', 'Nama Siswa', 'Nilai', `Status KKM (${taskKkm})`];
-		const rows = task.nilai_siswa.map((ns, idx) => {
+		const rows = activeRows.map((ns, idx) => {
 			const val = parseFloat(ns.nilai);
 			const isPass = !isNaN(val) && val >= taskKkm;
 			return [
@@ -403,7 +430,7 @@ export default function KepsekPenilaianPage() {
 		const encodedUri = encodeURI(csvContent);
 		const link = document.createElement('a');
 		link.setAttribute('href', encodedUri);
-		const cleanTitle = (task.kategori || task.deskripsi || 'tugas').replace(/[^a-zA-Z0-9]/g, '_');
+		const cleanTitle = getTaskDisplayTitle(task, 'tugas').replace(/[^a-zA-Z0-9]/g, '_');
 		link.setAttribute(
 			'download',
 			`nilai_${task.kelas || ''}_${cleanTitle}_${new Date().toISOString().split('T')[0]}.csv`
@@ -417,7 +444,7 @@ export default function KepsekPenilaianPage() {
 	const selectedTaskStats = useMemo(() => {
 		if (!selectedTask) return null;
 		const taskKkm = getTaskKKM(selectedTask, kktpMap);
-		const scores = (selectedTask.nilai_siswa || [])
+		const scores = getActiveTaskScoreRows(selectedTask)
 			.map((s) => parseFloat(s.nilai))
 			.filter((v) => !isNaN(v));
 
@@ -430,16 +457,16 @@ export default function KepsekPenilaianPage() {
 		const passRate = total > 0 ? Math.round((passCount / total) * 100) : 0;
 
 		return { kkm: taskKkm, total, avg, highest, lowest, passCount, remedialCount, passRate };
-	}, [selectedTask, kktpMap]);
+	}, [selectedTask, kktpMap, getActiveTaskScoreRows]);
 
 	// Modal student search filter
 	const filteredModalStudents = useMemo(() => {
 		if (!selectedTask) return [];
-		const list = selectedTask.nilai_siswa || [];
+		const list = getActiveTaskScoreRows(selectedTask);
 		if (!modalSearch.trim()) return list;
 		const q = modalSearch.toLowerCase().trim();
 		return list.filter((s) => (s.nama_siswa || '').toLowerCase().includes(q));
-	}, [selectedTask, modalSearch]);
+	}, [selectedTask, modalSearch, getActiveTaskScoreRows]);
 
 	if (loading) {
 		return <Loader />;
@@ -483,7 +510,7 @@ export default function KepsekPenilaianPage() {
 					<div className='bg-teal-50 border-2 border-black rounded-xl p-2.5 sm:p-3 shadow-[2px_2px_0px_0px_#0D0D0D] text-xs font-black shrink-0 text-center min-w-[140px]'>
 						<span className='text-gray-500 block text-[10px] uppercase font-bold'>Periode Sistem</span>
 						<span className='text-teal-950 font-black text-xs sm:text-sm'>
-							TA {tahunAjarAktif || '-'} &bull; Sem {semesterAktif || '-'}
+							TA {tahunAjar || tahunAjarAktif || '-'} &bull; Sem {semester || semesterAktif || '-'}
 						</span>
 					</div>
 				</div>
@@ -696,10 +723,14 @@ export default function KepsekPenilaianPage() {
 							) : (
 								paginatedTasks.map((t, idx) => {
 									const taskKkm = getTaskKKM(t, kktpMap);
-									const scores = (t.nilai_siswa || []).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
+									const activeTotal = activeStudentIdsByKelas.get(t.kelas)?.size || 0;
+									const hasSiswaMaster = siswaList.length > 0;
+									const scores = getActiveTaskScoreRows(t).map((s) => parseFloat(s.nilai)).filter((v) => !isNaN(v));
 									const taskAvg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '-';
 									const passCount = scores.filter((v) => v >= taskKkm).length;
 									const passRate = scores.length > 0 ? Math.round((passCount / scores.length) * 100) : 0;
+									const isOnline = isOnlineTaskId(t.tugas_id);
+									const displayTitle = getTaskDisplayTitle(t, 'Sesi Penilaian');
 
 									return (
 										<tr
@@ -710,8 +741,8 @@ export default function KepsekPenilaianPage() {
 												<div className='space-y-1.5'>
 													<p
 														className='font-black text-xs sm:text-sm text-black leading-snug line-clamp-2 hover:line-clamp-none transition-all cursor-default'
-														title={t.deskripsi || 'Sesi Penilaian'}>
-														{t.deskripsi || 'Sesi Penilaian'}
+														title={displayTitle}>
+														{isOnline ? displayTitle : (t.deskripsi || displayTitle)}
 													</p>
 													<div className='flex flex-wrap items-center gap-1.5'>
 														<span className='inline-flex items-center gap-1 text-[10px] font-bold text-gray-600 bg-gray-100 px-2 py-0.5 rounded border border-black/15'>
@@ -728,8 +759,13 @@ export default function KepsekPenilaianPage() {
 														</span>
 														<span className='inline-flex items-center gap-1 text-[10px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200'>
 															<span>👥</span>
-															<span>{scores.length} Siswa</span>
+															<span>{hasSiswaMaster ? `${scores.length}/${activeTotal} Siswa` : `${scores.length} Siswa`}</span>
 														</span>
+														{isOnline && (
+															<span className='inline-flex items-center text-[10px] font-black uppercase text-blue-900 bg-blue-100 px-2 py-0.5 rounded border border-blue-300'>
+																Tugas Online
+															</span>
+														)}
 													</div>
 												</div>
 											</td>
@@ -901,7 +937,7 @@ export default function KepsekPenilaianPage() {
 									</span>
 								</div>
 								<h3 className='text-base sm:text-lg font-black text-black tracking-tight mt-1 line-clamp-1'>
-									{selectedTask.deskripsi || 'Sesi Penilaian Siswa'}
+									{getTaskDisplayTitle(selectedTask, 'Sesi Penilaian Siswa')}
 								</h3>
 								<p className='text-[11px] font-bold text-gray-700'>
 									Guru: {selectedTask.users?.nama_lengkap || '-'} &bull; Tanggal:{' '}

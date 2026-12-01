@@ -1,14 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { checkClassLock } from '@/utils/erapor';
-import {
-	isEkskulMapel,
-	isMatchingEkskulMapel,
-	getOfficialEkskulName,
-	getPredikatFromNilai,
-	getDefaultNarasiEkskul,
-} from '@/lib/eraporEkskulUtils';
+import { checkClassLock, getKKTPForMapel, fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
 
 async function getAuthInfo(request, supabase) {
 	let role = request.headers.get('x-user-role');
@@ -94,12 +87,10 @@ export async function GET(request) {
 		}
 
 		// Ambil seluruh siswa aktif di kelas tersebut
-		const { data: siswaList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap, jenis_kelamin')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin'],
+		});
 
 		if (siswaErr) throw siswaErr;
 
@@ -128,34 +119,13 @@ export async function GET(request) {
 			existingKualitatif = kualRes.data || [];
 		}
 
-		// Ambil nilai KKM / KKTP spesifik untuk mapel dan jenjang kelas ini
-		let kkm = 75;
-		let kkmSource = 'Standar Sekolah';
-		if (mapelId && kelasData?.nama_kelas) {
-			const s = String(kelasData.nama_kelas || '').trim().toUpperCase();
-			let tingkat = 'VII';
-			if (s.startsWith('VIII.') || s.startsWith('VIII ') || s === 'VIII' || s.startsWith('8') || s.includes('VIII')) {
-				tingkat = 'VIII';
-			} else if (s.startsWith('IX.') || s.startsWith('IX ') || s === 'IX' || s.startsWith('9') || s.includes('IX')) {
-				tingkat = 'IX';
-			}
-
-			const { data: kktpRow } = await supabase
-				.from('kurikulum_kktp')
-				.select('nilai_kktp')
-				.eq('mapel_id', mapelId)
-				.eq('tingkat_kelas', tingkat)
-				.maybeSingle();
-
-			if (kktpRow && kktpRow.nilai_kktp !== null && !isNaN(Number(kktpRow.nilai_kktp))) {
-				kkm = Number(kktpRow.nilai_kktp);
-				kkmSource = `Kurikulum (Kelas ${tingkat})`;
-			} else {
-				const defaultKktp = { VII: 70, VIII: 72, IX: 75 };
-				kkm = defaultKktp[tingkat] || 75;
-				kkmSource = `Standar Jenjang (Kelas ${tingkat})`;
-			}
-		}
+		// Ambil nilai KKM / KKTP spesifik untuk mapel, jenjang, dan periode ini
+		const { kkm, kkmSource } = await getKKTPForMapel(supabase, {
+			mapelId,
+			namaKelas: kelasData?.nama_kelas,
+			tahunAjaran,
+			semester,
+		});
 
 		// Gabungkan data siswa dengan nilai dan deskripsi kualitatif
 		const gradeMap = {};
@@ -329,58 +299,13 @@ export async function POST(request) {
 		}
 
 		// Sinkronisasi otomatis ke rapor_ekstrakurikuler jika ini mapel ekstrakurikuler (Opsi A: kelompok === 'Ekskul')
-		const { data: mapelInfo } = await supabase
-			.from('mapel')
-			.select('id, mapel, nama_resmi, kelompok')
-			.eq('id', mapel_id)
-			.maybeSingle();
-
-		if (mapelInfo?.kelompok === 'Ekskul' || isEkskulMapel(mapel_id, mapelInfo)) {
-			const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapel_id, mapelInfo);
-			const searchKeyword = mapelInfo?.mapel || (mapel_id === 'MP-ASW' ? 'aswaja' : 'khot');
-			for (const g of grades) {
-				if (g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir)) {
-					const numScore = parseFloat(g.nilai_akhir);
-					const pred = getPredikatFromNilai(numScore);
-					const ket = g.deskripsi?.trim() || getDefaultNarasiEkskul(mapel_id, pred) || '-';
-
-					const { data: existingList } = await supabase
-						.from('rapor_ekstrakurikuler')
-						.select('id, nama_kegiatan')
-						.eq('siswa_id', g.siswa_id)
-						.eq('kelas_id', kelas_id)
-						.eq('semester', parseInt(semester, 10) || 1)
-						.eq('tahun_ajaran', tahun_ajaran);
-
-					const existingEks = (existingList || []).find((row) =>
-						isMatchingEkskulMapel(row.nama_kegiatan, mapelInfo || mapel_id)
-					);
-
-					if (existingEks) {
-						await supabase
-							.from('rapor_ekstrakurikuler')
-							.update({
-								nama_kegiatan: ekskulName,
-								predikat: pred,
-								keterangan: ket,
-								updated_at: new Date().toISOString(),
-							})
-							.eq('id', existingEks.id);
-					} else {
-						await supabase.from('rapor_ekstrakurikuler').insert({
-							siswa_id: g.siswa_id,
-							kelas_id,
-							semester: parseInt(semester, 10) || 1,
-							tahun_ajaran,
-							nama_kegiatan: ekskulName,
-							predikat: pred,
-							keterangan: ket,
-							updated_at: new Date().toISOString(),
-						});
-					}
-				}
-			}
-		}
+		await syncEkskulFromKuantitatif(supabase, {
+			kelasId: kelas_id,
+			mapelId: mapel_id,
+			semester,
+			tahunAjaran: tahun_ajaran,
+			grades,
+		});
 
 		return NextResponse.json({
 			success: true,

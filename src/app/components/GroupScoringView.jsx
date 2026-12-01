@@ -26,6 +26,7 @@ import Swal from 'sweetalert2';
 import { getTodayDateString } from '@/lib/dateUtils';
 import { createClient } from '@/utils/supabase/client';
 import { useAcademic } from '@/context/AcademicContext';
+import { clampScore, isValidScore } from '@/lib/penilaianUtils';
 
 // Neo-Brutalism SweetAlert Mixin Classes
 const brutalCustomClass = {
@@ -258,9 +259,20 @@ export default function GroupScoringView({
 		}
 	}, [existingAssessments, activePhaseIndex, loading, sessionData, regularGroups, unassignedSiswa, mapelList]);
 
+	const sanitizeScoreInput = (val) => {
+		if (val === '' || val === null || val === undefined) return '';
+		const n = parseFloat(val);
+		if (!Number.isNaN(n)) {
+			if (n > 100) return '100';
+			if (n < 0) return '0';
+		}
+		return val;
+	};
+
 	// Handler Ubah Skor Kelompok
 	const handleGroupScoreChange = (groupId, newScore) => {
-		setGroupBaseScores((prev) => ({ ...prev, [groupId]: newScore }));
+		const cleanScore = sanitizeScoreInput(newScore);
+		setGroupBaseScores((prev) => ({ ...prev, [groupId]: cleanScore }));
 
 		// Jika fitur sinkronisasi aktif, terapkan ke seluruh anggota kelompok
 		if (syncWithGroup[groupId]) {
@@ -269,7 +281,7 @@ export default function GroupScoringView({
 				setStudentScores((prev) => {
 					const updated = { ...prev };
 					group.members.forEach((m) => {
-						updated[m.id] = newScore;
+						updated[m.id] = cleanScore;
 					});
 					return updated;
 				});
@@ -299,18 +311,20 @@ export default function GroupScoringView({
 
 	// Handler Ubah Skor Individu
 	const handleStudentScoreChange = (groupId, siswaId, newScore) => {
-		setStudentScores((prev) => ({ ...prev, [siswaId]: newScore }));
+		const cleanScore = sanitizeScoreInput(newScore);
+		setStudentScores((prev) => ({ ...prev, [siswaId]: cleanScore }));
 
 		// Cek apakah skor individu berbeda dari skor kelompok
 		const baseScore = groupBaseScores[groupId];
-		if (newScore !== baseScore) {
+		if (cleanScore !== baseScore) {
 			setSyncWithGroup((prev) => ({ ...prev, [groupId]: false }));
 		}
 	};
 
 	// Handler Ubah Skor Siswa Dikecualikan
 	const handleUnassignedScoreChange = (siswaId, newScore) => {
-		setUnassignedScores((prev) => ({ ...prev, [siswaId]: newScore }));
+		const cleanScore = sanitizeScoreInput(newScore);
+		setUnassignedScores((prev) => ({ ...prev, [siswaId]: cleanScore }));
 	};
 
 	// Handler Quick Fill Semua Kelompok
@@ -411,15 +425,15 @@ export default function GroupScoringView({
 			return;
 		}
 
-		// Kumpulkan data nilai siswa
+		// Kumpulkan data nilai siswa (valid 0..100, termasuk nilai 0)
 		const payloadNilai = [];
 		regularGroups.forEach((g) => {
 			(g.members || []).forEach((m) => {
 				const sc = studentScores[m.id];
-				if (sc !== undefined && sc !== null && String(sc).trim() !== '') {
+				if (isValidScore(sc)) {
 					payloadNilai.push({
 						siswa_id: m.id,
-						nilai: parseFloat(sc) || 0,
+						nilai: clampScore(parseFloat(sc)),
 					});
 				}
 			});
@@ -428,10 +442,10 @@ export default function GroupScoringView({
 		if (includeUnassigned) {
 			unassignedSiswa.forEach((u) => {
 				const sc = unassignedScores[u.id];
-				if (sc !== undefined && sc !== null && String(sc).trim() !== '') {
+				if (isValidScore(sc)) {
 					payloadNilai.push({
 						siswa_id: u.id,
-						nilai: parseFloat(sc) || 0,
+						nilai: clampScore(parseFloat(sc)),
 					});
 				}
 			});
@@ -1066,7 +1080,7 @@ export default function GroupScoringView({
 					{/* Tombol Tautan ke Laporan Nilai */}
 					{!isNewPhase && (
 						<a
-							href={`/laporan-nilai`}
+							href='/laporan'
 							target='_blank'
 							rel='noopener noreferrer'
 							className='px-3 sm:px-4 py-2.5 bg-white text-[#0D0D0D] border-[2px] sm:border-[3px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] sm:shadow-[3px_3px_0px_0px_#0D0D0D] font-black uppercase text-xs tracking-wider hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5'>

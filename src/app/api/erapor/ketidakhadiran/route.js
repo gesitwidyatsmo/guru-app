@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { normStatus, parseJamPelajaran, calculateHariAlfa, evaluateDailyAttendance, isJumatOrLibur } from '@/lib/absensiUtils';
-import { checkClassLock } from '@/utils/erapor';
+import { checkClassLock, fetchSiswaSafe } from '@/utils/erapor';
 
 async function getAuthInfo(request, supabase) {
 	const cookieStore = await cookies();
@@ -96,12 +96,10 @@ export async function GET(request) {
 		}
 
 		// 2. Ambil siswa aktif
-		const { data: siswaList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap'],
+		});
 		if (siswaErr) throw siswaErr;
 
 		// 3. Ambil rekap absensi rapor yang sudah ada

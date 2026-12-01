@@ -56,6 +56,28 @@ export async function POST(request) {
 		const taskKategori = parsedTaskSoal?.kategori || 'Formatif';
 		const taskType = parsedTaskSoal?.type || 'Tugas Online';
 
+		// Cegah pengiriman ganda untuk soal Pilihan Ganda (PG) oleh siswa yang sama
+		if (tipeSoal === 'PG') {
+			let dupQuery = supabase
+				.from('pengumpulan_tugas')
+				.select('id')
+				.eq('pin', pin.toUpperCase());
+
+			if (siswaId) {
+				dupQuery = dupQuery.eq('siswa_id', siswaId);
+			} else {
+				dupQuery = dupQuery.eq('nama_siswa', namaSiswa).eq('kelas', kelas);
+			}
+
+			const { data: existingSubmit } = await dupQuery.limit(1).maybeSingle();
+			if (existingSubmit) {
+				return NextResponse.json(
+					{ error: 'Anda sudah mengumpulkan tugas Pilihan Ganda ini sebelumnya.' },
+					{ status: 409 }
+				);
+			}
+		}
+
 		if (tipeSoal === 'PG') {
 			if (!taskError && taskRow) {
 				const soalJson = taskRow.soal;
@@ -258,7 +280,7 @@ export async function POST(request) {
 				targetTA = targetTA || '2026/2027';
 				targetSem = targetSem || 1;
 
-				// Upsert Header (nilai_tugas) — satu per kelas
+				// Insert Header (nilai_tugas) — satu per kelas, jangan timpa tanggal jika sudah ada
 				const { error: headerError } = await supabase.from('nilai_tugas').upsert({
 					tugas_id: tugasId,
 					guru_id: trueGuruId,
@@ -271,7 +293,8 @@ export async function POST(request) {
 					tahun_ajar: targetTA,
 					semester: targetSem
 				}, {
-					onConflict: 'tugas_id'
+					onConflict: 'tugas_id',
+					ignoreDuplicates: true
 				});
 				
 				if (headerError) {

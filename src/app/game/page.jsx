@@ -46,7 +46,7 @@ export default function GameMenu() {
 			{/* Top Bar Navigasi */}
 			<div className='w-full max-w-5xl flex items-center justify-between mb-8 sm:mb-12'>
 				<button
-					onClick={() => router.push('/dashboard')}
+					onClick={() => router.push('/')}
 					className='p-3 sm:p-4 bg-white border-[4px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] hover:-translate-y-1 hover:shadow-[6px_6px_0px_0px_#0D0D0D] active:translate-y-1 active:translate-x-1 active:shadow-none transition-all rounded-none'>
 					<ChevronLeft className='w-6 h-6 sm:w-8 sm:h-8 text-[#0D0D0D]' strokeWidth={3} />
 				</button>

@@ -5,6 +5,9 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import Loader from '@/app/components/loading';
 import { ChevronLeft } from 'lucide-react';
+import { useAcademic } from '@/context/AcademicContext';
+import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
+import { isNonAcademicTask, isValidScore } from '@/lib/penilaianUtils';
 
 // --- Komponen Chart Sederhana Neobrutalism ---
 function SimpleBarChart({ data }) {
@@ -71,6 +74,7 @@ const getColorByScore = (n) => {
 export default function RiwayatPenilaianPage() {
 	const params = useParams();
 	const id = params?.id;
+	const { tahunAjar, semester, buildPeriodeQuery } = useAcademic();
 
 	const [loading, setLoading] = useState(true);
 	const [siswa, setSiswa] = useState(null);
@@ -89,10 +93,11 @@ export default function RiwayatPenilaianPage() {
 				const foundSiswa = Array.isArray(sData) ? sData.find((s) => String(s.id) === String(id)) : null;
 				setSiswa(foundSiswa);
 
-				const nRes = await fetch(`/api/riwayat-nilai?siswa_id=${encodeURIComponent(id)}`);
+				const nRes = await fetch(`/api/riwayat-nilai?siswa_id=${encodeURIComponent(id)}&${buildPeriodeQuery()}`);
 				if (nRes.ok) {
 					const nData = await nRes.json();
-					setNilaiList(Array.isArray(nData) ? nData : []);
+					const academicOnly = (Array.isArray(nData) ? nData : []).filter((item) => !isNonAcademicTask(item));
+					setNilaiList(academicOnly);
 				} else {
 					console.error('Gagal ambil nilai', await nRes.text());
 				}
@@ -104,7 +109,7 @@ export default function RiwayatPenilaianPage() {
 		};
 
 		fetchData();
-	}, [id]);
+	}, [id, tahunAjar, semester, buildPeriodeQuery]);
 
 	const uniqueMapel = useMemo(() => {
 		const m = new Set(nilaiList.map((x) => x.mapel));
@@ -117,16 +122,17 @@ export default function RiwayatPenilaianPage() {
 	}, [nilaiList, filterMapel]);
 
 	const averageScore = useMemo(() => {
-		if (filteredData.length === 0) return 0;
-		const total = filteredData.reduce((acc, curr) => acc + curr.nilai, 0);
-		return Math.round(total / filteredData.length);
+		const validRows = filteredData.filter((x) => isValidScore(x.nilai));
+		if (validRows.length === 0) return 0;
+		const total = validRows.reduce((acc, curr) => acc + Number(curr.nilai), 0);
+		return Math.round(total / validRows.length);
 	}, [filteredData]);
 
 	const chartData = useMemo(() => {
-		const data = [...filteredData].slice(0, 15).reverse();
+		const data = [...filteredData].filter((x) => isValidScore(x.nilai)).slice(0, 15).reverse();
 		return data.map((item) => ({
 			label: filterMapel === 'Semua' ? item.mapel : item.kategori,
-			nilai: item.nilai,
+			nilai: Number(item.nilai),
 		}));
 	}, [filteredData, filterMapel]);
 
@@ -139,14 +145,17 @@ export default function RiwayatPenilaianPage() {
 			<div className='mx-auto max-w-5xl space-y-8 px-4 sm:px-6 lg:px-8'>
 				
 				{/* Header Navigation */}
-				<div className='flex items-center justify-between'>
+				<div className='flex flex-wrap items-center justify-between gap-3'>
 					<button
 						onClick={() => window.history.back()}
 						className='p-4 bg-white border-[4px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] hover:-translate-y-1 hover:shadow-[6px_6px_0px_0px_#0D0D0D] active:translate-y-1 active:translate-x-1 active:shadow-none transition-all rounded-none'>
 						<ChevronLeft className='w-8 h-8 text-[#0D0D0D]' strokeWidth={3} />
 					</button>
-					<div className='bg-[#F5C518] p-3 border-[4px] border-[#0D0D0D] rotate-2 inline-block'>
-						<h1 className='text-2xl sm:text-3xl font-black text-[#0D0D0D] uppercase tracking-widest'>Riwayat Nilai</h1>
+					<div className='flex items-center gap-3'>
+						<AcademicPeriodChip align='right' />
+						<div className='bg-[#F5C518] p-3 border-[4px] border-[#0D0D0D] rotate-2 inline-block'>
+							<h1 className='text-2xl sm:text-3xl font-black text-[#0D0D0D] uppercase tracking-widest'>Riwayat Nilai</h1>
+						</div>
 					</div>
 				</div>
 
@@ -233,7 +242,7 @@ export default function RiwayatPenilaianPage() {
 											<td className='px-6 py-4 font-black text-[#0D0D0D] uppercase'>{item.mapel}</td>
 											<td className='px-6 py-4 font-bold uppercase'>
 												<div className='flex flex-wrap items-center gap-2'>
-													<span>{item.kategori}</span>
+													<span>{String(item.tugas_id || '').startsWith('TGS-ONLINE-') ? (item.deskripsi || item.kategori) : item.kategori}</span>
 													{item.mode_penilaian === 'jumlah_benar' && item.jumlah_benar !== null && item.jumlah_benar !== undefined && (
 														<span className='px-1.5 py-0.5 bg-[#A3E635] text-[#0D0D0D] text-[10px] font-black border border-[#0D0D0D] shadow-[1px_1px_0px_0px_#0D0D0D]'>
 															⭐ {item.jumlah_benar}/{item.total_soal}

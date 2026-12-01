@@ -30,7 +30,7 @@ export default function ERaporDashboard() {
 	const isWaliKelas = auth?.isWaliKelas || false;
 	const isPrivileged = auth?.isPrivileged || false;
 
-	const { tahunAjar, semester } = useAcademic();
+	const { tahunAjarAktif, semesterAktif } = useAcademic();
 
 	const [stats, setStats] = useState(null);
 	const [loading, setLoading] = useState(true);
@@ -39,8 +39,8 @@ export default function ERaporDashboard() {
 		async function fetchStats() {
 			try {
 				const params = new URLSearchParams();
-				if (tahunAjar) params.set('tahun_ajaran', tahunAjar);
-				if (semester) params.set('semester', String(semester));
+				if (tahunAjarAktif) params.set('tahun_ajaran', tahunAjarAktif);
+				if (semesterAktif) params.set('semester', String(semesterAktif));
 				const resStats = await fetch(`/api/erapor/dashboard?${params.toString()}`);
 				if (resStats.ok) {
 					const dataS = await resStats.json();
@@ -54,7 +54,7 @@ export default function ERaporDashboard() {
 		}
 		setLoading(true);
 		fetchStats();
-	}, [tahunAjar, semester]);
+	}, [tahunAjarAktif, semesterAktif]);
 
 	const kbmProgress = stats?.guru_kbm_progress || [];
 	const waliInfo = stats?.wali_kelas_info;

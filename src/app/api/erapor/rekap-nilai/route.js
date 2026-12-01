@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
+import { checkClassLock, getKKTPForMapel, fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
+import { isNonAcademicTask } from '@/lib/penilaianUtils';
 
 async function getAuthInfo(request, supabase) {
 	let role = request.headers.get('x-user-role');
@@ -90,12 +92,10 @@ export async function GET(request) {
 		}
 
 		// 3. Ambil seluruh siswa aktif di kelas tersebut
-		const { data: siswaList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap, jenis_kelamin')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin'],
+		});
 
 		if (siswaErr) throw siswaErr;
 
@@ -103,7 +103,9 @@ export async function GET(request) {
 
 		// 4. Ambil data nilai_tugas & nilai_siswa jika mapel dipilih
 		let rawNilaiList = [];
+		let filteredTugasList = [];
 		if (mapelData && siswaIds.length > 0) {
+			const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
 			let queryTugas = supabase
 				.from('nilai_tugas')
 				.select(`
@@ -119,7 +121,7 @@ export async function GET(request) {
 					semester
 				`)
 				.eq('kelas', kelasData.nama_kelas)
-				.eq('mapel', mapelData.mapel);
+				.in('mapel', mapelNames);
 
 			if (tahunAjaran) {
 				queryTugas = queryTugas.eq('tahun_ajar', tahunAjaran);
@@ -131,8 +133,10 @@ export async function GET(request) {
 			const { data: tugasList, error: tugasErr } = await queryTugas;
 			if (tugasErr) throw tugasErr;
 
-			if (tugasList && tugasList.length > 0) {
-				const tugasIds = tugasList.map((t) => t.tugas_id);
+			filteredTugasList = (tugasList || []).filter((t) => !isNonAcademicTask(t));
+
+			if (filteredTugasList.length > 0) {
+				const tugasIds = filteredTugasList.map((t) => t.tugas_id);
 				const { data: scoresData, error: scoresErr } = await supabase
 					.from('nilai_siswa')
 					.select('tugas_id, siswa_id, nilai')
@@ -143,7 +147,7 @@ export async function GET(request) {
 
 				// Gabungkan informasi tugas dan nilai
 				const tugasMap = {};
-				tugasList.forEach((t) => {
+				filteredTugasList.forEach((t) => {
 					tugasMap[t.tugas_id] = t;
 				});
 
@@ -186,34 +190,13 @@ export async function GET(request) {
 			}
 		}
 
-		// 6. Ambil nilai KKM / KKTP spesifik untuk mapel dan jenjang kelas ini
-		let kkm = 75;
-		let kkmSource = 'Standar Sekolah';
-		if (mapelId && kelasData?.nama_kelas) {
-			const s = String(kelasData.nama_kelas || '').trim().toUpperCase();
-			let tingkat = 'VII';
-			if (s.startsWith('VIII.') || s.startsWith('VIII ') || s === 'VIII' || s.startsWith('8') || s.includes('VIII')) {
-				tingkat = 'VIII';
-			} else if (s.startsWith('IX.') || s.startsWith('IX ') || s === 'IX' || s.startsWith('9') || s.includes('IX')) {
-				tingkat = 'IX';
-			}
-
-			const { data: kktpRow } = await supabase
-				.from('kurikulum_kktp')
-				.select('nilai_kktp')
-				.eq('mapel_id', mapelId)
-				.eq('tingkat_kelas', tingkat)
-				.maybeSingle();
-
-			if (kktpRow && kktpRow.nilai_kktp !== null && !isNaN(Number(kktpRow.nilai_kktp))) {
-				kkm = Number(kktpRow.nilai_kktp);
-				kkmSource = `Kurikulum (Kelas ${tingkat})`;
-			} else {
-				const defaultKktp = { VII: 70, VIII: 72, IX: 75 };
-				kkm = defaultKktp[tingkat] || 75;
-				kkmSource = `Standar Jenjang (Kelas ${tingkat})`;
-			}
-		}
+		// 6. Ambil nilai KKM / KKTP spesifik untuk mapel, jenjang, dan periode ini
+		const { kkm, kkmSource } = await getKKTPForMapel(supabase, {
+			mapelId,
+			namaKelas: kelasData?.nama_kelas,
+			tahunAjaran,
+			semester,
+		});
 
 		// 7. Ambil nilai yang sudah pernah disimpan di rapor_nilai_kuantitatif
 		let existingKuantitatif = {};
@@ -243,6 +226,12 @@ export async function GET(request) {
 			rapor_nilai_kuantitatif: existingKuantitatif[s.id] ?? null,
 		}));
 
+		const lockInfo = await checkClassLock(supabase, {
+			kelasId,
+			tahunAjaran: tahunAjaran || '2026/2027',
+			semester,
+		});
+
 		return NextResponse.json({
 			kelas: kelasData,
 			mapel: mapelData,
@@ -250,6 +239,10 @@ export async function GET(request) {
 			tahun_ajaran: tahunAjaran,
 			kkm,
 			kkm_source: kkmSource,
+			is_locked: lockInfo.isLocked,
+			is_locked_global: lockInfo.isGlobal,
+			locked_by_name: lockInfo.lockedByName,
+			tugas_list: filteredTugasList,
 			nilai_list: rawNilaiList,
 			students,
 		});
@@ -270,6 +263,24 @@ export async function POST(request) {
 
 		if (!kelas_id || !mapel_id || !tahun_ajaran || !Array.isArray(grades)) {
 			return NextResponse.json({ error: 'Data payload tidak lengkap' }, { status: 400 });
+		}
+
+		// Cek apakah rombel atau sistem E-Rapor sedang dikunci
+		const lockInfo = await checkClassLock(supabase, {
+			kelasId: kelas_id,
+			tahunAjaran: tahun_ajaran,
+			semester,
+		});
+		if (lockInfo.isLocked) {
+			const isPrivileged = role === 'Admin' || role === 'Kurikulum' || role === 'Superadmin';
+			if (!isPrivileged) {
+				return NextResponse.json(
+					{
+						error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Nilai rapor tidak dapat diubah lagi. Hubungi Wali Kelas atau Kurikulum untuk membuka kunci.`,
+					},
+					{ status: 403 }
+				);
+			}
 		}
 
 		// Validasi otorisasi Guru
@@ -332,6 +343,14 @@ export async function POST(request) {
 
 			if (error) throw error;
 		}
+
+		await syncEkskulFromKuantitatif(supabase, {
+			kelasId: kelas_id,
+			mapelId: mapel_id,
+			semester,
+			tahunAjaran: tahun_ajaran,
+			grades,
+		});
 
 		return NextResponse.json({
 			success: true,

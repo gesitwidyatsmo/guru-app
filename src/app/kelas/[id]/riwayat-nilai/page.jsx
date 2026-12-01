@@ -6,11 +6,14 @@ import SectionHeader from '@/app/components/SectionHeader';
 import Link from 'next/link';
 import Loader from '@/app/components/loading';
 import { createClient } from '@/utils/supabase/client';
+import { useAcademic } from '@/context/AcademicContext';
+import { getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
 
 export default function RiwayatNilaiPage() {
 	const params = useParams();
 	const router = useRouter();
 	const { id } = params;
+	const { tahunAjar, semester, buildPeriodeQuery } = useAcademic();
 
 	const [namaKelas, setNamaKelas] = useState('');
 	const [mapelList, setMapelList] = useState([]);
@@ -33,7 +36,7 @@ export default function RiwayatNilaiPage() {
 					setNamaKelas(dataKelas.nama_kelas);
 				}
 
-				const dataMapel = await fetch('/api/mapel?all=false', { cache: 'no-store' }).then(res => res.json());
+				const dataMapel = await fetch(`/api/mapel?all=false&${buildPeriodeQuery()}`, { cache: 'no-store' }).then(res => res.json());
 				if (dataMapel) {
 					setMapelList(dataMapel);
 				}
@@ -58,7 +61,12 @@ export default function RiwayatNilaiPage() {
 			const role = userData?.role;
 			const userId = userData?.id_user;
 
-			let query = supabase.from('nilai_tugas').select('tugas_id, guru_id, kategori, type, deskripsi, mapel, tanggal, kelas, mode_penilaian, total_soal').eq('kelas', namaKelas);
+			let query = supabase
+				.from('nilai_tugas')
+				.select('tugas_id, guru_id, kategori, type, deskripsi, mapel, tanggal, kelas, mode_penilaian, total_soal')
+				.eq('kelas', namaKelas)
+				.eq('tahun_ajar', tahunAjar)
+				.eq('semester', semester);
 
 			if (selectedMapel) {
 				query = query.eq('mapel', selectedMapel);
@@ -82,7 +90,7 @@ export default function RiwayatNilaiPage() {
 		} finally {
 			setLoading(false);
 		}
-	}, [namaKelas, selectedMapel, currentMonth, currentYear]);
+	}, [namaKelas, selectedMapel, currentMonth, currentYear, tahunAjar, semester]);
 
 	useEffect(() => {
 		fetchTugas();
@@ -264,21 +272,30 @@ export default function RiwayatNilaiPage() {
 															</div>
 
 															{/* Konten */}
-															<div>
-																<div className='flex flex-wrap items-center gap-2 mb-1'>
-																	<div className='inline-block bg-[#F5C518] px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>{tugas.mapel}</div>
-																	<div className='inline-block bg-[#00A693] text-white px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>{tugas.type || 'Formatif'}</div>
-																	{tugas.mode_penilaian === 'jumlah_benar' && (
-																		<div className='inline-block bg-[#A3E635] text-[#0D0D0D] px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>
-																			⭐ {tugas.total_soal} Soal
+															{(() => {
+																const isOnline = isOnlineTaskId(tugas.tugas_id);
+																const displayTitle = getTaskDisplayTitle(tugas);
+																return (
+																	<div>
+																		<div className='flex flex-wrap items-center gap-2 mb-1'>
+																			<div className='inline-block bg-[#F5C518] px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>{tugas.mapel}</div>
+																			<div className='inline-block bg-[#00A693] text-white px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>{tugas.type || 'Formatif'}</div>
+																			{isOnline && (
+																				<div className='inline-block bg-[#2F80ED] text-white px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>Tugas Online</div>
+																			)}
+																			{tugas.mode_penilaian === 'jumlah_benar' && (
+																				<div className='inline-block bg-[#A3E635] text-[#0D0D0D] px-2 py-0.5 border-[2px] border-[#0D0D0D] text-[10px] font-black uppercase tracking-widest shadow-[2px_2px_0px_0px_#0D0D0D]'>
+																					⭐ {tugas.total_soal} Soal
+																				</div>
+																			)}
 																		</div>
-																	)}
-																</div>
-																<h4 className='text-xl sm:text-2xl font-black text-[#0D0D0D] uppercase tracking-wider'>{tugas.kategori}</h4>
-																{tugas.deskripsi && (
-																	<p className='mt-1 text-sm text-[#0D0D0D] font-medium opacity-80 line-clamp-1'>{tugas.deskripsi}</p>
-																)}
-															</div>
+																		<h4 className='text-xl sm:text-2xl font-black text-[#0D0D0D] uppercase tracking-wider'>{displayTitle}</h4>
+																		{!isOnline && tugas.deskripsi && (
+																			<p className='mt-1 text-sm text-[#0D0D0D] font-medium opacity-80 line-clamp-1'>{tugas.deskripsi}</p>
+																		)}
+																	</div>
+																);
+															})()}
 														</div>
 
 														<div className='bg-[#0D0D0D] text-white p-3 border-[3px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#F5C518] self-end sm:self-auto transform group-hover:translate-x-1 transition-transform'>

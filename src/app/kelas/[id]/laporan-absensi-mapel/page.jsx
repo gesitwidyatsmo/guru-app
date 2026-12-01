@@ -488,7 +488,7 @@ export default function LaporanAbsensiMapelPage() {
 							Daftar Kelas
 						</button>
 						<button
-							onClick={() => router.push('/dashboard')}
+							onClick={() => router.push('/')}
 							className='bg-white text-[#0D0D0D] border-[3px] border-[#0D0D0D] font-black uppercase px-6 py-3 shadow-[4px_4px_0px_0px_#0D0D0D] hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_0px_#0D0D0D] active:translate-y-1 active:shadow-none transition-all'>
 							Dashboard
 						</button>

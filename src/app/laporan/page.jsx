@@ -203,96 +203,40 @@ export default function LaporanPage() {
 		);
 	}, [pivotedAbsensi?.barisSiswa, searchQuery]);
 
-	// --- Logic Baru: Pivot Nilai (Rata-rata memperhitungkan nilai 0 & Nilai Sikap dari Poin) ---
-	const pivotNilai = useCallback((dataRaw, dataPoin = []) => {
-		if (!Array.isArray(dataRaw) || dataRaw.length === 0) return { kolomTugas: [], barisSiswa: [] };
-
-		// 1. Identifikasi Semua Kolom Tugas Unik
-		const tugasMap = new Map();
-		for (const item of dataRaw) {
-			const key = item.tugas_id ? String(item.tugas_id) : `${item.kategori}::${String(item.tanggal).slice(0, 10)}`;
-			if (!tugasMap.has(key)) {
-				tugasMap.set(key, {
-					key,
-					judul: item.kategori || '-',
-					tanggal: String(item.tanggal || '').slice(0, 10),
-				});
-			}
-		}
-		// Sort tugas berdasarkan tanggal
-		const kolomTugas = Array.from(tugasMap.values()).sort((a, b) => new Date(a.tanggal) - new Date(b.tanggal));
-
-		// Map Poin per Siswa
-		const poinPerSiswa = {};
-		(dataPoin || []).forEach((p) => {
-			const sid = String(p.siswa_id);
-			if (!poinPerSiswa[sid]) poinPerSiswa[sid] = [];
-			poinPerSiswa[sid].push(p);
+	// --- Logic Baru: Pivot Nilai dari API /api/nilai/rekap (Aturan 2 Tingkat + Tugas Kosong = 0) ---
+	const pivotedNilai = useMemo(() => {
+		if (activeTab !== 'nilai' || !dataRekap) return { kolomTugas: [], barisSiswa: [], kkm: 75 };
+		const kolomTugas = (dataRekap.tugasList || []).map((t) => {
+			const isOnline = String(t.tugas_id || '').startsWith('TGS-ONLINE-');
+			return {
+				key: String(t.tugas_id),
+				judul: isOnline ? (t.deskripsi || t.kategori || '-') : (t.kategori || t.deskripsi || '-'),
+				tanggal: String(t.tanggal || '').slice(0, 10),
+				type: t.type || '',
+			};
 		});
-
-		// 2. Siapkan Baris Siswa
-		const siswaKelasIni = siswaList.filter((s) => String(s.kelas).trim() === String(selectedKelas).trim());
-		const barisMap = new Map();
-
-		// Init baris untuk setiap siswa
-		siswaKelasIni.forEach((s) => {
-			barisMap.set(String(s.id), {
+		const barisSiswa = (dataRekap.siswa || [])
+			.map((s) => ({
 				siswa_id: String(s.id),
 				nis: s.nis || '-',
 				nama_lengkap: s.nama_lengkap || '-',
-				nilaiByTugas: {},
-				rataRata: 0, // Default 0
-			});
-		});
+				nilaiByTugas: s.nilai || {},
+				harian: s.harian ?? null,
+				sumatif: s.sumatif ?? null,
+				uas: s.uas ?? null,
+				rataRata: Number(s.avg ?? s.finalOrig ?? 0),
+				totalPoinBersih: s.totalPoinBersih ?? 0,
+				predikatSikap: s.predikatSikap,
+			}))
+			.sort((a, b) => String(a.nama_lengkap).localeCompare(String(b.nama_lengkap), 'id'));
 
-		// 3. Isi Nilai ke Baris Siswa
-		for (const item of dataRaw) {
-			const sid = String(item.siswa_id);
-			if (!barisMap.has(sid)) continue; // Skip siswa yang tidak ada di master kelas ini
-
-			const tugasKey = item.tugas_id ? String(item.tugas_id) : `${item.kategori}::${String(item.tanggal).slice(0, 10)}`;
-			barisMap.get(sid).nilaiByTugas[tugasKey] = item.nilai;
-		}
-
-		// 4. Hitung Rata-rata & Kalkulasi Nilai Sikap dari Poin
-		const barisSiswa = Array.from(barisMap.values()).map((row) => {
-			let sum = 0;
-
-			// Loop ke semua kolom tugas yang ada
-			kolomTugas.forEach((t) => {
-				const v = row.nilaiByTugas[t.key];
-
-				// Cek apakah ada nilai valid
-				if (v !== undefined && v !== null && String(v).trim() !== '') {
-					const num = Number(v);
-					if (!Number.isNaN(num)) {
-						sum += num;
-					}
-				}
-			});
-
-			const pembagi = kolomTugas.length;
-			const avg = pembagi > 0 ? Math.round(sum / pembagi) : 0;
-
-			// Hitung Poin Sikap
-			const poinSiswa = poinPerSiswa[row.siswa_id] || [];
-			const totalPoinBersih = hitungTotalPoinBersih(poinSiswa);
-			const predikatSikap = konversiPoinKeSikap(totalPoinBersih);
-
-			return { ...row, rataRata: avg, totalPoinBersih, predikatSikap };
-		});
-
-		// Sort nama siswa
-		barisSiswa.sort((a, b) => String(a.nama_lengkap).localeCompare(String(b.nama_lengkap), 'id'));
-
-		return { kolomTugas, barisSiswa };
-	}, [siswaList, selectedKelas]);
-
-	// Memoize Pivot Nilai
-	const pivotedNilai = useMemo(() => {
-		if (activeTab !== 'nilai' || !dataRekap?.data) return { kolomTugas: [], barisSiswa: [] };
-		return pivotNilai(dataRekap.data, dataRekap.dataPoin || []);
-	}, [activeTab, dataRekap, pivotNilai]);
+		return {
+			kolomTugas,
+			barisSiswa,
+			kkm: Number(dataRekap.kkm) || 75,
+			incompleteTasks: dataRekap.incompleteTasks || [],
+		};
+	}, [activeTab, dataRekap]);
 
 	// --- LOGIC PERILAKU / POIN ---
 	const rekapPerilakuSiswa = useMemo(() => {
@@ -404,27 +348,24 @@ export default function LaporanPage() {
 
 			if (activeTab === 'nilai') {
 				if (!selectedMapel) return;
-				const [resNilai, resPoin] = await Promise.all([
-					fetch(`/api/tugas?kelas=${encodeURIComponent(selectedKelas)}&mapel=${encodeURIComponent(selectedMapel)}&${buildPeriodeQuery()}`),
-					fetch(`/api/poin?kelas=${encodeURIComponent(selectedKelas)}&${buildPeriodeQuery()}`)
-				]);
-				if (!resNilai.ok) throw new Error('Gagal memuat data nilai');
-				const data = await resNilai.json();
-				const dataPoin = resPoin.ok ? await resPoin.json() : [];
+				const url = `/api/nilai/rekap?kelas=${encodeURIComponent(selectedKelas)}&mapel=${encodeURIComponent(selectedMapel)}&bulan=${encodeURIComponent(bulan)}&tahun=${encodeURIComponent(tahun)}&${buildPeriodeQuery()}`;
+				const resRekap = await fetch(url);
+				if (!resRekap.ok) throw new Error('Gagal memuat data rekap nilai');
+				const rekapJson = await resRekap.json();
+				setDataRekap(rekapJson);
 
-				const filtered = data.filter((item) => {
-					const d = new Date(item.tanggal);
-					const isYearMatch = d.getFullYear() === parseInt(tahun);
-					if (bulan === 'all') return isYearMatch;
-					return d.getMonth() + 1 === parseInt(bulan) && isYearMatch;
-				});
-				setDataRekap({ data: filtered, dataPoin });
-
-				// Stats Nilai Simple
-				const vals = filtered.map((r) => Number(r.nilai)).filter((n) => !isNaN(n));
+				const listSiswa = rekapJson.siswa || [];
 				setStats({
-					totalNilai: vals.length,
-					rataRata: vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0,
+					totalNilai: rekapJson.totalTugas || 0,
+					rataRata:
+						listSiswa.length > 0
+							? Number(
+									(
+										listSiswa.reduce((a, s) => a + Number(s.avg ?? 0), 0) /
+										listSiswa.length
+									).toFixed(1)
+							  )
+							: 0,
 				});
 			}
 
@@ -506,18 +447,39 @@ export default function LaporanPage() {
 				rowData.push(row.stats.H, row.stats.I, row.stats.S, row.stats.A, `${row.persentase}%`);
 				aoa.push(rowData);
 			});
-		} else if (activeTab === 'nilai' && dataRekap.data) {
-			const { kolomTugas, barisSiswa } = pivotedNilai;
-			const headerTugas = kolomTugas.map((t) => `${t.judul} (${new Date(t.tanggal).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })})`);
-			aoa.push(['No', 'NIS', 'Nama Siswa', ...headerTugas, 'Rata-rata', 'Status', 'Poin Bersih', 'Nilai Sikap']);
+		} else if (activeTab === 'nilai' && dataRekap?.siswa) {
+			const { kolomTugas, barisSiswa, kkm } = pivotedNilai;
+			const headerTugas = kolomTugas.map((t) =>
+				t.tanggal
+					? `${t.judul} (${new Date(t.tanggal).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })})`
+					: t.judul
+			);
+			aoa.push([
+				'No',
+				'NIS',
+				'Nama Siswa',
+				...headerTugas,
+				'Formatif',
+				'Sumatif',
+				'SAS',
+				'Nilai Akhir',
+				`Status (KKTP ${kkm})`,
+				'Poin Bersih',
+				'Nilai Sikap',
+			]);
 			barisSiswa.forEach((row, idx) => {
 				const rowData = [idx + 1, row.nis, row.nama_lengkap];
 				kolomTugas.forEach((t) => {
 					const val = row.nilaiByTugas[t.key];
-					rowData.push(val !== undefined ? Number(val) : '-');
+					rowData.push(val !== undefined && val !== null ? Number(val) : 0);
 				});
-				rowData.push(row.rataRata ?? '-');
-				rowData.push(row.rataRata >= 75 ? 'Tuntas' : 'Belum Tuntas');
+				rowData.push(
+					row.harian !== null ? Number(row.harian.toFixed(1)) : '-',
+					row.sumatif !== null ? Number(row.sumatif.toFixed(1)) : '-',
+					row.uas !== null ? Number(row.uas.toFixed(1)) : '-',
+					Number((row.rataRata || 0).toFixed(1)),
+					row.rataRata >= kkm ? 'Tuntas' : 'Belum Tuntas'
+				);
 				const pts = row.totalPoinBersih ?? 0;
 				rowData.push(pts > 0 ? `+${pts}` : `${pts}`);
 				rowData.push(row.predikatSikap ? `${row.predikatSikap.predikat} (${row.predikatSikap.label})` : '-');
@@ -642,8 +604,8 @@ export default function LaporanPage() {
 			});
 
 			doc.save(`Rekap_Absensi_${selectedKelas}_${selectedMapel}_${bulan}_${tahun}.pdf`);
-		} else if (activeTab === 'nilai' && dataRekap?.data) {
-			const { kolomTugas, barisSiswa } = pivotedNilai;
+		} else if (activeTab === 'nilai' && dataRekap?.siswa) {
+			const { kolomTugas, barisSiswa, kkm } = pivotedNilai;
 			const doc = new jsPDF({ orientation: 'landscape' });
 			const startY = drawKopSuratPDF(doc, schoolProfile);
 
@@ -656,19 +618,22 @@ export default function LaporanPage() {
 			doc.setFont('helvetica', 'normal');
 			doc.setFontSize(8.5);
 			doc.setTextColor(71, 85, 105);
-			doc.text(`Mata Pelajaran: ${selectedMapel}  •  Periode: ${bulan === 'all' ? 'Semua Bulan' : bulan}/${tahun}`, pWidth / 2, startY + 8, { align: 'center' });
+			doc.text(`Mata Pelajaran: ${selectedMapel}  •  Periode: ${bulan === 'all' ? `TA ${tahunAjar || '-'} Sem ${semester || '-'}` : `${bulan}/${tahun}`}  •  KKTP: ${kkm}`, pWidth / 2, startY + 8, { align: 'center' });
 
-			const head = [['No', 'NIS', 'Nama Siswa', ...kolomTugas.map(t => t.judul), 'Rata2', 'Poin', 'Sikap']];
+			const head = [['No', 'NIS', 'Nama Siswa', ...kolomTugas.map((t) => t.judul), 'Formatif', 'Sumatif', 'SAS', 'Nilai Akhir', 'Poin', 'Sikap']];
 			const body = barisSiswa.map((row, idx) => {
 				const pts = row.totalPoinBersih ?? 0;
 				return [
 					idx + 1,
 					row.nis || '-',
 					row.nama_lengkap || '-',
-					...kolomTugas.map(t => row.nilaiByTugas[t.key] !== undefined ? row.nilaiByTugas[t.key] : '-'),
-					row.rataRata,
+					...kolomTugas.map((t) => (row.nilaiByTugas[t.key] !== undefined && row.nilaiByTugas[t.key] !== null ? row.nilaiByTugas[t.key] : '0*')),
+					row.harian !== null ? row.harian.toFixed(1) : '-',
+					row.sumatif !== null ? row.sumatif.toFixed(1) : '-',
+					row.uas !== null ? row.uas.toFixed(1) : '-',
+					row.rataRata.toFixed(1),
 					pts > 0 ? `+${pts}` : `${pts}`,
-					row.predikatSikap ? `${row.predikatSikap.predikat} (${row.predikatSikap.label})` : '-'
+					row.predikatSikap ? `${row.predikatSikap.predikat} (${row.predikatSikap.label})` : '-',
 				];
 			});
 
@@ -914,7 +879,7 @@ export default function LaporanPage() {
 								value={tahun}
 								onChange={(e) => setTahun(e.target.value)}
 								className='w-full rounded-xl border-2 border-black px-3 py-2 font-bold text-black bg-white outline-none cursor-pointer focus:border-[#E8451A]'>
-								{[2024, 2025, 2026].map((t) => (
+								{[2024, 2025, 2026, 2027, 2028].map((t) => (
 									<option
 										key={t}
 										value={t}>
@@ -1089,10 +1054,18 @@ export default function LaporanPage() {
 						)}
 
 						{/* --- TABEL NILAI --- */}
-						{activeTab === 'nilai' && dataRekap?.data && (
+						{activeTab === 'nilai' && dataRekap?.siswa && (
 							<div>
+								{pivotedNilai.incompleteTasks && pivotedNilai.incompleteTasks.length > 0 && (
+									<div className='p-4 bg-[#FEF08A] border-b-[4px] border-black text-xs font-bold text-black'>
+										<span className='font-black uppercase'>Perhatian: {pivotedNilai.incompleteTasks.length} tugas belum terisi penuh</span> —{' '}
+										{pivotedNilai.incompleteTasks.slice(0, 3).map((t) => `${t.title} (${t.filledCount}/${t.totalStudents} siswa)`).join(', ')}
+										{pivotedNilai.incompleteTasks.length > 3 ? `, dan ${pivotedNilai.incompleteTasks.length - 3} tugas lainnya` : ''}.
+										Tugas yang belum dinilai siswa otomatis dihitung <span className='px-1 bg-rose-200 border border-black font-black'>0*</span> pada pembagi kategori.
+									</div>
+								)}
 								<div className='overflow-x-auto'>
-									<table className='w-full min-w-[850px]'>
+									<table className='w-full min-w-[900px]'>
 										<thead className='bg-[#F5C518] border-b-[4px] border-black'>
 											<tr>
 												<th className='px-4 py-4 text-center text-sm font-black text-black uppercase border-r-[3px] border-black w-16'>No</th>
@@ -1100,12 +1073,20 @@ export default function LaporanPage() {
 												{pivotedNilai.kolomTugas.map((t) => (
 													<th
 														key={t.key}
+														title={t.tanggal ? `${t.judul} (${t.tanggal})` : t.judul}
 														className='px-4 py-4 text-center text-sm font-black text-black border-r-[3px] border-black'>
-														{t.judul}
+														<div>{t.judul}</div>
+														{t.type && <span className='block text-[10px] font-bold text-black/70 uppercase'>{t.type}</span>}
 													</th>
 												))}
-												<th className='px-4 py-4 text-center text-sm font-black text-black border-r-[3px] border-black bg-[#C4F0EB]'>Rata2</th>
-												<th className='px-4 py-4 text-center text-sm font-black text-black border-r-[3px] border-black bg-[#FFE8DC]'>Status</th>
+												<th className='px-3 py-4 text-center text-xs font-black text-black border-r-[2px] border-black bg-[#C4F0EB]'>Formatif</th>
+												<th className='px-3 py-4 text-center text-xs font-black text-black border-r-[2px] border-black bg-[#DBEAFE]'>Sumatif</th>
+												<th className='px-3 py-4 text-center text-xs font-black text-black border-r-[3px] border-black bg-[#FFD6D6]'>SAS</th>
+												<th className='px-4 py-4 text-center text-sm font-black text-black border-r-[3px] border-black bg-[#C4F0EB]'>Nilai Akhir</th>
+												<th className='px-4 py-4 text-center text-sm font-black text-black border-r-[3px] border-black bg-[#FFE8DC]'>
+													Status
+													<span className='block text-[10px] font-bold text-black/70'>KKTP {pivotedNilai.kkm}</span>
+												</th>
 												<th className='px-4 py-4 text-center text-sm font-black text-black bg-[#C4F0EB]'>Nilai Sikap (Poin)</th>
 											</tr>
 										</thead>
@@ -1114,17 +1095,36 @@ export default function LaporanPage() {
 												<tr key={row.siswa_id} className='hover:bg-gray-100 transition-colors'>
 													<td className='px-4 py-3 font-black text-black border-r-[3px] border-black text-center'>{idx + 1}</td>
 													<td className='px-6 py-3 font-black text-black border-r-[3px] border-black'>{row.nama_lengkap}</td>
-													{pivotedNilai.kolomTugas.map((t) => (
-														<td
-															key={t.key}
-															className='px-4 py-3 text-center font-bold text-black border-r-[3px] border-black'>
-															{row.nilaiByTugas[t.key] ?? '-'}
-														</td>
-													))}
-													<td className='px-4 py-3 text-center font-black text-[#00A693] border-r-[3px] border-black bg-[#C4F0EB]/30'>{row.rataRata}</td>
+													{pivotedNilai.kolomTugas.map((t) => {
+														const val = row.nilaiByTugas[t.key];
+														const hasScore = val !== undefined && val !== null;
+														return (
+															<td
+																key={t.key}
+																className='px-4 py-3 text-center font-bold text-black border-r-[3px] border-black'>
+																{hasScore ? val : (
+																	<span className='inline-block px-1.5 py-0.5 bg-rose-100 text-rose-800 border border-rose-400 rounded text-[10px] font-black' title='Belum dinilai — dihitung 0'>
+																		0*
+																	</span>
+																)}
+															</td>
+														);
+													})}
+													<td className='px-3 py-3 text-center font-bold text-black border-r-[2px] border-black bg-[#C4F0EB]/20'>
+														{row.harian !== null ? row.harian.toFixed(1) : '-'}
+													</td>
+													<td className='px-3 py-3 text-center font-bold text-black border-r-[2px] border-black bg-[#DBEAFE]/30'>
+														{row.sumatif !== null ? row.sumatif.toFixed(1) : '-'}
+													</td>
+													<td className='px-3 py-3 text-center font-bold text-black border-r-[3px] border-black bg-[#FFD6D6]/20'>
+														{row.uas !== null ? row.uas.toFixed(1) : '-'}
+													</td>
+													<td className='px-4 py-3 text-center font-black text-[#00A693] border-r-[3px] border-black bg-[#C4F0EB]/30'>
+														{row.rataRata.toFixed(1)}
+													</td>
 													<td className='px-4 py-3 text-center border-r-[3px] border-black bg-[#FFE8DC]/30'>
-														<span className={`inline-block px-3 py-1 text-[10px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D] ${row.rataRata >= 75 ? 'bg-[#00A693] text-white' : 'bg-[#E8451A] text-white'}`}>
-															{row.rataRata >= 75 ? 'Tuntas' : 'Belum'}
+														<span className={`inline-block px-3 py-1 text-[10px] font-black uppercase border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D] ${row.rataRata >= pivotedNilai.kkm ? 'bg-[#00A693] text-white' : 'bg-[#E8451A] text-white'}`}>
+															{row.rataRata >= pivotedNilai.kkm ? 'Tuntas' : 'Belum'}
 														</span>
 													</td>
 													<td className='px-4 py-3 text-center bg-white'>

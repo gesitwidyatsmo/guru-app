@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat } from '@/utils/erapor';
+import { extractTingkat, fetchSiswaSafe } from '@/utils/erapor';
 import {
 	convertMapelScoreToEkskul,
 	getDefaultNarasiEkskul,
@@ -102,12 +102,10 @@ export async function GET(request) {
 			}
 		}
 
-		const { data: siswaList, error: siswaErr } = await supabase
-			.from('siswa')
-			.select('id, nis, nisn, nama_lengkap')
-			.eq('kelas', kelasData.nama_kelas)
-			.eq('status', 'Aktif')
-			.order('nama_lengkap', { ascending: true });
+		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+			kelasNama: kelasData.nama_kelas,
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap'],
+		});
 		if (siswaErr) throw siswaErr;
 
 		const siswaIds = (siswaList || []).map((s) => s.id);
@@ -431,7 +429,7 @@ export async function POST(request) {
 					kelas_id,
 					semester: parseInt(semester, 10) || 1,
 					tahun_ajaran,
-					nama_kegiatan: matchedMapel?.nama_resmi || nama,
+					nama_ekskul: matchedMapel?.nama_resmi || nama,
 					predikat: predikat || '',
 					keterangan: keterangan || '',
 					updated_at: new Date().toISOString(),

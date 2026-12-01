@@ -5,6 +5,8 @@ import { useEffect, useState, useCallback } from 'react';
 import SectionHeader from '@/app/components/SectionHeader';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
+import { deleteTugasById } from '@/lib/penilaianClient';
+import { getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
 
 export default function DetailNilaiPage() {
 	const params = useParams();
@@ -123,10 +125,12 @@ export default function DetailNilaiPage() {
 						}));
 					}
 
+					const isOnline = isOnlineTaskId(tugasId);
 					setTugasData({
-						judul: tugasDetail.kategori,
+						judul: getTaskDisplayTitle(tugasDetail),
 						type: tugasDetail.type || 'Formatif',
-						deskripsi: tugasDetail.deskripsi || '',
+						deskripsi: isOnline ? '' : (tugasDetail.deskripsi || ''),
+						isOnline,
 						mapel: tugasDetail.mapel,
 						kelas: tugasDetail.kelas,
 						tanggal: tugasDetail.tanggal,
@@ -177,25 +181,7 @@ export default function DetailNilaiPage() {
 		if (!result.isConfirmed) return;
 
 		try {
-			const supabase = createClient();
-			const { data: { user } } = await supabase.auth.getUser();
-			const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-			const role = userData?.role;
-			const userId = userData?.id_user;
-
-			const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', tugasId).single();
-			if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
-
-			if (role === 'Guru' && userId) {
-				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
-					throw new Error('Akses Ditolak: Dilarang menghapus riwayat penilaian kepunyaan rekan Guru Anda.');
-				}
-				const { data: isAllowed } = await supabase.from('guru_kbm').select('id_kbm').eq('id_user', userId).eq('kelas', existingTugas.kelas).eq('mapel', existingTugas.mapel).single();
-				if (!isAllowed) throw new Error('Akses Ditolak: Anda tidak berhak menghapus tugas dari kelas eksternal.');
-			}
-
-			const { error: deleteError } = await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
-			if (deleteError) throw deleteError;
+			await deleteTugasById(tugasId);
 
 			await Swal.fire({
 				icon: 'success',
@@ -284,6 +270,11 @@ export default function DetailNilaiPage() {
 						<div className='flex flex-wrap items-center gap-3 mb-2'>
 							<div className='text-2xl md:text-3xl font-black text-[#0D0D0D] uppercase drop-shadow-[1px_1px_0px_#0D0D0D]'>{tugasData.judul}</div>
 							<div className='px-3 py-1 bg-[#00A693] text-white text-sm font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] -rotate-2'>{tugasData.type}</div>
+							{tugasData.isOnline && (
+								<div className='px-3 py-1 bg-[#2F80ED] text-white text-xs font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase'>
+									Tugas Online
+								</div>
+							)}
 							{tugasData.mode_penilaian === 'jumlah_benar' ? (
 								<div className='px-3 py-1 bg-[#A3E635] text-[#0D0D0D] text-xs font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D]'>
 									⭐ Hitung Benar ({tugasData.total_soal} Soal)
@@ -302,8 +293,10 @@ export default function DetailNilaiPage() {
 						)}
 					</div>
 					<div className='bg-white px-4 py-2 border-[3px] border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D] self-start text-center min-w-[120px]'>
-						<div className='text-[10px] font-black uppercase text-gray-500'>TOTAL SISWA</div>
-						<div className='text-2xl font-black text-[#0D0D0D]'>{tugasData.siswa.length}</div>
+						<div className='text-[10px] font-black uppercase text-gray-500'>SISWA AKTIF</div>
+						<div className='text-2xl font-black text-[#0D0D0D]'>
+							{tugasData.siswa.filter((s) => !s.status || s.status === 'Aktif').length}
+						</div>
 					</div>
 				</div>
 
