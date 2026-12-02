@@ -7,7 +7,16 @@ import Loader from '@/app/components/loading';
 import { ChevronLeft } from 'lucide-react';
 import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
-import { isNonAcademicTask, isValidScore } from '@/lib/penilaianUtils';
+import {
+	buildCategorizedAssignments,
+	calculateStudentGradesList,
+	getStandardCategoryLabel,
+	getTaskDisplayTitle,
+	isNonAcademicTask,
+	isOnlineTaskId,
+	isValidScore,
+	resolveTaskKkm,
+} from '@/lib/penilaianUtils';
 
 // --- Komponen Chart Sederhana Neobrutalism ---
 function SimpleBarChart({ data }) {
@@ -79,6 +88,8 @@ export default function RiwayatPenilaianPage() {
 	const [loading, setLoading] = useState(true);
 	const [siswa, setSiswa] = useState(null);
 	const [nilaiList, setNilaiList] = useState([]);
+	const [classTasks, setClassTasks] = useState([]);
+	const [kktpMap, setKktpMap] = useState({});
 	const [filterMapel, setFilterMapel] = useState('Semua');
 
 	useEffect(() => {
@@ -93,11 +104,15 @@ export default function RiwayatPenilaianPage() {
 				const foundSiswa = Array.isArray(sData) ? sData.find((s) => String(s.id) === String(id)) : null;
 				setSiswa(foundSiswa);
 
-				const nRes = await fetch(`/api/riwayat-nilai?siswa_id=${encodeURIComponent(id)}&${buildPeriodeQuery()}`);
+				const nRes = await fetch(`/api/riwayat-nilai?siswa_id=${encodeURIComponent(id)}&include_class_summary=1&${buildPeriodeQuery()}`);
 				if (nRes.ok) {
-					const nData = await nRes.json();
-					const academicOnly = (Array.isArray(nData) ? nData : []).filter((item) => !isNonAcademicTask(item));
+					const payload = await nRes.json();
+					const rawScores = Array.isArray(payload) ? payload : (payload?.scores || []);
+					const rawTasks = Array.isArray(payload?.classTasks) ? payload.classTasks : [];
+					const academicOnly = rawScores.filter((item) => !isNonAcademicTask(item));
 					setNilaiList(academicOnly);
+					setClassTasks(rawTasks.filter((item) => !isNonAcademicTask(item)));
+					setKktpMap(payload?.kktpMap || {});
 				} else {
 					console.error('Gagal ambil nilai', await nRes.text());
 				}
@@ -111,27 +126,105 @@ export default function RiwayatPenilaianPage() {
 		fetchData();
 	}, [id, tahunAjar, semester, buildPeriodeQuery]);
 
+	// Gabungkan tugas wajib kelas dengan nilai siswa agar tugas yang belum dinilai juga terlihat
+	const mergedData = useMemo(() => {
+		const scoreByTugas = new Map(nilaiList.map((s) => [String(s.tugas_id), s]));
+		const merged = [];
+		const seenIds = new Set();
+
+		classTasks.forEach((t) => {
+			const tid = String(t.tugas_id);
+			seenIds.add(tid);
+			const existing = scoreByTugas.get(tid);
+			const taskKkm = resolveTaskKkm({ kelas: t.kelas || siswa?.kelas, mapel: t.mapel, kktpMap });
+			if (existing) {
+				merged.push({ ...existing, kkm: taskKkm, belumDinilai: !isValidScore(existing.nilai) });
+			} else {
+				merged.push({
+					id: `missing_${tid}`,
+					tugas_id: t.tugas_id,
+					tanggal: t.tanggal,
+					mapel: t.mapel,
+					kategori: t.kategori,
+					type: t.type || '',
+					deskripsi: t.deskripsi || '',
+					nilai: null,
+					kelas: t.kelas,
+					jumlah_benar: null,
+					mode_penilaian: t.mode_penilaian,
+					total_soal: t.total_soal,
+					kkm: taskKkm,
+					belumDinilai: true,
+				});
+			}
+		});
+
+		nilaiList.forEach((s) => {
+			const tid = String(s.tugas_id);
+			if (!seenIds.has(tid)) {
+				const taskKkm = resolveTaskKkm({ kelas: s.kelas || siswa?.kelas, mapel: s.mapel, kktpMap });
+				merged.push({ ...s, kkm: taskKkm, belumDinilai: !isValidScore(s.nilai) });
+			}
+		});
+
+		merged.sort((a, b) => new Date(b.tanggal || 0) - new Date(a.tanggal || 0));
+		return merged;
+	}, [nilaiList, classTasks, kktpMap, siswa?.kelas]);
+
 	const uniqueMapel = useMemo(() => {
-		const m = new Set(nilaiList.map((x) => x.mapel));
+		const m = new Set(mergedData.map((x) => x.mapel).filter(Boolean));
 		return ['Semua', ...Array.from(m).sort()];
-	}, [nilaiList]);
+	}, [mergedData]);
 
 	const filteredData = useMemo(() => {
-		if (filterMapel === 'Semua') return nilaiList;
-		return nilaiList.filter((x) => x.mapel === filterMapel);
-	}, [nilaiList, filterMapel]);
+		if (filterMapel === 'Semua') return mergedData;
+		return mergedData.filter((x) => x.mapel === filterMapel);
+	}, [mergedData, filterMapel]);
+
+	const missingCount = useMemo(
+		() => filteredData.filter((x) => x.belumDinilai).length,
+		[filteredData]
+	);
+
+	const mapelSummary = useMemo(() => {
+		if (filterMapel === 'Semua' || !siswa?.id) return null;
+		const tasksForMapel = classTasks.filter((t) => t.mapel === filterMapel);
+		const scoresForMapel = nilaiList
+			.filter((s) => s.mapel === filterMapel)
+			.map((s) => ({ ...s, siswa_id: String(siswa.id) }));
+		const assignments = buildCategorizedAssignments(tasksForMapel, scoresForMapel, {
+			activeStudentIds: [String(siswa.id)],
+		});
+		const [calculated] = calculateStudentGradesList({
+			siswaList: [{ siswa_id: String(siswa.id), id: siswa.id }],
+			assignments,
+			bobot: { harian: 50, sumatif: 25, uas: 25 },
+			calcMethod: 'persentase',
+			convertConfig: { useConversion: false },
+			countMissingAsZero: true,
+		});
+		const kkm = resolveTaskKkm({ kelas: siswa.kelas, mapel: filterMapel, kktpMap });
+		return {
+			kkm,
+			finalScore: calculated ? Math.round(calculated.finalOrig) : 0,
+			harian: calculated?.harian !== null && calculated?.harian !== undefined ? calculated.harian.toFixed(1) : '-',
+			sumatif: calculated?.sumatif !== null && calculated?.sumatif !== undefined ? calculated.sumatif.toFixed(1) : '-',
+			uas: calculated?.uas !== null && calculated?.uas !== undefined ? calculated.uas.toFixed(1) : '-',
+		};
+	}, [filterMapel, siswa, classTasks, nilaiList, kktpMap]);
 
 	const averageScore = useMemo(() => {
+		if (mapelSummary) return mapelSummary.finalScore;
 		const validRows = filteredData.filter((x) => isValidScore(x.nilai));
 		if (validRows.length === 0) return 0;
 		const total = validRows.reduce((acc, curr) => acc + Number(curr.nilai), 0);
 		return Math.round(total / validRows.length);
-	}, [filteredData]);
+	}, [filteredData, mapelSummary]);
 
 	const chartData = useMemo(() => {
 		const data = [...filteredData].filter((x) => isValidScore(x.nilai)).slice(0, 15).reverse();
 		return data.map((item) => ({
-			label: filterMapel === 'Semua' ? item.mapel : item.kategori,
+			label: filterMapel === 'Semua' ? item.mapel : getTaskDisplayTitle(item),
 			nilai: Number(item.nilai),
 		}));
 	}, [filteredData, filterMapel]);
@@ -172,16 +265,31 @@ export default function RiwayatPenilaianPage() {
 
 				{/* Statistik Summary */}
 				<div className='grid grid-cols-1 md:grid-cols-3 gap-6'>
-					{/* Card 1: Rata-rata */}
+					{/* Card 1: Rata-rata / Nilai Akhir Rapor */}
 					<div className='bg-white border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D] rounded-none p-6 flex flex-col justify-center'>
-						<div className='text-sm font-black text-[#0D0D0D] uppercase tracking-widest bg-[#F5C518] border-[3px] border-[#0D0D0D] px-2 py-1 inline-block w-fit mb-4'>Rata-rata Nilai</div>
+						<div className='text-sm font-black text-[#0D0D0D] uppercase tracking-widest bg-[#F5C518] border-[3px] border-[#0D0D0D] px-2 py-1 inline-block w-fit mb-4'>
+							{mapelSummary ? 'Nilai Rapor Mapel' : 'Rata-rata Tugas Terisi'}
+						</div>
 						<div className='mt-2 flex items-baseline gap-2'>
 							<span className='text-7xl font-black text-[#0D0D0D]'>{averageScore}</span>
 							<span className='text-xl font-black text-[#0D0D0D]'>/ 100</span>
 						</div>
-						<p className='mt-4 text-xs font-bold text-[#0D0D0D] uppercase tracking-wider'>
+						<p className='mt-3 text-xs font-bold text-[#0D0D0D] uppercase tracking-wider'>
 							DARI {filteredData.length} TUGAS {filterMapel !== 'Semua' ? `(${filterMapel})` : ''}
 						</p>
+						{mapelSummary && (
+							<div className='mt-2 flex flex-wrap gap-1.5 text-[10px] font-black uppercase'>
+								<span className='px-2 py-0.5 bg-slate-100 border border-[#0D0D0D]'>KKM: {mapelSummary.kkm}</span>
+								<span className='px-2 py-0.5 bg-emerald-100 border border-[#0D0D0D]'>Formatif: {mapelSummary.harian}</span>
+								<span className='px-2 py-0.5 bg-sky-100 border border-[#0D0D0D]'>Sumatif: {mapelSummary.sumatif}</span>
+								<span className='px-2 py-0.5 bg-amber-100 border border-[#0D0D0D]'>SAS: {mapelSummary.uas}</span>
+							</div>
+						)}
+						{missingCount > 0 && (
+							<p className='mt-2 text-[11px] font-black text-[#E8451A] uppercase'>
+								⚠ {missingCount} Tugas Wajib Belum Dinilai
+							</p>
+						)}
 					</div>
 
 					{/* Card 2: Grafik Ringkas */}
@@ -236,27 +344,50 @@ export default function RiwayatPenilaianPage() {
 										</td>
 									</tr>
 								) : (
-									filteredData.map((item) => (
-										<tr key={item.id} className='hover:bg-[#FFF5F0] transition-colors'>
-											<td className='px-6 py-4 whitespace-nowrap font-bold text-xs uppercase'>{item.tanggal}</td>
-											<td className='px-6 py-4 font-black text-[#0D0D0D] uppercase'>{item.mapel}</td>
-											<td className='px-6 py-4 font-bold uppercase'>
-												<div className='flex flex-wrap items-center gap-2'>
-													<span>{String(item.tugas_id || '').startsWith('TGS-ONLINE-') ? (item.deskripsi || item.kategori) : item.kategori}</span>
-													{item.mode_penilaian === 'jumlah_benar' && item.jumlah_benar !== null && item.jumlah_benar !== undefined && (
-														<span className='px-1.5 py-0.5 bg-[#A3E635] text-[#0D0D0D] text-[10px] font-black border border-[#0D0D0D] shadow-[1px_1px_0px_0px_#0D0D0D]'>
-															⭐ {item.jumlah_benar}/{item.total_soal}
+									filteredData.map((item) => {
+										const belowKkm = isValidScore(item.nilai) && Number(item.nilai) < (item.kkm || 75);
+										const isOnline = isOnlineTaskId(item.tugas_id);
+										return (
+											<tr key={item.id} className={`transition-colors ${item.belumDinilai ? 'bg-amber-50/70' : 'hover:bg-[#FFF5F0]'}`}>
+												<td className='px-6 py-4 whitespace-nowrap font-bold text-xs uppercase'>{item.tanggal}</td>
+												<td className='px-6 py-4 font-black text-[#0D0D0D] uppercase'>{item.mapel}</td>
+												<td className='px-6 py-4 font-bold uppercase'>
+													<div className='flex flex-wrap items-center gap-2'>
+														<span>{getTaskDisplayTitle(item)}</span>
+														<span className='px-1.5 py-0.5 bg-slate-100 text-[#0D0D0D] text-[10px] font-black border border-[#0D0D0D]'>
+															{getStandardCategoryLabel(item)}
+														</span>
+														{isOnline && (
+															<span className='px-1.5 py-0.5 bg-[#2F80ED] text-white text-[10px] font-black border border-[#0D0D0D]'>
+																Online
+															</span>
+														)}
+														{item.mode_penilaian === 'jumlah_benar' && item.jumlah_benar !== null && item.jumlah_benar !== undefined && (
+															<span className='px-1.5 py-0.5 bg-[#A3E635] text-[#0D0D0D] text-[10px] font-black border border-[#0D0D0D] shadow-[1px_1px_0px_0px_#0D0D0D]'>
+																⭐ {item.jumlah_benar}/{item.total_soal}
+															</span>
+														)}
+														{belowKkm && (
+															<span className='px-1.5 py-0.5 bg-[#E8451A] text-white text-[10px] font-black border border-[#0D0D0D]'>
+																&lt; KKM ({item.kkm})
+															</span>
+														)}
+													</div>
+												</td>
+												<td className='px-6 py-4 text-right'>
+													{item.belumDinilai ? (
+														<span className='inline-flex items-center px-3 py-1 text-xs font-black border-[3px] border-[#0D0D0D] bg-[#FEF08A] text-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase'>
+															Belum Dinilai
+														</span>
+													) : (
+														<span className={`inline-flex items-center px-3 py-1 text-sm font-black border-[3px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase ${getColorByScore(item.nilai)}`}>
+															{item.nilai}
 														</span>
 													)}
-												</div>
-											</td>
-											<td className='px-6 py-4 text-right'>
-												<span className={`inline-flex items-center px-3 py-1 text-sm font-black border-[3px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase ${getColorByScore(item.nilai)}`}>
-													{item.nilai}
-												</span>
-											</td>
-										</tr>
-									))
+												</td>
+											</tr>
+										);
+									})
 								)}
 							</tbody>
 						</table>

@@ -217,7 +217,15 @@ export default function HasilTugas({ params }) {
 								</span>
 							</div>
 							<p className='text-[#0D0D0D] font-bold text-sm sm:text-base uppercase tracking-wider'>
-								Total Terkumpul: <span className="bg-[#A3E635] px-2 py-0.5 border-[2px] border-[#0D0D0D] font-black">{submissions.length} SISWA</span>
+								Total Terkumpul:{' '}
+								<span className='bg-[#A3E635] px-2 py-0.5 border-[2px] border-[#0D0D0D] font-black'>
+									{submissions.filter((s) => !s.status_siswa || s.status_siswa === 'Aktif').length} SISWA AKTIF
+								</span>
+								{submissions.some((s) => s.status_siswa && s.status_siswa !== 'Aktif') && (
+									<span className='ml-2 bg-[#E8451A] text-white px-2 py-0.5 border-[2px] border-[#0D0D0D] text-xs font-black'>
+										+{submissions.filter((s) => s.status_siswa && s.status_siswa !== 'Aktif').length} BOYONG/NON-AKTIF
+									</span>
+								)}
 							</p>
 						</div>
 					</div>
@@ -257,14 +265,19 @@ export default function HasilTugas({ params }) {
 								</thead>
 								<tbody className="divide-y-[3px] divide-[#0D0D0D]">
 									{filteredSubmissions.map((sub, idx) => (
-										<tr key={idx} className="hover:bg-[#FFF5F0] transition-colors">
+										<tr key={idx} className={`transition-colors ${sub.status_siswa && sub.status_siswa !== 'Aktif' ? 'bg-gray-100 opacity-75' : 'hover:bg-[#FFF5F0]'}`}>
 											<td className="p-4 text-center border-r-[3px] border-[#0D0D0D]">
 												<span className="font-black text-[#0D0D0D] text-base bg-[#FFE8DC] border-[2px] border-[#0D0D0D] px-2.5 py-1 shadow-[2px_2px_0px_0px_#0D0D0D] inline-block min-w-[2.5rem]">
 													{sub.absen}
 												</span>
 											</td>
 											<td className="p-4 font-black text-[#0D0D0D] uppercase tracking-wide border-r-[3px] border-[#0D0D0D]">
-												{sub.nama}
+												<span>{sub.nama}</span>
+												{sub.status_siswa && sub.status_siswa !== 'Aktif' && (
+													<span className='ml-2 inline-block px-2 py-0.5 text-[10px] font-black bg-[#E8451A] text-white border border-[#0D0D0D]'>
+														{sub.status_siswa}
+													</span>
+												)}
 											</td>
 											<td className="p-4 border-r-[3px] border-[#0D0D0D]">
 												{sub.kelas && sub.kelas !== '-' ? (

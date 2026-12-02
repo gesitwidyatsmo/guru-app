@@ -1,15 +1,34 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import Swal from 'sweetalert2';
 import Loader from '../components/loading';
 import { createClient } from '@/utils/supabase/client';
 import { useAcademic } from '@/context/AcademicContext';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
+import TaskCompletionPanel from '@/app/components/TaskCompletionPanel';
 import { getTodayDateString } from '@/lib/dateUtils';
-import { calcNilaiFromBenar as calcNilaiFromBenarUtil, clampScore, getTaskDisplayTitle, isOnlineTaskId, isValidScore } from '@/lib/penilaianUtils';
-import { fetchTaskSidebarList, recalculateTaskScoresFromJumlahBenar, verifyGuruTaskPermission, deleteTugasById, resolveClientUserContext } from '@/lib/penilaianClient';
+import {
+	buildKktpLookup,
+	buildTaskCompletionSummary,
+	calcNilaiFromBenar as calcNilaiFromBenarUtil,
+	clampScore,
+	extractOnlineTaskPin,
+	getTaskDisplayTitle,
+	isOnlineTaskId,
+	isValidScore,
+	resolveTaskKkm,
+} from '@/lib/penilaianUtils';
+import {
+	fetchTaskSidebarList,
+	recalculateTaskScoresFromJumlahBenar,
+	verifyGuruTaskPermission,
+	deleteTugasById,
+	resolveClientUserContext,
+	syncOnlineTaskParent,
+} from '@/lib/penilaianClient';
 
 export default function PenilaianPage() {
 	const router = useRouter();
@@ -19,6 +38,8 @@ export default function PenilaianPage() {
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
 	const [siswaList, setSiswaList] = useState([]);
+	const [kktpList, setKktpList] = useState([]);
+	const [eraporLockInfo, setEraporLockInfo] = useState({ isLockedGlobal: false, locks: {} });
 
 	// State Filter & Form
 	const [userRole, setUserRole] = useState('');
@@ -82,7 +103,71 @@ export default function PenilaianPage() {
 		fetchAll();
 	}, []);
 
-	const siswaKelasIni = siswaList.filter((s) => s.kelas === selectedKelas);
+	const siswaKelasIni = useMemo(
+		() => siswaList.filter((s) => s.kelas === selectedKelas),
+		[siswaList, selectedKelas]
+	);
+
+	// --- 1b. Fetch Master KKTP & Status Kunci E-Rapor untuk periode aktif ---
+	useEffect(() => {
+		if (!tahunAjar || !semester) return;
+		let cancelled = false;
+		const fetchMeta = async () => {
+			try {
+				const [resKktp, resLock] = await Promise.all([
+					fetch(`/api/kktp?tahun_ajar=${encodeURIComponent(tahunAjar)}&semester=${semester}`, { cache: 'no-store' }).catch(() => null),
+					fetch(`/api/erapor/lock-kelas?tahun_ajaran=${encodeURIComponent(tahunAjar)}&semester=${semester}`, { cache: 'no-store' }).catch(() => null),
+				]);
+				if (!cancelled && resKktp?.ok) {
+					const kData = await resKktp.json();
+					setKktpList(Array.isArray(kData) ? kData : []);
+				}
+				if (!cancelled && resLock?.ok) {
+					const lData = await resLock.json();
+					setEraporLockInfo({
+						isLockedGlobal: Boolean(lData?.is_locked_global),
+						locks: lData?.locks || {},
+					});
+				}
+			} catch (e) {
+				console.warn('Gagal memuat metadata KKTP / kunci e-rapor:', e);
+			}
+		};
+		fetchMeta();
+		return () => {
+			cancelled = true;
+		};
+	}, [tahunAjar, semester]);
+
+	const kktpMap = useMemo(() => buildKktpLookup(kktpList), [kktpList]);
+	const activeKkm = useMemo(
+		() => resolveTaskKkm({ kelas: selectedKelas, mapel: selectedMapel, kktpMap }),
+		[selectedKelas, selectedMapel, kktpMap]
+	);
+	const activeSiswaKelasIni = useMemo(
+		() => siswaKelasIni.filter((s) => !s.status || s.status === 'Aktif'),
+		[siswaKelasIni]
+	);
+	const taskCompletionSummary = useMemo(
+		() =>
+			buildTaskCompletionSummary({
+				activeStudents: activeSiswaKelasIni,
+				scores: nilai,
+				kkm: activeKkm,
+			}),
+		[activeSiswaKelasIni, nilai, activeKkm]
+	);
+	const selectedClassLock = useMemo(() => {
+		const kelasObj = kelasList.find((k) => (k.kelas || k.nama_kelas) === selectedKelas);
+		const kelasLock = kelasObj?.id ? eraporLockInfo.locks?.[kelasObj.id] : null;
+		const isLocked = Boolean(eraporLockInfo.isLockedGlobal || kelasLock?.is_locked_wali);
+		return {
+			isLocked,
+			lockedByName: eraporLockInfo.isLockedGlobal
+				? 'Global Admin/Kurikulum'
+				: (kelasLock?.locked_by_name || 'Wali Kelas'),
+		};
+	}, [kelasList, selectedKelas, eraporLockInfo]);
 
 	// --- 2a. Reset ke mode "Tugas Baru" hanya saat Filter Kelas/Mapel/Periode Berubah ---
 	useEffect(() => {
@@ -123,6 +208,7 @@ export default function PenilaianPage() {
 					role,
 					userId,
 					siswaList,
+					kktpMap,
 				});
 
 				setDaftarTugas(mappedTugas);
@@ -138,7 +224,7 @@ export default function PenilaianPage() {
 		};
 		window.addEventListener('focus', handleFocus);
 		return () => window.removeEventListener('focus', handleFocus);
-	}, [selectedKelas, selectedMapel, tahunAjar, semester, refreshTrigger, siswaList.length, userRole, currentUserId]);
+	}, [selectedKelas, selectedMapel, tahunAjar, semester, refreshTrigger, siswaList.length, kktpMap, userRole, currentUserId]);
 
 	// --- 3. Load Nilai Detail saat Tugas Dipilih ---
 	useEffect(() => {
@@ -846,6 +932,15 @@ export default function PenilaianPage() {
 			const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', selectedTugasId);
 			if (updateError) throw updateError;
 
+			if (isOnline) {
+				await syncOnlineTaskParent({
+					tugasId: selectedTugasId,
+					judul: judul.trim(),
+					type,
+					kategori: type || 'Formatif',
+				});
+			}
+
 			if (modePenilaian === 'jumlah_benar') {
 				await recalculateTaskScoresFromJumlahBenar(supabase, selectedTugasId, safeTotalSoal, safeSkalaMaks, pembulatan);
 				await refreshCurrentTugasData(selectedTugasId);
@@ -872,6 +967,7 @@ export default function PenilaianPage() {
 				role,
 				userId,
 				siswaList,
+				kktpMap,
 			});
 			setDaftarTugas(mappedTugas);
 		} catch (err) {
@@ -964,6 +1060,23 @@ export default function PenilaianPage() {
 			</div>
 
 			<ArchiveBanner />
+			{selectedClassLock.isLocked && (
+				<div className='max-w-6xl mx-auto px-4 sm:px-8 mt-6 relative z-10'>
+					<div className='bg-[#F5C518] text-[#0D0D0D] p-4 border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+						<div className='flex items-center gap-3'>
+							<span className='text-2xl'>🔒</span>
+							<div>
+								<div className='font-black text-sm uppercase tracking-wider'>
+									Perhatian: E-Rapor Kelas {selectedKelas} Terkunci ({selectedClassLock.lockedByName})
+								</div>
+								<div className='text-xs font-bold'>
+									Nilai rapor pada periode ini sudah dikunci. Perubahan nilai mentah di halaman ini tidak otomatis menimpa nilai E-Rapor yang terkunci.
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			)}
 			{userRole === 'Kepala Sekolah' && (
 				<div className='max-w-6xl mx-auto px-4 sm:px-8 mt-6 relative z-10'>
 					<div className='bg-[#6366F1] text-white p-4 border-[4px] border-[#0D0D0D] shadow-[6px_6px_0px_0px_#0D0D0D] flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
@@ -990,7 +1103,7 @@ export default function PenilaianPage() {
 								<h2 className='font-black text-[#0D0D0D] uppercase tracking-tight text-lg'>Daftar Tugas</h2>
 							</div>
 
-							<div className='space-y-3 max-h-[500px] overflow-y-auto pr-2 custom-scrollbar'>
+							<div className='space-y-3 max-h-[540px] overflow-y-auto pr-2 custom-scrollbar'>
 								{/* Item "Tugas Baru" */}
 								{userRole !== 'Kepala Sekolah' && (
 								<div
@@ -1031,15 +1144,31 @@ export default function PenilaianPage() {
 												</span>
 												{t.isOnline && (
 													<span className='text-[10px] font-black uppercase bg-[#2F80ED] text-white border border-[#0D0D0D] px-1.5 py-0.5 rounded'>
-														Online
+														Online{t.pin ? ` • ${t.pin}` : ''}
 													</span>
 												)}
 											</div>
-											<div className='flex justify-between items-center mt-2'>
+											<div className='flex flex-wrap justify-between items-center gap-1.5 mt-2'>
 												<span className='text-xs font-bold text-[#0D0D0D] bg-white border-2 border-[#0D0D0D] px-2 py-0.5 rounded-md shadow-[1px_1px_0px_0px_#0D0D0D]'>
 													{t.jumlahSiswaMengumpulkan}/{t.totalSiswa} Siswa
 												</span>
-												{selectedTugasId === t.tugas_id && <span className='w-3 h-3 rounded-full border-2 border-[#0D0D0D] bg-[#E8451A] animate-pulse shadow-[1px_1px_0px_0px_#0D0D0D]'></span>}
+												<div className='flex flex-wrap items-center gap-1'>
+													{t.belumDinilaiCount > 0 && (
+														<span
+															title={`${t.belumDinilaiCount} siswa aktif belum memiliki nilai`}
+															className='text-[10px] font-black bg-[#FEF08A] text-[#0D0D0D] border border-[#0D0D0D] px-1.5 py-0.5 rounded'>
+															{t.belumDinilaiCount} Belum
+														</span>
+													)}
+													{t.diBawahKkmCount > 0 && (
+														<span
+															title={`${t.diBawahKkmCount} siswa di bawah KKM (${t.kkm})`}
+															className='text-[10px] font-black bg-[#E8451A] text-white border border-[#0D0D0D] px-1.5 py-0.5 rounded'>
+															{t.diBawahKkmCount} &lt; KKM
+														</span>
+													)}
+													{selectedTugasId === t.tugas_id && <span className='w-3 h-3 rounded-full border-2 border-[#0D0D0D] bg-[#E8451A] animate-pulse shadow-[1px_1px_0px_0px_#0D0D0D]'></span>}
+												</div>
 											</div>
 										</div>
 									))
@@ -1248,6 +1377,20 @@ export default function PenilaianPage() {
 									</span>
 								</div>
 							)}
+							{selectedTugasId && isOnlineTaskId(selectedTugasId) && extractOnlineTaskPin(selectedTugasId) && (
+								<div className='mt-4 p-3 bg-[#DBEAFE] border-2 border-[#0D0D0D] shadow-[3px_3px_0px_0px_#0D0D0D] flex flex-wrap items-center justify-between gap-2'>
+									<div className='text-xs font-black text-[#0D0D0D] flex items-center gap-2'>
+										<span>🌐</span>
+										<span>Tugas Online • PIN: {extractOnlineTaskPin(selectedTugasId)}</span>
+									</div>
+									<Link
+										href={`/tugas/hasil/${extractOnlineTaskPin(selectedTugasId)}`}
+										className='px-3 py-1 bg-[#2F80ED] text-white text-xs font-black uppercase border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] hover:-translate-y-0.5 transition-all'>
+										Lihat Hasil Online ↗
+									</Link>
+								</div>
+							)}
+
 							{selectedTugasId && userRole !== 'Kepala Sekolah' && (
 								<button
 									onClick={handleHapusTugas}
@@ -1269,6 +1412,22 @@ export default function PenilaianPage() {
 								</button>
 							)}
 						</div>
+
+						{/* Panel Siswa Belum Dinilai & Di Bawah KKM */}
+						<TaskCompletionPanel
+							key={selectedTugasId || `${selectedKelas}-${selectedMapel}-new`}
+							summary={taskCompletionSummary}
+							taskTitle={judul || (selectedTugasId ? 'Tugas Terpilih' : 'Input Tugas Baru')}
+							readOnly={userRole === 'Kepala Sekolah'}
+							onFillEmptyZero={!selectedTugasId ? handleFillEmptyWithZero : null}
+							onSelectStudent={(student) => {
+								if (selectedTugasId && userRole !== 'Kepala Sekolah') {
+									handleEditNilai(student.id, nilai[student.id] || '', jumlahBenar[student.id] !== undefined ? jumlahBenar[student.id] : '');
+								} else {
+									setSearchSiswa(student.nama_lengkap);
+								}
+							}}
+						/>
 
 						{/* Tabel Siswa */}
 						<div className='neo-card p-0 overflow-hidden bg-white'>

@@ -48,22 +48,29 @@ export async function POST(req) {
 
 		if (tugasError) throw tugasError;
 
-		// 2. Format students and insert to nilai_siswa (nilai 0 tetap sah)
+		// 2. Format students and insert to nilai_siswa (hanya siswa aktif; nilai 0 tetap sah)
 		const data_nilai = [];
 		if (nilai && Array.isArray(nilai)) {
 			const validItems = nilai.filter((n) => isValidScore(n.nilai));
 			const siswaIds = validItems.map((n) => n.siswa_id);
 			
 			if (siswaIds.length > 0) {
-				const { data: siswaData } = await supabase.from('siswa').select('id, nama_lengkap').in('id', siswaIds);
-				const siswaMap = new Map((siswaData || []).map(s => [s.id, s.nama_lengkap]));
+				const { data: siswaData } = await supabase
+					.from('siswa')
+					.select('id, nama_lengkap, status')
+					.in('id', siswaIds);
+				const activeSiswaMap = new Map(
+					(siswaData || [])
+						.filter((s) => !s.status || s.status === 'Aktif')
+						.map((s) => [s.id, s.nama_lengkap])
+				);
 
 				for (const item of validItems) {
-					if (siswaMap.has(item.siswa_id)) {
+					if (activeSiswaMap.has(item.siswa_id)) {
 						data_nilai.push({
 							tugas_id: tugasId,
 							siswa_id: item.siswa_id,
-							nama_siswa: siswaMap.get(item.siswa_id),
+							nama_siswa: activeSiswaMap.get(item.siswa_id),
 							nilai: clampScore(Number(item.nilai), 0, 100),
 						});
 					}
@@ -73,7 +80,10 @@ export async function POST(req) {
 
 		if (data_nilai.length > 0) {
 			const { error: nilaiError } = await supabase.from('nilai_siswa').insert(data_nilai);
-			if (nilaiError) throw nilaiError;
+			if (nilaiError) {
+				await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
+				throw nilaiError;
+			}
 		}
 
 		return NextResponse.json(

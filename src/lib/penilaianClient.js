@@ -1,4 +1,12 @@
-import { calcNilaiFromBenar, getActiveGradedStudentIds, getTaskDisplayTitle, isOnlineTaskId, isValidScore } from './penilaianUtils';
+import {
+	buildTaskCompletionSummary,
+	calcNilaiFromBenar,
+	extractOnlineTaskPin,
+	getTaskDisplayTitle,
+	isOnlineTaskId,
+	isValidScore,
+	resolveTaskKkm,
+} from './penilaianUtils';
 
 /**
  * Memverifikasi apakah guru berhak mengelola tugas pada kelas dan mapel tertentu
@@ -20,15 +28,18 @@ export async function verifyGuruTaskPermission(supabase, userId, kelas, mapel) {
 }
 
 /**
- * Mengambil daftar tugas untuk sidebar lengkap dengan jumlah siswa aktif yang sudah memiliki nilai sah (termasuk 0).
- * Siswa yang sudah boyong / non-aktif dikecualikan agar pembilang tidak pernah melebihi total siswa aktif.
- * Untuk Tugas Online (`TGS-ONLINE-...`), judul diambil dari `deskripsi`.
+ * Mengambil daftar tugas untuk sidebar lengkap dengan jumlah siswa aktif ternilai,
+ * daftar siswa yang belum dinilai, serta siswa aktif yang masih di bawah KKM.
+ * Siswa boyong/non-aktif dikecualikan; untuk Tugas Online (`TGS-ONLINE-...`), judul diambil dari `deskripsi`.
  *
  * @param {object} supabase
  * @param {object} params
  * @returns {Promise<Array<object>>}
  */
-export async function fetchTaskSidebarList(supabase, { kelas, mapel, tahunAjar, semester, role, userId, siswaList = [] }) {
+export async function fetchTaskSidebarList(
+	supabase,
+	{ kelas, mapel, tahunAjar, semester, role, userId, siswaList = [], kktpList = [], kktpMap = null }
+) {
 	let query = supabase
 		.from('nilai_tugas')
 		.select('tugas_id, kategori, deskripsi, type, tanggal, kelas, mapel, guru_id')
@@ -43,11 +54,10 @@ export async function fetchTaskSidebarList(supabase, { kelas, mapel, tahunAjar, 
 	const list = tugasData || [];
 	const tugasIds = list.map((t) => t.tugas_id);
 
+	// Hanya hitung siswa aktif di kelas ini (siswa boyong / non-aktif dikecualikan meski punya nilai 0 lama)
 	const activeStudentsInClass = (siswaList || []).filter(
 		(s) => s.kelas === kelas && (!s.status || s.status === 'Aktif')
 	);
-	const activeStudentIds = new Set(activeStudentsInClass.map((s) => String(s.id)));
-	const totalActive = activeStudentsInClass.length;
 	const scoresByTugas = {};
 
 	if (tugasIds.length > 0) {
@@ -63,28 +73,42 @@ export async function fetchTaskSidebarList(supabase, { kelas, mapel, tahunAjar, 
 		}
 	}
 
+	const taskKkm = resolveTaskKkm({ kelas, mapel, kktpList, kktpMap });
+
 	return list
 		.map((t) => {
-			const gradedActiveIds = getActiveGradedStudentIds(scoresByTugas[t.tugas_id] || [], activeStudentIds);
+			const summary = buildTaskCompletionSummary({
+				activeStudents: activeStudentsInClass,
+				scores: scoresByTugas[t.tugas_id] || [],
+				kkm: taskKkm,
+			});
+			const isOnline = isOnlineTaskId(t.tugas_id);
 			return {
 				tugas_id: t.tugas_id,
 				judul: getTaskDisplayTitle(t),
 				kategori: t.kategori,
 				deskripsi: t.deskripsi || '',
 				type: t.type || 'Formatif',
-				isOnline: isOnlineTaskId(t.tugas_id),
+				isOnline,
+				pin: isOnline ? extractOnlineTaskPin(t.tugas_id) : null,
 				tanggal: t.tanggal,
 				kelas: t.kelas,
 				mapel: t.mapel,
-				jumlahSiswaMengumpulkan: gradedActiveIds.size,
-				totalSiswa: totalActive,
+				kkm: summary.kkm,
+				jumlahSiswaMengumpulkan: summary.gradedCount,
+				totalSiswa: summary.activeTotal,
+				belumDinilaiCount: summary.unscoredCount,
+				diBawahKkmCount: summary.belowKkmCount,
+				unscoredStudents: summary.unscoredStudents,
+				belowKkmStudents: summary.belowKkmStudents,
 			};
 		})
 		.sort((a, b) => new Date(b.tanggal) - new Date(a.tanggal));
 }
 
 /**
- * Menghitung ulang skor pada tabel nilai_siswa berdasarkan jumlah_benar saat pengaturan soal/skala berubah.
+ * Menghitung ulang skor pada tabel nilai_siswa secara massal (1 batch upsert berindeks PK `id`)
+ * ketika pengaturan total soal / skala / pembulatan berubah.
  *
  * @param {object} supabase
  * @param {string} tugasId
@@ -97,20 +121,141 @@ export async function recalculateTaskScoresFromJumlahBenar(supabase, tugasId, to
 	if (!tugasId) return 0;
 	const { data: rows, error } = await supabase
 		.from('nilai_siswa')
-		.select('id, jumlah_benar')
+		.select('id, tugas_id, siswa_id, nama_siswa, jumlah_benar')
 		.eq('tugas_id', tugasId)
 		.not('jumlah_benar', 'is', null);
 	if (error || !rows || rows.length === 0) return 0;
 
 	const updates = rows
 		.filter((r) => isValidScore(r.jumlah_benar))
-		.map((r) => {
-			const newScore = calcNilaiFromBenar(r.jumlah_benar, totalSoal, skalaMaks, pembulatan);
-			return supabase.from('nilai_siswa').update({ nilai: newScore }).eq('id', r.id);
-		});
+		.map((r) => ({
+			id: r.id,
+			tugas_id: r.tugas_id || tugasId,
+			siswa_id: r.siswa_id,
+			nama_siswa: r.nama_siswa,
+			jumlah_benar: r.jumlah_benar,
+			nilai: calcNilaiFromBenar(r.jumlah_benar, totalSoal, skalaMaks, pembulatan),
+		}));
 
-	await Promise.all(updates);
+	if (updates.length === 0) return 0;
+
+	const { error: upsertErr } = await supabase
+		.from('nilai_siswa')
+		.upsert(updates, { onConflict: 'id' });
+	if (upsertErr) throw upsertErr;
+
 	return updates.length;
+}
+
+/**
+ * Menyimpan perubahan nilai siswa per tugas secara batch (maksimal 3 query: delete, upsert by id, insert)
+ * serta mengabaikan siswa berstatus non-aktif (boyong/lulus) agar catatan historis aman.
+ *
+ * @param {object} supabase
+ * @param {object} params
+ * @param {string} params.tugasId
+ * @param {Array<{ siswa_id: string, nama_siswa: string, nilai: number|null, jumlah_benar: number|null, status?: string, isValid: boolean }>} params.entries
+ * @returns {Promise<{ updatedCount: number, insertedCount: number, deletedCount: number }>}
+ */
+export async function syncTaskStudentGradesBatch(supabase, { tugasId, entries = [] }) {
+	if (!tugasId || !Array.isArray(entries) || entries.length === 0) {
+		return { updatedCount: 0, insertedCount: 0, deletedCount: 0 };
+	}
+
+	const { data: existingRows, error: fetchErr } = await supabase
+		.from('nilai_siswa')
+		.select('id, siswa_id, nama_siswa')
+		.eq('tugas_id', tugasId);
+	if (fetchErr) throw fetchErr;
+
+	const existingByStudentId = new Map((existingRows || []).map((r) => [String(r.siswa_id), r]));
+	const toUpsertExisting = [];
+	const toInsertNew = [];
+	const toDeleteIds = [];
+
+	entries.forEach((entry) => {
+		if (!entry || entry.siswa_id === undefined || entry.siswa_id === null) return;
+		if (entry.status && entry.status !== 'Aktif') return;
+
+		const sid = String(entry.siswa_id);
+		const existing = existingByStudentId.get(sid);
+
+		if (entry.isValid) {
+			if (existing) {
+				toUpsertExisting.push({
+					id: existing.id,
+					tugas_id: tugasId,
+					siswa_id: entry.siswa_id,
+					nama_siswa: existing.nama_siswa || entry.nama_siswa || 'Siswa',
+					nilai: entry.nilai,
+					jumlah_benar: entry.jumlah_benar ?? null,
+				});
+			} else if (entry.nama_siswa) {
+				toInsertNew.push({
+					tugas_id: tugasId,
+					siswa_id: entry.siswa_id,
+					nama_siswa: entry.nama_siswa,
+					nilai: entry.nilai,
+					jumlah_benar: entry.jumlah_benar ?? null,
+				});
+			}
+		} else if (existing) {
+			toDeleteIds.push(entry.siswa_id);
+		}
+	});
+
+	if (toDeleteIds.length > 0) {
+		const { error: delErr } = await supabase
+			.from('nilai_siswa')
+			.delete()
+			.eq('tugas_id', tugasId)
+			.in('siswa_id', toDeleteIds);
+		if (delErr) throw delErr;
+	}
+
+	if (toUpsertExisting.length > 0) {
+		const { error: updErr } = await supabase
+			.from('nilai_siswa')
+			.upsert(toUpsertExisting, { onConflict: 'id' });
+		if (updErr) throw updErr;
+	}
+
+	if (toInsertNew.length > 0) {
+		const { error: insErr } = await supabase.from('nilai_siswa').insert(toInsertNew);
+		if (insErr) throw insErr;
+	}
+
+	return {
+		updatedCount: toUpsertExisting.length,
+		insertedCount: toInsertNew.length,
+		deletedCount: toDeleteIds.length,
+	};
+}
+
+/**
+ * Menyinkronkan perubahan judul/tipe tugas online dari halaman Penilaian ke tabel induk `tugas_online`.
+ *
+ * @param {object} params
+ * @returns {Promise<boolean>}
+ */
+export async function syncOnlineTaskParent({ tugasId, judul, type, kategori } = {}) {
+	if (!isOnlineTaskId(tugasId)) return false;
+	try {
+		const res = await fetch('/api/tugas-online', {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				tugasId,
+				judul,
+				type,
+				kategori: kategori || type,
+			}),
+		});
+		return res.ok;
+	} catch (err) {
+		console.warn('Gagal menyinkronkan metadata ke tugas_online:', err);
+		return false;
+	}
 }
 
 /**

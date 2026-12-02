@@ -225,3 +225,88 @@ export async function PUT(request) {
 		return NextResponse.json({ error: 'Gagal memperbarui tugas' }, { status: 500 });
 	}
 }
+
+export async function PATCH(request) {
+	const auth = getAuthData(request);
+	if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+	try {
+		const body = await request.json();
+		const { pin: rawPin, tugasId, judul, type, kategori } = body;
+
+		let pin = rawPin ? String(rawPin).trim().toUpperCase() : '';
+		if (!pin && tugasId) {
+			const match = String(tugasId).trim().match(/^TGS-ONLINE-([^-]+)/i);
+			if (match) pin = match[1].toUpperCase();
+		}
+		if (!pin) {
+			return NextResponse.json({ error: 'PIN Tugas Online tidak valid' }, { status: 400 });
+		}
+
+		const db = supabaseAdmin || (await createClient());
+		const { data: rowToUpdate, error: fetchError } = await db
+			.from('tugas_online')
+			.select('id, pin, judul, soal, created_by')
+			.eq('pin', pin)
+			.maybeSingle();
+
+		if (fetchError || !rowToUpdate) {
+			return NextResponse.json({ error: 'Tugas online induk tidak ditemukan' }, { status: 404 });
+		}
+
+		const isPrivileged = auth.role === 'Admin' || auth.role === 'Kurikulum';
+		let isOwner = Boolean(
+			rowToUpdate.created_by &&
+				(rowToUpdate.created_by === auth.id || rowToUpdate.created_by === auth.name)
+		);
+		if (!isPrivileged && !isOwner && rowToUpdate.created_by && !rowToUpdate.created_by.startsWith('UID-')) {
+			const { data: ownerRow } = await db
+				.from('users')
+				.select('id_user')
+				.eq('nama_lengkap', rowToUpdate.created_by)
+				.maybeSingle();
+			if (ownerRow?.id_user === auth.id) isOwner = true;
+		}
+		if (!isPrivileged && !isOwner) {
+			return NextResponse.json({ error: 'Forbidden: Anda tidak berhak mengubah tugas online ini' }, { status: 403 });
+		}
+
+		let parsedSoal = null;
+		try {
+			parsedSoal = typeof rowToUpdate.soal === 'string' ? JSON.parse(rowToUpdate.soal) : rowToUpdate.soal;
+		} catch (e) {}
+
+		const nextKategori = kategori || type || parsedSoal?.kategori || 'Formatif';
+		const nextType = type || parsedSoal?.type || nextKategori;
+		const nextJudul = judul ? String(judul).trim() : rowToUpdate.judul;
+
+		const updatedSoal =
+			parsedSoal && typeof parsedSoal === 'object'
+				? { ...parsedSoal, kategori: nextKategori, type: nextType }
+				: rowToUpdate.soal;
+
+		const { error: updErr } = await db
+			.from('tugas_online')
+			.update({
+				judul: nextJudul,
+				soal: updatedSoal,
+			})
+			.eq('id', rowToUpdate.id);
+		if (updErr) throw updErr;
+
+		// Sinkronkan perubahan ke seluruh header kelas ber-PIN sama di nilai_tugas
+		await db
+			.from('nilai_tugas')
+			.update({
+				deskripsi: nextJudul,
+				kategori: nextKategori,
+				type: nextType,
+			})
+			.like('tugas_id', `TGS-ONLINE-${pin}-%`);
+
+		return NextResponse.json({ success: true, message: 'Tugas online tersinkron' }, { status: 200 });
+	} catch (error) {
+		console.error('API Error PATCH:', error);
+		return NextResponse.json({ error: 'Gagal menyinkronkan tugas online' }, { status: 500 });
+	}
+}

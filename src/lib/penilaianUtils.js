@@ -1,7 +1,8 @@
 /**
  * Helper terpusat untuk normalisasi nilai, perhitungan mode jumlah benar,
- * pengelompokan kategori penilaian, serta aturan agregasi dua tingkat.
+ * pengelompokan kategori penilaian, resolusi KKM, serta aturan agregasi dua tingkat.
  */
+import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
 
 /**
  * Mengecek apakah nilai terisi secara sah (angka 0 dianggap sah).
@@ -469,4 +470,152 @@ export function calculateStudentGradesList({
 			finalConvert,
 		};
 	});
+}
+
+/**
+ * Mengekstrak PIN Tugas Online dari `tugas_id` berformat `TGS-ONLINE-{PIN}-{KELAS}`.
+ *
+ * @param {string|null|undefined} tugasId
+ * @returns {string|null}
+ */
+export function extractOnlineTaskPin(tugasId) {
+	const match = String(tugasId || '').trim().match(/^TGS-ONLINE-([^-]+)/i);
+	return match ? match[1].toUpperCase() : null;
+}
+
+/**
+ * Mengembalikan label kategori standar ('Formatif' | 'Sumatif' | 'SAS') dari metadata tugas.
+ *
+ * @param {object} task
+ * @returns {'Formatif'|'Sumatif'|'SAS'}
+ */
+export function getStandardCategoryLabel(task) {
+	const cat = classifyTaskCategory(task);
+	if (cat === 'uas') return 'SAS';
+	if (cat === 'sumatif') return 'Sumatif';
+	return 'Formatif';
+}
+
+/**
+ * Membangun peta KKTP O(1) berindeks `${mapelLower}_${tingkat}` dari daftar `/api/kktp`.
+ *
+ * @param {Array<object>} [kktpList=[]]
+ * @returns {Record<string, number>}
+ */
+export function buildKktpLookup(kktpList = []) {
+	const map = {};
+	(kktpList || []).forEach((item) => {
+		const tingkat = String(item?.tingkat_kelas || '').toUpperCase().trim();
+		const val = Number(item?.nilai_kktp);
+		if (!tingkat || Number.isNaN(val)) return;
+		if (item?.mapel?.mapel) {
+			map[`${String(item.mapel.mapel).toLowerCase().trim()}_${tingkat}`] = val;
+		}
+		if (item?.mapel_id) {
+			map[`${String(item.mapel_id).toLowerCase().trim()}_${tingkat}`] = val;
+		}
+	});
+	return map;
+}
+
+/**
+ * Menentukan nilai KKM/KKTP untuk sebuah tugas berdasarkan kelas dan mata pelajaran,
+ * dengan fallback ke standar sekolah per jenjang (VII=70, VIII=72, IX=75).
+ *
+ * @param {object} params
+ * @param {string} [params.kelas]
+ * @param {string} [params.mapel]
+ * @param {string|null} [params.mapelId]
+ * @param {Array<object>|null} [params.kktpList]
+ * @param {Record<string, number>|null} [params.kktpMap]
+ * @returns {number}
+ */
+export function resolveTaskKkm({ kelas = '', mapel = '', mapelId = null, kktpList = null, kktpMap = null } = {}) {
+	const tingkat = extractTingkatRoman(kelas);
+	const fallback = DEFAULT_KKTP_BY_TINGKAT[tingkat] || 75;
+	const lookup = kktpMap || (kktpList ? buildKktpLookup(kktpList) : null);
+	if (!lookup) return fallback;
+
+	const byId = mapelId ? lookup[`${String(mapelId).toLowerCase().trim()}_${tingkat}`] : undefined;
+	const byName = mapel ? lookup[`${String(mapel).toLowerCase().trim()}_${tingkat}`] : undefined;
+	const resolved = byId ?? byName;
+
+	return resolved !== undefined && resolved !== null && !Number.isNaN(Number(resolved))
+		? Number(resolved)
+		: fallback;
+}
+
+/**
+ * Menghitung ringkasan siswa aktif yang belum dinilai serta siswa yang nilainya masih di bawah KKM.
+ * Menerima skor berupa array baris `{ siswa_id, nilai }` maupun objek peta `{ [siswaId]: nilai }`.
+ *
+ * @param {object} params
+ * @returns {{
+ *   kkm: number,
+ *   activeTotal: number,
+ *   gradedCount: number,
+ *   unscoredCount: number,
+ *   belowKkmCount: number,
+ *   gradedStudents: Array,
+ *   unscoredStudents: Array,
+ *   belowKkmStudents: Array
+ * }}
+ */
+export function buildTaskCompletionSummary({ activeStudents = [], scores = [], kkm = 75 } = {}) {
+	const kkmNum = Number(kkm);
+	const threshold = Number.isFinite(kkmNum) ? kkmNum : 75;
+	const activeList = (activeStudents || []).filter((s) => !s?.status || s.status === 'Aktif');
+	const scoreMap = new Map();
+
+	if (Array.isArray(scores)) {
+		scores.forEach((row) => {
+			if (!row || row.siswa_id === undefined || row.siswa_id === null) return;
+			if (!isValidScore(row.nilai)) return;
+			scoreMap.set(String(row.siswa_id), Number(row.nilai));
+		});
+	} else if (scores && typeof scores === 'object') {
+		Object.entries(scores).forEach(([sid, val]) => {
+			if (isValidScore(val)) {
+				scoreMap.set(String(sid), Number(val));
+			}
+		});
+	}
+
+	const gradedStudents = [];
+	const unscoredStudents = [];
+	const belowKkmStudents = [];
+
+	activeList.forEach((s) => {
+		const sid = String(s.id);
+		const info = {
+			id: s.id,
+			nama_lengkap: s.nama_lengkap || s.nama || '-',
+			nis: s.nis || '',
+		};
+		if (!scoreMap.has(sid)) {
+			unscoredStudents.push(info);
+			return;
+		}
+		const numericNilai = scoreMap.get(sid);
+		const gradedEntry = { ...info, nilai: numericNilai };
+		gradedStudents.push(gradedEntry);
+		if (numericNilai < threshold) {
+			belowKkmStudents.push(gradedEntry);
+		}
+	});
+
+	belowKkmStudents.sort(
+		(a, b) => a.nilai - b.nilai || String(a.nama_lengkap).localeCompare(String(b.nama_lengkap), 'id')
+	);
+
+	return {
+		kkm: threshold,
+		activeTotal: activeList.length,
+		gradedCount: gradedStudents.length,
+		unscoredCount: unscoredStudents.length,
+		belowKkmCount: belowKkmStudents.length,
+		gradedStudents,
+		unscoredStudents,
+		belowKkmStudents,
+	};
 }

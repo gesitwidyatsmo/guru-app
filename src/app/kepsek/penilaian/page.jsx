@@ -11,7 +11,7 @@ import {
 	DEFAULT_PROFIL_SEKOLAH,
 	drawKopSuratPDF,
 } from '@/lib/pdfKopSurat';
-import { getActiveGradedScoreRows, getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
+import { getActiveGradedScoreRows, getStandardCategoryLabel, getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
 
 // Ekstraksi tingkat jenjang kelas (VII, VIII, IX) dari nama rombel
 export const getTingkatKelas = (kelasStr) => {
@@ -74,6 +74,7 @@ export default function KepsekPenilaianPage() {
 	const [filterKelas, setFilterKelas] = useState('Semua');
 	const [filterMapel, setFilterMapel] = useState('Semua');
 	const [filterKategori, setFilterKategori] = useState('Semua');
+	const [filterSumber, setFilterSumber] = useState('Semua');
 	const [searchQuery, setSearchQuery] = useState('');
 	const [selectedTask, setSelectedTask] = useState(null);
 	const [modalSearch, setModalSearch] = useState('');
@@ -148,40 +149,39 @@ export default function KepsekPenilaianPage() {
 	// Reset pagination on filter change
 	useEffect(() => {
 		setCurrentPage(1);
-	}, [filterKelas, filterMapel, filterKategori, searchQuery]);
+	}, [filterKelas, filterMapel, filterKategori, filterSumber, searchQuery]);
 
-	// Extract unique kategori list from database tasks
-	const kategoriOptions = useMemo(() => {
-		const set = new Set();
-		tasks.forEach((t) => {
-			if (t.kategori && t.kategori.trim()) {
-				set.add(t.kategori.trim());
-			}
-		});
-		return Array.from(set).sort();
-	}, [tasks]);
+	// Kategori asesmen terstandar (bukan campuran judul tugas)
+	const kategoriOptions = ['Formatif', 'Sumatif', 'SAS'];
 
 	// Filter Data
 	const filteredTasks = useMemo(() => {
 		return tasks.filter((t) => {
 			const matchKelas = filterKelas === 'Semua' || t.kelas === filterKelas;
 			const matchMapel = filterMapel === 'Semua' || t.mapel === filterMapel;
-			const matchKat = filterKategori === 'Semua' || t.kategori === filterKategori;
+			const matchKat = filterKategori === 'Semua' || getStandardCategoryLabel(t) === filterKategori;
+			const isOnline = isOnlineTaskId(t.tugas_id);
+			const matchSumber =
+				filterSumber === 'Semua' ||
+				(filterSumber === 'Online' && isOnline) ||
+				(filterSumber === 'Manual' && !isOnline);
 
 			const q = searchQuery.toLowerCase().trim();
+			const displayTitle = getTaskDisplayTitle(t, '').toLowerCase();
 			const desc = t.deskripsi?.toLowerCase() || '';
 			const guruName = t.users?.nama_lengkap?.toLowerCase() || '';
 			const matchSearch =
 				!q ||
+				displayTitle.includes(q) ||
 				desc.includes(q) ||
 				guruName.includes(q) ||
 				(t.mapel && t.mapel.toLowerCase().includes(q)) ||
 				(t.kelas && t.kelas.toLowerCase().includes(q)) ||
 				(t.kategori && t.kategori.toLowerCase().includes(q));
 
-			return matchKelas && matchMapel && matchKat && matchSearch;
+			return matchKelas && matchMapel && matchKat && matchSumber && matchSearch;
 		});
-	}, [tasks, filterKelas, filterMapel, filterKategori, searchQuery]);
+	}, [tasks, filterKelas, filterMapel, filterKategori, filterSumber, searchQuery]);
 
 	const activeStudentIdsByKelas = useMemo(() => {
 		const map = new Map();
@@ -246,13 +246,15 @@ export default function KepsekPenilaianPage() {
 		Boolean(searchQuery.trim()) ||
 		filterKelas !== 'Semua' ||
 		filterMapel !== 'Semua' ||
-		filterKategori !== 'Semua';
+		filterKategori !== 'Semua' ||
+		filterSumber !== 'Semua';
 
 	const handleResetFilters = () => {
 		setSearchQuery('');
 		setFilterKelas('Semua');
 		setFilterMapel('Semua');
 		setFilterKategori('Semua');
+		setFilterSumber('Semua');
 	};
 
 	// Export to PDF with Kop Surat Resmi (Memuat KKM spesifik per jenjang & mapel)
@@ -610,8 +612,8 @@ export default function KepsekPenilaianPage() {
 					</div>
 				</div>
 
-				{/* Row 2: 3 Dedicated Filter Dropdowns */}
-				<div className='grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t-2 border-black/10'>
+				{/* Row 2: 4 Dedicated Filter Dropdowns */}
+				<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t-2 border-black/10'>
 					{/* Filter Rombel */}
 					<div className='space-y-1.5'>
 						<label className='text-[11px] font-black uppercase text-gray-600 flex items-center gap-1.5'>
@@ -648,7 +650,7 @@ export default function KepsekPenilaianPage() {
 						</select>
 					</div>
 
-					{/* Filter Kategori (Dinamic based on real database entries) */}
+					{/* Filter Kategori Terstandar */}
 					<div className='space-y-1.5'>
 						<label className='text-[11px] font-black uppercase text-gray-600 flex items-center gap-1.5'>
 							<span>🏷️</span> Kategori Penilaian
@@ -663,6 +665,21 @@ export default function KepsekPenilaianPage() {
 									{kat}
 								</option>
 							))}
+						</select>
+					</div>
+
+					{/* Filter Sumber Tugas */}
+					<div className='space-y-1.5'>
+						<label className='text-[11px] font-black uppercase text-gray-600 flex items-center gap-1.5'>
+							<span>🌐</span> Sumber Tugas
+						</label>
+						<select
+							value={filterSumber}
+							onChange={(e) => setFilterSumber(e.target.value)}
+							className='neo-input !py-2.5 text-xs font-bold bg-white cursor-pointer hover:bg-gray-50 !w-full'>
+							<option value='Semua'>Manual &amp; Tugas Online</option>
+							<option value='Manual'>Tugas Manual</option>
+							<option value='Online'>Tugas Online</option>
 						</select>
 					</div>
 				</div>

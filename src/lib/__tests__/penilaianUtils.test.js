@@ -7,6 +7,11 @@ import {
 	getTaskDisplayTitle,
 	getActiveGradedStudentIds,
 	getActiveGradedScoreRows,
+	extractOnlineTaskPin,
+	getStandardCategoryLabel,
+	buildKktpLookup,
+	resolveTaskKkm,
+	buildTaskCompletionSummary,
 	classifyTaskCategory,
 	buildCategorizedAssignments,
 	buildTaskScoreLookup,
@@ -266,6 +271,61 @@ describe('penilaianUtils', () => {
 
 			expect(gradedSet.size).toBe(26);
 			expect(activeRows).toHaveLength(26);
+		});
+	});
+
+	describe('extractOnlineTaskPin, getStandardCategoryLabel, resolveTaskKkm & buildTaskCompletionSummary', () => {
+		it('mengekstrak PIN tugas online termasuk kelas yang mengandung tanda hubung dan menstandarkan label kategori', () => {
+			expect(extractOnlineTaskPin('TGS-ONLINE-ab12cd-VII-A')).toBe('AB12CD');
+			expect(extractOnlineTaskPin('TGS-MANUAL-1')).toBeNull();
+
+			expect(getStandardCategoryLabel({ type: 'Tugas Kelompok', kategori: 'UH 1' })).toBe('Formatif');
+			expect(getStandardCategoryLabel({ type: 'Sumatif', kategori: 'Bab 2' })).toBe('Sumatif');
+			expect(getStandardCategoryLabel({ type: 'SAS', kategori: 'SAS' })).toBe('SAS');
+		});
+
+		it('meresolusi KKM/KKTP dinamis per mapel & tingkat dengan fallback standar sekolah', () => {
+			const kktpList = [
+				{ mapel_id: 'MP-MTK', tingkat_kelas: 'VIII', nilai_kktp: 78, mapel: { id: 'MP-MTK', mapel: 'Matematika' } },
+			];
+			const lookup = buildKktpLookup(kktpList);
+			expect(resolveTaskKkm({ kelas: 'VIII.A', mapel: 'Matematika', kktpMap: lookup })).toBe(78);
+			expect(resolveTaskKkm({ kelas: 'VII.B', mapel: 'Matematika', kktpMap: lookup })).toBe(70);
+			expect(resolveTaskKkm({ kelas: 'IX.A', mapel: 'IPA', kktpList })).toBe(75);
+		});
+
+		it('buildTaskCompletionSummary mengelompokkan siswa aktif belum dinilai dan di bawah KKM dengan mengecualikan siswa boyong', () => {
+			const activeStudents = [
+				{ id: 'S1', nama_lengkap: 'Ahmad', nis: '101', status: 'Aktif' },
+				{ id: 'S2', nama_lengkap: 'Budi', nis: '102', status: 'Aktif' },
+				{ id: 'S3', nama_lengkap: 'Citra', nis: '103', status: 'Aktif' },
+				{ id: 'S4', nama_lengkap: 'Dina', nis: '104', status: 'Aktif' },
+				{ id: 'B1', nama_lengkap: 'Eks Boyong', nis: '199', status: 'Boyong' },
+			];
+			const scores = [
+				{ siswa_id: 'S1', nilai: 85 },
+				{ siswa_id: 'S2', nilai: 65 },
+				{ siswa_id: 'S3', nilai: 0 }, // 0 tetap dihitung ternilai dan di bawah KKM
+				{ siswa_id: 'B1', nilai: 0 }, // boyong tidak boleh ikut masuk
+			];
+
+			const summary = buildTaskCompletionSummary({ activeStudents, scores, kkm: 75 });
+			expect(summary.activeTotal).toBe(4);
+			expect(summary.gradedCount).toBe(3);
+			expect(summary.unscoredCount).toBe(1);
+			expect(summary.belowKkmCount).toBe(2);
+			expect(summary.unscoredStudents.map((s) => s.nama_lengkap)).toEqual(['Dina']);
+			expect(summary.belowKkmStudents.map((s) => `${s.nama_lengkap}:${s.nilai}`)).toEqual(['Citra:0', 'Budi:65']);
+
+			// Mendukung format state map form `{ [siswaId]: nilai }`
+			const summaryFromMap = buildTaskCompletionSummary({
+				activeStudents,
+				scores: { S1: '90', S2: '72', S3: '', S4: '75' },
+				kkm: 75,
+			});
+			expect(summaryFromMap.gradedCount).toBe(3);
+			expect(summaryFromMap.unscoredStudents.map((s) => s.id)).toEqual(['S3']);
+			expect(summaryFromMap.belowKkmStudents.map((s) => s.id)).toEqual(['S2']);
 		});
 	});
 });

@@ -21,6 +21,18 @@ export async function GET(request) {
 
 		if (error) throw error;
 
+		const siswaIds = [...new Set((submissions || []).map((r) => r.siswa_id).filter(Boolean))];
+		const statusById = new Map();
+		if (siswaIds.length > 0) {
+			const { data: siswaRows } = await supabase
+				.from('siswa')
+				.select('id, status')
+				.in('id', siswaIds);
+			(siswaRows || []).forEach((s) => {
+				statusById.set(String(s.id), s.status || 'Aktif');
+			});
+		}
+
 		const formattedSubmissions = (submissions || []).map((row) => ({
 			id: row.id,
 			waktu: row.waktu,
@@ -31,6 +43,7 @@ export async function GET(request) {
 			file: row.link_file,
 			nilai: isValidScore(row.nilai) ? row.nilai : '',
 			siswa_id: row.siswa_id,
+			status_siswa: row.siswa_id ? (statusById.get(String(row.siswa_id)) || 'Aktif') : 'Aktif',
 		}));
 
 		// Urutkan berdasarkan absen secara numerik jika bisa

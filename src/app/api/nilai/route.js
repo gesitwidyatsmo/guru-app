@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { calcNilaiFromBenar, clampScore, isValidScore } from '@/lib/penilaianUtils';
-import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
+import { calcNilaiFromBenar, clampScore, isOnlineTaskId, isValidScore } from '@/lib/penilaianUtils';
+import { syncTaskStudentGradesBatch, verifyGuruTaskPermission } from '@/lib/penilaianClient';
 
 function generateId() {
 	return Math.random().toString(36).substring(2, 11);
@@ -91,18 +91,25 @@ export async function POST(req) {
 			const siswaIds = validItems.map(n => n.siswa_id);
 			
 			if (siswaIds.length > 0) {
-				const { data: siswaData } = await supabase.from('siswa').select('id, nama_lengkap').in('id', siswaIds);
-				const siswaMap = new Map((siswaData || []).map(s => [s.id, s.nama_lengkap]));
+				const { data: siswaData } = await supabase
+					.from('siswa')
+					.select('id, nama_lengkap, status')
+					.in('id', siswaIds);
+				const activeSiswaMap = new Map(
+					(siswaData || [])
+						.filter((s) => !s.status || s.status === 'Aktif')
+						.map((s) => [s.id, s.nama_lengkap])
+				);
 
 				for (const item of validItems) {
-					if (siswaMap.has(item.siswa_id)) {
+					if (activeSiswaMap.has(item.siswa_id)) {
 						const finalNilai = computeEntryScore(mode_penilaian, numTotalSoal, numSkalaMaks, pembulatan, item.jumlah_benar, item.nilai);
 						const finalJumlahBenar = isValidScore(item.jumlah_benar) ? parseFloat(item.jumlah_benar) : null;
 
 						data_nilai.push({
 							tugas_id: tugasId,
 							siswa_id: item.siswa_id,
-							nama_siswa: siswaMap.get(item.siswa_id),
+							nama_siswa: activeSiswaMap.get(item.siswa_id),
 							nilai: finalNilai,
 							jumlah_benar: finalJumlahBenar,
 						});
@@ -113,7 +120,10 @@ export async function POST(req) {
 
 		if (data_nilai.length > 0) {
 			const { error: nilaiError } = await supabase.from('nilai_siswa').insert(data_nilai);
-			if (nilaiError) throw nilaiError;
+			if (nilaiError) {
+				await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
+				throw nilaiError;
+			}
 		}
 
 		return NextResponse.json(
@@ -271,12 +281,19 @@ export async function PUT(req) {
 		const activePembulatan = pembulatan || existingTugas.pembulatan || 'decimal_1';
 
 		// Update Header (nilai_tugas)
-		const updates = {
-			kategori: judul,
-			tanggal: tanggal,
-		};
+		const isOnline = isOnlineTaskId(tugasId);
+		const updates = isOnline
+			? {
+					kategori: type || existingTugas.kategori || 'Formatif',
+					deskripsi: judul,
+					tanggal: tanggal,
+			  }
+			: {
+					kategori: judul,
+					tanggal: tanggal,
+			  };
 		if (type !== undefined) updates.type = type;
-		if (deskripsi !== undefined) updates.deskripsi = deskripsi;
+		if (!isOnline && deskripsi !== undefined) updates.deskripsi = deskripsi;
 		if (mode_penilaian !== undefined) updates.mode_penilaian = mode_penilaian;
 		if (total_soal !== undefined) updates.total_soal = numTotalSoal;
 		if (skala_maks !== undefined) updates.skala_maks = numSkalaMaks;
@@ -285,60 +302,37 @@ export async function PUT(req) {
 		const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
 		if (updateError) throw updateError;
 
-		// Update Nilai Siswa (Hapus lama jika dikosongkan, simpan/update yg sah)
+		// Update Nilai Siswa secara batch (hapus lama jika dikosongkan, simpan/update yg aktif & sah)
 		if (nilai && Array.isArray(nilai)) {
-			const { data: existingGrades } = await supabase.from('nilai_siswa').select('siswa_id').eq('tugas_id', tugasId);
-			const existingIds = new Set((existingGrades || []).map(g => g.siswa_id));
-			
-			const validItems = nilai.filter(n => {
-				if (activeMode === 'jumlah_benar') {
-					return isValidScore(n.jumlah_benar);
-				}
-				return isValidScore(n.nilai);
-			});
-
-			const siswaIdsToUpdate = validItems.map(n => n.siswa_id);
-			
-			// Jika ada siswa baru yg butuh nama:
-			const newSiswaIds = siswaIdsToUpdate.filter(id => !existingIds.has(id));
-			let siswaMap = new Map();
-			if (newSiswaIds.length > 0) {
-				const { data: siswaData } = await supabase.from('siswa').select('id, nama_lengkap').in('id', newSiswaIds);
-				siswaMap = new Map((siswaData || []).map(s => [s.id, s.nama_lengkap]));
+			const allStudentIds = [...new Set(nilai.map((n) => n.siswa_id).filter(Boolean))];
+			let studentMetaMap = new Map();
+			if (allStudentIds.length > 0) {
+				const { data: siswaData } = await supabase
+					.from('siswa')
+					.select('id, nama_lengkap, status')
+					.in('id', allStudentIds);
+				studentMetaMap = new Map((siswaData || []).map((s) => [String(s.id), s]));
 			}
 
-			for (const item of nilai) {
+			const entries = nilai.map((item) => {
 				const hasValidBenar = isValidScore(item.jumlah_benar);
 				const hasValidScore = isValidScore(item.nilai);
 				const isValid = activeMode === 'jumlah_benar' ? hasValidBenar : hasValidScore;
-				
-				if (isValid) {
-					const finalNilai = computeEntryScore(activeMode, numTotalSoal, numSkalaMaks, activePembulatan, item.jumlah_benar, item.nilai);
-					const finalJumlahBenar = hasValidBenar ? parseFloat(item.jumlah_benar) : null;
+				const meta = studentMetaMap.get(String(item.siswa_id));
 
-					if (existingIds.has(item.siswa_id)) {
-						// Update existing
-						await supabase.from('nilai_siswa').update({
-							nilai: finalNilai,
-							jumlah_benar: finalJumlahBenar,
-						}).eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
-					} else if (siswaMap.has(item.siswa_id)) {
-						// Insert new
-						await supabase.from('nilai_siswa').insert({
-							tugas_id: tugasId,
-							siswa_id: item.siswa_id,
-							nama_siswa: siswaMap.get(item.siswa_id),
-							nilai: finalNilai,
-							jumlah_benar: finalJumlahBenar,
-						});
-					}
-				} else {
-					// Delete if exists and score is cleared
-					if (existingIds.has(item.siswa_id)) {
-						await supabase.from('nilai_siswa').delete().eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
-					}
-				}
-			}
+				return {
+					siswa_id: item.siswa_id,
+					nama_siswa: meta?.nama_lengkap || item.nama_siswa || 'Siswa',
+					status: meta?.status || 'Aktif',
+					isValid,
+					nilai: isValid
+						? computeEntryScore(activeMode, numTotalSoal, numSkalaMaks, activePembulatan, item.jumlah_benar, item.nilai)
+						: null,
+					jumlah_benar: hasValidBenar ? parseFloat(item.jumlah_benar) : null,
+				};
+			});
+
+			await syncTaskStudentGradesBatch(supabase, { tugasId, entries });
 		}
 
 		return NextResponse.json({ success: true, message: 'Nilai berhasil diperbarui' }, { status: 200 });

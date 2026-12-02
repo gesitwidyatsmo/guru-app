@@ -300,16 +300,25 @@ export async function POST(request) {
 				if (headerError) {
 					console.error('[Auto-Sync] Gagal sinkron header nilai_tugas:', headerError);
 				} else {
-					// Upsert Student Score (nilai_siswa)
-					const { error: detailError } = await supabase.from('nilai_siswa').upsert({
-						tugas_id: tugasId,
-						siswa_id: siswaId,
-						nama_siswa: namaSiswa,
-						nilai: finalNilai
-					}, {
-						onConflict: 'tugas_id, siswa_id'
-					});
-					if (detailError) console.error('[Auto-Sync] Gagal sinkron detail nilai_siswa:', detailError);
+					const { data: siswaStatusRow } = await supabase
+						.from('siswa')
+						.select('id, status')
+						.eq('id', siswaId)
+						.maybeSingle();
+					if (siswaStatusRow && siswaStatusRow.status && siswaStatusRow.status !== 'Aktif') {
+						console.warn(`[Auto-Sync] Siswa ${siswaId} berstatus ${siswaStatusRow.status}; sinkronisasi nilai_siswa dilewati.`);
+					} else {
+						// Upsert Student Score (nilai_siswa)
+						const { error: detailError } = await supabase.from('nilai_siswa').upsert({
+							tugas_id: tugasId,
+							siswa_id: siswaId,
+							nama_siswa: namaSiswa,
+							nilai: finalNilai
+						}, {
+							onConflict: 'tugas_id, siswa_id'
+						});
+						if (detailError) console.error('[Auto-Sync] Gagal sinkron detail nilai_siswa:', detailError);
+					}
 				}
 			}
 		}

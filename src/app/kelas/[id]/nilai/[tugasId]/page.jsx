@@ -6,7 +6,9 @@ import SectionHeader from '@/app/components/SectionHeader';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
 import { deleteTugasById } from '@/lib/penilaianClient';
-import { getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
+import { buildTaskCompletionSummary, extractOnlineTaskPin, getTaskDisplayTitle, isOnlineTaskId, resolveTaskKkm } from '@/lib/penilaianUtils';
+import TaskCompletionPanel from '@/app/components/TaskCompletionPanel';
+import Link from 'next/link';
 
 export default function DetailNilaiPage() {
 	const params = useParams();
@@ -44,6 +46,8 @@ export default function DetailNilaiPage() {
 						kelas,
 						mapel,
 						tanggal,
+						tahun_ajar,
+						semester,
 						mode_penilaian,
 						total_soal,
 						skala_maks,
@@ -66,7 +70,7 @@ export default function DetailNilaiPage() {
 					submittedSiswa = rawData;
 				} else {
 					// Fallback if no students inserted but task exists
-					const { data: tugasHead, error: errHead } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', tugasId).single();
+					const { data: tugasHead } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', tugasId).single();
 					if (tugasHead) {
 						if (role === 'Guru' && tugasHead.guru_id !== userId) throw new Error('Akses Ditolak');
 						tugasDetail = tugasHead;
@@ -125,12 +129,31 @@ export default function DetailNilaiPage() {
 						}));
 					}
 
+					let kktpList = [];
+					try {
+						const kRes = await fetch(
+							`/api/kktp?tahun_ajar=${encodeURIComponent(tugasDetail.tahun_ajar || '2026/2027')}&semester=${tugasDetail.semester || 1}`,
+							{ cache: 'no-store' }
+						);
+						if (kRes.ok) kktpList = await kRes.json();
+					} catch (e) {}
+
+					const kkm = resolveTaskKkm({ kelas: tugasDetail.kelas, mapel: tugasDetail.mapel, kktpList });
+					const completionSummary = buildTaskCompletionSummary({
+						activeStudents: finalSiswaList,
+						scores: submittedSiswa,
+						kkm,
+					});
+
 					const isOnline = isOnlineTaskId(tugasId);
 					setTugasData({
 						judul: getTaskDisplayTitle(tugasDetail),
 						type: tugasDetail.type || 'Formatif',
 						deskripsi: isOnline ? '' : (tugasDetail.deskripsi || ''),
 						isOnline,
+						pin: isOnline ? extractOnlineTaskPin(tugasId) : null,
+						kkm,
+						completionSummary,
 						mapel: tugasDetail.mapel,
 						kelas: tugasDetail.kelas,
 						tanggal: tugasDetail.tanggal,
@@ -272,8 +295,15 @@ export default function DetailNilaiPage() {
 							<div className='px-3 py-1 bg-[#00A693] text-white text-sm font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] -rotate-2'>{tugasData.type}</div>
 							{tugasData.isOnline && (
 								<div className='px-3 py-1 bg-[#2F80ED] text-white text-xs font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase'>
-									Tugas Online
+									Tugas Online{tugasData.pin ? ` • ${tugasData.pin}` : ''}
 								</div>
+							)}
+							{tugasData.pin && (
+								<Link
+									href={`/tugas/hasil/${tugasData.pin}`}
+									className='px-3 py-1 bg-white hover:bg-[#DBEAFE] text-[#0D0D0D] text-xs font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase transition-all'>
+									Hasil Online ↗
+								</Link>
 							)}
 							{tugasData.mode_penilaian === 'jumlah_benar' ? (
 								<div className='px-3 py-1 bg-[#A3E635] text-[#0D0D0D] text-xs font-black border-[2px] border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D]'>
@@ -299,6 +329,15 @@ export default function DetailNilaiPage() {
 						</div>
 					</div>
 				</div>
+
+				{/* Panel Siswa Belum Dinilai & Di Bawah KKM */}
+				{tugasData.completionSummary && (
+					<TaskCompletionPanel
+						summary={tugasData.completionSummary}
+						taskTitle={tugasData.judul}
+						readOnly
+					/>
+				)}
 
 				{/* Section 2: Detail Tugas */}
 				<div className='bg-white p-6 border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]'>

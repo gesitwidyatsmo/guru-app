@@ -12,12 +12,15 @@ import { DEFAULT_PROFIL_SEKOLAH, drawKopSuratPDF } from '@/lib/pdfKopSurat';
 import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
 import {
 	buildCategorizedAssignments,
+	buildTaskCompletionSummary,
 	calculateStudentGradesList,
 	getActiveGradedScoreRows,
+	getStandardCategoryLabel,
 	getTaskDisplayTitle,
 	isNonAcademicTask,
 	isOnlineTaskId,
 	isValidScore,
+	resolveTaskKkm,
 } from '@/lib/penilaianUtils';
 import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
 
@@ -34,7 +37,11 @@ export default function KurikulumPenilaianPage() {
 	const [activeTab, setActiveTab] = useState('tugas'); // 'tugas' | 'leger'
 	const [filterKelas, setFilterKelas] = useState('');
 	const [filterMapel, setFilterMapel] = useState('Semua');
+	const [filterKategori, setFilterKategori] = useState('Semua');
+	const [filterSumber, setFilterSumber] = useState('Semua');
+	const [filterKetuntasan, setFilterKetuntasan] = useState('Semua');
 	const [searchQuery, setSearchQuery] = useState('');
+	const [boyongAudit, setBoyongAudit] = useState({ open: false, loading: false, cleaning: false, items: [], zeroScoreRows: 0 });
 
 	useEffect(() => {
 		if (!tahunAjar || !semester) return;
@@ -113,20 +120,131 @@ export default function KurikulumPenilaianPage() {
 		return byId ?? byName ?? defaultKelasKKTP;
 	};
 
+	const activeStudentsByKelas = useMemo(() => {
+		const map = new Map();
+		siswaList.forEach((s) => {
+			if (!s?.kelas) return;
+			if (!map.has(s.kelas)) map.set(s.kelas, []);
+			map.get(s.kelas).push(s);
+		});
+		return map;
+	}, [siswaList]);
+
+	// Ringkasan siswa ternilai, belum dinilai, dan di bawah KKM untuk setiap tugas
+	const taskSummaryById = useMemo(() => {
+		const map = new Map();
+		tasks.forEach((t) => {
+			const activeStudents = activeStudentsByKelas.get(t.kelas) || [];
+			const taskKkm = resolveTaskKkm({ kelas: t.kelas, mapel: t.mapel, kktpMap });
+			const summary = buildTaskCompletionSummary({
+				activeStudents: activeStudents.length > 0 || siswaList.length > 0 ? activeStudents : [],
+				scores: t.nilai_siswa || [],
+				kkm: taskKkm,
+			});
+			map.set(String(t.tugas_id || t.id), summary);
+		});
+		return map;
+	}, [tasks, activeStudentsByKelas, kktpMap, siswaList.length]);
+
 	// Filter tasks list
 	const filteredTasks = useMemo(() => {
 		return tasks.filter((t) => {
 			const matchKelas = !filterKelas || filterKelas === 'Semua' || t.kelas === filterKelas;
 			const matchMapel = filterMapel === 'Semua' || t.mapel === filterMapel;
+			const stdKat = getStandardCategoryLabel(t);
+			const matchKat = filterKategori === 'Semua' || stdKat === filterKategori;
+			const isOnline = isOnlineTaskId(t.tugas_id);
+			const matchSumber =
+				filterSumber === 'Semua' ||
+				(filterSumber === 'Online' && isOnline) ||
+				(filterSumber === 'Manual' && !isOnline);
+			const summary = taskSummaryById.get(String(t.tugas_id || t.id));
+			const matchKetuntasan =
+				filterKetuntasan === 'Semua' ||
+				(filterKetuntasan === 'BelumLengkap' && summary && summary.unscoredCount > 0) ||
+				(filterKetuntasan === 'DiBawahKKM' && summary && summary.belowKkmCount > 0);
+
 			const q = searchQuery.toLowerCase();
+			const title = getTaskDisplayTitle(t, '').toLowerCase();
 			const matchQuery =
+				!q ||
+				title.includes(q) ||
 				t.deskripsi?.toLowerCase().includes(q) ||
 				t.kategori?.toLowerCase().includes(q) ||
 				t.mapel?.toLowerCase().includes(q) ||
 				t.users?.nama_lengkap?.toLowerCase().includes(q);
-			return matchKelas && matchMapel && matchQuery;
+			return matchKelas && matchMapel && matchKat && matchSumber && matchKetuntasan && matchQuery;
 		});
-	}, [tasks, filterKelas, filterMapel, searchQuery]);
+	}, [tasks, filterKelas, filterMapel, filterKategori, filterSumber, filterKetuntasan, searchQuery, taskSummaryById]);
+
+	const handleOpenBoyongAudit = async () => {
+		setBoyongAudit((prev) => ({ ...prev, open: true, loading: true }));
+		try {
+			const params = new URLSearchParams();
+			if (tahunAjar) params.set('tahun_ajar', tahunAjar);
+			if (semester) params.set('semester', String(semester));
+			if (filterKelas && filterKelas !== 'Semua') params.set('kelas', filterKelas);
+			const res = await fetch(`/api/penilaian/cleanup-boyong?${params.toString()}`, { cache: 'no-store' });
+			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || 'Gagal memuat audit siswa boyong');
+			setBoyongAudit({
+				open: true,
+				loading: false,
+				cleaning: false,
+				items: data.items || [],
+				zeroScoreRows: data.zeroScoreRows || 0,
+			});
+		} catch (err) {
+			setBoyongAudit((prev) => ({ ...prev, loading: false }));
+			Swal.fire('Gagal Audit', err.message, 'error');
+		}
+	};
+
+	const handleCleanBoyongRows = async (onlyZero = true) => {
+		const targetItems = onlyZero ? boyongAudit.items.filter((i) => i.nilai === 0) : boyongAudit.items;
+		if (targetItems.length === 0) return;
+		const conf = await Swal.fire({
+			title: `Bersihkan ${targetItems.length} Entri Nilai Boyong?`,
+			text: onlyZero
+				? 'Hanya entri nilai 0 milik siswa berstatus Boyong/Non-Aktif yang akan dihapus dari tugas.'
+				: 'Seluruh entri nilai siswa berstatus Boyong/Non-Aktif pada daftar ini akan dihapus dari tugas.',
+			icon: 'warning',
+			showCancelButton: true,
+			confirmButtonColor: '#E8451A',
+			confirmButtonText: 'Ya, Bersihkan',
+			cancelButtonText: 'Batal',
+		});
+		if (!conf.isConfirmed) return;
+
+		setBoyongAudit((prev) => ({ ...prev, cleaning: true }));
+		try {
+			const res = await fetch('/api/penilaian/cleanup-boyong', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ ids: targetItems.map((i) => i.id) }),
+			});
+			const data = await res.json();
+			if (!res.ok) throw new Error(data.error || 'Gagal membersihkan data');
+			const deletedSet = new Set(targetItems.map((i) => i.id));
+			setTasks((prev) =>
+				prev.map((t) => ({
+					...t,
+					nilai_siswa: (t.nilai_siswa || []).filter((ns) => !deletedSet.has(ns.id)),
+				}))
+			);
+			const remaining = boyongAudit.items.filter((i) => !deletedSet.has(i.id));
+			setBoyongAudit((prev) => ({
+				...prev,
+				cleaning: false,
+				items: remaining,
+				zeroScoreRows: remaining.filter((i) => i.nilai === 0).length,
+			}));
+			Swal.fire('Berhasil!', data.message || `${targetItems.length} entri dibersihkan.`, 'success');
+		} catch (err) {
+			setBoyongAudit((prev) => ({ ...prev, cleaning: false }));
+			Swal.fire('Gagal', err.message, 'error');
+		}
+	};
 
 	// Leger Nilai Data Generation (Aturan Dua Tingkat: Tingkat 1 kosong=0 + Tingkat 2 bobot Formatif/Sumatif/SAS)
 	const legerData = useMemo(() => {
@@ -331,12 +449,134 @@ export default function KurikulumPenilaianPage() {
 			{/* TAB 1: MONITORING TUGAS & ENTRI NILAI GURU */}
 			{activeTab === 'tugas' && (
 				<div className='space-y-4'>
-					<div className='bg-white border-3 border-black rounded-2xl p-5 shadow-[4px_4px_0px_0px_#0D0D0D] space-y-3'>
-						<div className='flex items-center justify-between border-b-2 border-black pb-3'>
+					<div className='bg-white border-3 border-black rounded-2xl p-5 shadow-[4px_4px_0px_0px_#0D0D0D] space-y-4'>
+						<div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-black pb-3'>
 							<h2 className='text-base sm:text-lg font-black flex items-center gap-2'>
 								<span>📋</span> Daftar Penilaian & Tugas Masuk ({filteredTasks.length})
 							</h2>
+							<button
+								type='button'
+								onClick={handleOpenBoyongAudit}
+								className='px-3 py-1.5 bg-[#FEF08A] hover:bg-[#F5C518] border-2 border-black rounded-xl text-xs font-black uppercase shadow-[2px_2px_0px_0px_#0D0D0D] cursor-pointer self-start sm:self-auto'>
+								🧹 Audit Nilai Siswa Boyong
+							</button>
 						</div>
+
+						{/* Bar Filter Monitoring */}
+						<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-[#FFFDF0] p-3 border-2 border-black rounded-xl'>
+							<input
+								type='text'
+								value={searchQuery}
+								onChange={(e) => setSearchQuery(e.target.value)}
+								placeholder='Cari judul, guru, mapel...'
+								className='px-3 py-2 border-2 border-black rounded-lg text-xs font-bold bg-white focus:outline-none'
+							/>
+							<select
+								value={filterMapel}
+								onChange={(e) => setFilterMapel(e.target.value)}
+								className='px-3 py-2 border-2 border-black rounded-lg text-xs font-bold bg-white cursor-pointer focus:outline-none'>
+								<option value='Semua'>Semua Mapel</option>
+								{mapelList.map((m) => (
+									<option key={m.id || m.mapel} value={m.mapel}>
+										{m.mapel}
+									</option>
+								))}
+							</select>
+							<select
+								value={filterKategori}
+								onChange={(e) => setFilterKategori(e.target.value)}
+								className='px-3 py-2 border-2 border-black rounded-lg text-xs font-bold bg-white cursor-pointer focus:outline-none'>
+								<option value='Semua'>Semua Kategori</option>
+								<option value='Formatif'>Formatif</option>
+								<option value='Sumatif'>Sumatif</option>
+								<option value='SAS'>SAS</option>
+							</select>
+							<select
+								value={filterSumber}
+								onChange={(e) => setFilterSumber(e.target.value)}
+								className='px-3 py-2 border-2 border-black rounded-lg text-xs font-bold bg-white cursor-pointer focus:outline-none'>
+								<option value='Semua'>Manual &amp; Online</option>
+								<option value='Manual'>Tugas Manual</option>
+								<option value='Online'>Tugas Online</option>
+							</select>
+							<select
+								value={filterKetuntasan}
+								onChange={(e) => setFilterKetuntasan(e.target.value)}
+								className='px-3 py-2 border-2 border-black rounded-lg text-xs font-bold bg-white cursor-pointer focus:outline-none'>
+								<option value='Semua'>Semua Status</option>
+								<option value='BelumLengkap'>Ada Siswa Belum Dinilai</option>
+								<option value='DiBawahKKM'>Ada Nilai &lt; KKM</option>
+							</select>
+						</div>
+
+						{/* Panel Audit Nilai Siswa Boyong / Non-Aktif */}
+						{boyongAudit.open && (
+							<div className='border-2 border-black rounded-xl bg-rose-50/70 p-4 space-y-3'>
+								<div className='flex flex-wrap items-center justify-between gap-2'>
+									<div>
+										<h3 className='text-sm font-black text-black uppercase'>
+											Audit Nilai Siswa Boyong / Non-Aktif ({boyongAudit.items.length} Entri)
+										</h3>
+										<p className='text-[11px] font-bold text-gray-700'>
+											Menemukan {boyongAudit.zeroScoreRows} entri bernilai 0 milik siswa berstatus selain Aktif pada periode ini.
+										</p>
+									</div>
+									<div className='flex flex-wrap items-center gap-2'>
+										{boyongAudit.zeroScoreRows > 0 && (
+											<button
+												type='button'
+												disabled={boyongAudit.cleaning}
+												onClick={() => handleCleanBoyongRows(true)}
+												className='px-3 py-1.5 bg-[#E8451A] text-white border-2 border-black rounded-lg text-xs font-black cursor-pointer disabled:opacity-50'>
+												Hapus Nilai 0 Boyong ({boyongAudit.zeroScoreRows})
+											</button>
+										)}
+										{boyongAudit.items.length > 0 && (
+											<button
+												type='button'
+												disabled={boyongAudit.cleaning}
+												onClick={() => handleCleanBoyongRows(false)}
+												className='px-3 py-1.5 bg-white hover:bg-rose-200 text-rose-900 border-2 border-black rounded-lg text-xs font-black cursor-pointer disabled:opacity-50'>
+												Bersihkan Semua ({boyongAudit.items.length})
+											</button>
+										)}
+										<button
+											type='button'
+											onClick={() => setBoyongAudit((prev) => ({ ...prev, open: false }))}
+											className='px-2.5 py-1.5 bg-black text-white rounded-lg text-xs font-black cursor-pointer'>
+											Tutup
+										</button>
+									</div>
+								</div>
+
+								{boyongAudit.loading ? (
+									<p className='text-xs font-bold text-gray-600'>Memeriksa database...</p>
+								) : boyongAudit.items.length === 0 ? (
+									<p className='text-xs font-bold text-emerald-800 bg-emerald-100 border border-emerald-500 rounded-lg px-3 py-2'>
+										✓ Bersih! Tidak ada entri nilai tersisa untuk siswa boyong/non-aktif.
+									</p>
+								) : (
+									<div className='max-h-48 overflow-y-auto border-2 border-black rounded-lg bg-white divide-y divide-gray-200 text-xs'>
+										{boyongAudit.items.map((item) => (
+											<div key={item.id} className='px-3 py-2 flex flex-wrap items-center justify-between gap-2'>
+												<div>
+													<span className='font-black text-black'>{item.nama_siswa}</span>
+													<span className='ml-1.5 px-1.5 py-0.5 bg-rose-200 border border-black rounded text-[10px] font-black uppercase'>
+														{item.status_siswa}
+													</span>
+													<span className='text-gray-600 font-bold ml-2'>
+														{item.kelas} • {item.mapel} • {item.judul_tugas}
+													</span>
+												</div>
+												<span className='font-mono font-black px-2 py-0.5 bg-amber-100 border border-black rounded'>
+													Nilai: {item.nilai ?? '-'}
+												</span>
+											</div>
+										))}
+									</div>
+								)}
+							</div>
+						)}
 
 						<div className='overflow-x-auto'>
 							<table className='w-full text-left border-collapse'>
@@ -346,15 +586,15 @@ export default function KurikulumPenilaianPage() {
 										<th className='py-3 px-3'>Judul Penilaian</th>
 										<th className='py-3 px-3'>Kelas / Mapel</th>
 										<th className='py-3 px-3'>Guru Pengampu</th>
-										<th className='py-3 px-3'>Siswa Dinilai</th>
-										<th className='py-3 px-3'>Rata-Rata Nilai</th>
+										<th className='py-3 px-3'>Siswa &amp; Ketuntasan</th>
+										<th className='py-3 px-3'>Rata-Rata / KKM</th>
 									</tr>
 								</thead>
 								<tbody className='divide-y-2 divide-gray-100 text-xs font-bold'>
 									{filteredTasks.length === 0 ? (
 										<tr>
 											<td colSpan={6} className='text-center py-8 text-gray-500'>
-												Belum ada penilaian yang tercatat untuk kelas ini.
+												Belum ada penilaian yang tercatat untuk filter ini.
 											</td>
 										</tr>
 									) : (
@@ -373,16 +613,23 @@ export default function KurikulumPenilaianPage() {
 											const avgScore = scoredCount > 0 ? (totalScores / scoredCount).toFixed(1) : '-';
 											const isOnline = isOnlineTaskId(t.tugas_id);
 											const taskTitle = getTaskDisplayTitle(t, '-');
+											const taskSummary = taskSummaryById.get(String(t.tugas_id || t.id));
+											const taskKkm = taskSummary?.kkm ?? resolveTaskKkm({ kelas: t.kelas, mapel: t.mapel, kktpMap });
 
 											return (
 												<tr key={t.tugas_id || t.id || idx} className='hover:bg-amber-50/60 transition-colors'>
 													<td className='py-3 px-3 font-mono font-bold'>{t.tanggal}</td>
 													<td className='py-3 px-3'>
-														<span className='font-black text-black block'>{taskTitle}</span>
-														<span className='text-[10px] text-gray-500 uppercase font-mono'>
-															{isOnline
-																? `Tugas Online • ${t.type || t.kategori || 'Tugas'}`
-																: `${t.type ? `${t.type} • ` : ''}${t.deskripsi || t.kategori || 'Tugas'}`}
+														<div className='flex flex-wrap items-center gap-1.5'>
+															<span className='font-black text-black'>{taskTitle}</span>
+															{isOnline && (
+																<span className='px-1.5 py-0.5 bg-blue-100 border border-blue-400 rounded text-[10px] font-black text-blue-900 uppercase'>
+																	Online
+																</span>
+															)}
+														</div>
+														<span className='text-[10px] text-gray-500 uppercase font-mono block'>
+															{getStandardCategoryLabel(t)}{!isOnline && t.deskripsi ? ` • ${t.deskripsi}` : ''}
 														</span>
 													</td>
 													<td className='py-3 px-3'>
@@ -397,14 +644,29 @@ export default function KurikulumPenilaianPage() {
 														{t.users?.nama_lengkap || 'Guru'}
 													</td>
 													<td className='py-3 px-3'>
-														<span className='px-2.5 py-1 bg-yellow-200 border border-black rounded-lg text-xs font-black'>
-															{hasSiswaMaster ? `${scoredCount}/${activeTotal} Siswa` : `${scoredCount} Siswa`}
-														</span>
+														<div className='flex flex-wrap items-center gap-1'>
+															<span className='px-2.5 py-0.5 bg-yellow-200 border border-black rounded-lg text-xs font-black'>
+																{hasSiswaMaster ? `${scoredCount}/${activeTotal} Siswa` : `${scoredCount} Siswa`}
+															</span>
+															{hasSiswaMaster && taskSummary?.unscoredCount > 0 && (
+																<span className='px-2 py-0.5 bg-amber-100 border border-amber-500 rounded-lg text-[10px] font-black text-amber-950'>
+																	{taskSummary.unscoredCount} Belum
+																</span>
+															)}
+															{taskSummary?.belowKkmCount > 0 && (
+																<span className='px-2 py-0.5 bg-rose-100 border border-rose-500 rounded-lg text-[10px] font-black text-rose-900'>
+																	{taskSummary.belowKkmCount} &lt; KKM
+																</span>
+															)}
+														</div>
 													</td>
 													<td className='py-3 px-3'>
-														<span className={`px-2.5 py-1 rounded-lg border text-xs font-black ${Number(avgScore) >= 75 ? 'bg-emerald-200 border-emerald-500 text-emerald-950' : 'bg-rose-200 border-rose-500 text-rose-950'}`}>
-															{avgScore}
-														</span>
+														<div className='flex items-center gap-1.5'>
+															<span className={`px-2.5 py-1 rounded-lg border text-xs font-black ${avgScore !== '-' && Number(avgScore) >= taskKkm ? 'bg-emerald-200 border-emerald-500 text-emerald-950' : 'bg-rose-200 border-rose-500 text-rose-950'}`}>
+																{avgScore}
+															</span>
+															<span className='text-[10px] font-mono text-gray-600'>KKM {taskKkm}</span>
+														</div>
 													</td>
 												</tr>
 											);
