@@ -6,6 +6,9 @@ import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
 import { useAdminAuth } from '../AdminLayoutClient';
 
+const buildKelasMapelKey = (kelas, mapel) =>
+	`${String(kelas || '').trim().toLowerCase()}|||${String(mapel || '').trim().toLowerCase()}`;
+
 export default function PenugasanPage() {
 	const { role: authRole } = useAdminAuth();
 	const [penugasanList, setPenugasanList] = useState([]);
@@ -21,6 +24,8 @@ export default function PenugasanPage() {
 
 	const [searchQuery, setSearchQuery] = useState('');
 	const [filterKelas, setFilterKelas] = useState('all');
+	const [filterMapel, setFilterMapel] = useState('all');
+	const [showOnlyConflicts, setShowOnlyConflicts] = useState(false);
 
 	const [isModalOpen, setIsModalOpen] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
@@ -85,6 +90,71 @@ export default function PenugasanPage() {
 		fetchAllData();
 	}, []);
 
+	// Petakan pasangan (kelas, mapel) -> daftar guru pengampu untuk mendeteksi kelas & mapel dengan >= 2 guru
+	const kelasMapelTeachersMap = useMemo(() => {
+		const map = new Map();
+		penugasanList.forEach((item) => {
+			const key = buildKelasMapelKey(item.kelas, item.mapel);
+			if (!item.kelas || !item.mapel) return;
+			if (!map.has(key)) {
+				map.set(key, {
+					key,
+					kelas: item.kelas,
+					mapel: item.mapel,
+					teachersMap: new Map(),
+					entries: [],
+				});
+			}
+			const group = map.get(key);
+			group.entries.push(item);
+			const teacherKey = item.id_user || item.username;
+			if (!group.teachersMap.has(teacherKey)) {
+				group.teachersMap.set(teacherKey, {
+					id_user: item.id_user,
+					username: item.username,
+					nama_guru: item.nama_guru,
+				});
+			}
+		});
+
+		const result = new Map();
+		map.forEach((group, key) => {
+			result.set(key, {
+				key: group.key,
+				kelas: group.kelas,
+				mapel: group.mapel,
+				teachers: Array.from(group.teachersMap.values()),
+				entries: group.entries,
+			});
+		});
+		return result;
+	}, [penugasanList]);
+
+	const { conflictMap, conflictList } = useMemo(() => {
+		const cMap = new Map();
+		const cList = [];
+		kelasMapelTeachersMap.forEach((group, key) => {
+			if (group.teachers.length >= 2) {
+				cMap.set(key, group);
+				cList.push(group);
+			}
+		});
+		cList.sort((a, b) => a.kelas.localeCompare(b.kelas) || a.mapel.localeCompare(b.mapel));
+		return { conflictMap: cMap, conflictList: cList };
+	}, [kelasMapelTeachersMap]);
+
+	const selectedPairInfo = useMemo(() => {
+		if (!formData.kelas || !formData.mapel) return null;
+		return kelasMapelTeachersMap.get(buildKelasMapelKey(formData.kelas, formData.mapel)) || null;
+	}, [kelasMapelTeachersMap, formData.kelas, formData.mapel]);
+
+	const isSameTeacherSelected = Boolean(
+		selectedPairInfo && formData.id_user && selectedPairInfo.teachers.some((t) => t.id_user === formData.id_user)
+	);
+	const otherTeachersSelected = selectedPairInfo
+		? selectedPairInfo.teachers.filter((t) => t.id_user !== formData.id_user)
+		: [];
+
 	const openModal = () => {
 		setFormData({ id_user: '', kelas: '', mapel: '' });
 		setIsModalOpen(true);
@@ -95,6 +165,32 @@ export default function PenugasanPage() {
 		if (!formData.id_user || !formData.kelas || !formData.mapel) {
 			Swal.fire('Perhatian', 'Harap pilih Guru, Kelas, dan Mata Pelajaran!', 'warning');
 			return;
+		}
+
+		// Cek apakah pasangan (kelas, mapel) sudah memiliki guru pengampu
+		if (isSameTeacherSelected) {
+			Swal.fire(
+				'Penugasan Duplikat',
+				`Guru ini sudah ditugaskan mengajar "${formData.mapel}" di kelas "${formData.kelas}".`,
+				'warning'
+			);
+			return;
+		}
+
+		if (otherTeachersSelected.length > 0) {
+			const existingNames = otherTeachersSelected.map((t) => t.nama_guru).join(', ');
+			const confirmResult = await Swal.fire({
+				title: 'Peringatan: Kelas & Mapel Sudah Ada Guru!',
+				text: `Mata pelajaran "${formData.mapel}" di kelas "${formData.kelas}" sudah diampu oleh ${existingNames}. Jika dilanjutkan, kelas dan mapel ini akan memiliki ${selectedPairInfo.teachers.length + 1} guru sekaligus. Tetap tugaskan?`,
+				icon: 'warning',
+				showCancelButton: true,
+				confirmButtonColor: '#E8451A',
+				cancelButtonColor: '#0D0D0D',
+				confirmButtonText: 'Ya, Tetap Tugaskan',
+				cancelButtonText: 'Batal',
+			});
+
+			if (!confirmResult.isConfirmed) return;
 		}
 
 		try {
@@ -164,10 +260,15 @@ export default function PenugasanPage() {
 		}
 	};
 
-	// Filter data berdasarkan pencarian & filter kelas
+	// Filter data berdasarkan pencarian, filter kelas, filter mapel, & filter konflik 2+ guru
 	const filteredList = useMemo(() => {
 		return penugasanList.filter((item) => {
 			const matchKelas = filterKelas === 'all' || item.kelas === filterKelas;
+			const matchMapel = filterMapel === 'all' || item.mapel === filterMapel;
+			const matchConflict =
+				!showOnlyConflicts ||
+				conflictMap.size === 0 ||
+				conflictMap.has(buildKelasMapelKey(item.kelas, item.mapel));
 			const q = searchQuery.toLowerCase().trim();
 			const matchSearch =
 				!q ||
@@ -175,9 +276,9 @@ export default function PenugasanPage() {
 				item.username.toLowerCase().includes(q) ||
 				item.mapel.toLowerCase().includes(q) ||
 				item.kelas.toLowerCase().includes(q);
-			return matchKelas && matchSearch;
+			return matchKelas && matchMapel && matchConflict && matchSearch;
 		});
-	}, [penugasanList, filterKelas, searchQuery]);
+	}, [penugasanList, filterKelas, filterMapel, searchQuery, showOnlyConflicts, conflictMap]);
 
 	// Kelompokkan per Guru
 	const groupedByGuru = useMemo(() => {
@@ -272,9 +373,72 @@ export default function PenugasanPage() {
 				</div>
 			</div>
 
+			{/* Warning Banner: Kelas & Mapel dengan >= 2 Guru */}
+			{conflictList.length > 0 && (
+				<div className='bg-amber-100 border-2 border-black rounded-2xl p-4 sm:p-5 shadow-[4px_4px_0px_0px_#0D0D0D] space-y-3'>
+					<div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+						<div className='flex items-start gap-3'>
+							<span className='w-10 h-10 bg-rose-500 text-white border-2 border-black rounded-xl flex items-center justify-center text-lg font-black shadow-[2px_2px_0px_0px_#0D0D0D] shrink-0'>
+								⚠️
+							</span>
+							<div>
+								<p className='text-xs sm:text-sm font-black text-black uppercase tracking-tight'>
+									Peringatan: {conflictList.length} Kelas &amp; Mapel Memiliki Lebih dari 1 Guru
+								</p>
+								<p className='text-xs font-medium text-amber-950 mt-0.5'>
+									Ditemukan penugasan ganda pada kelas dan mata pelajaran yang sama. Klik item di bawah untuk memfilter dan meninjau daftar guru pengampunya.
+								</p>
+							</div>
+						</div>
+
+						<button
+							type='button'
+							onClick={() => {
+								setShowOnlyConflicts((prev) => !prev);
+								setFilterKelas('all');
+								setFilterMapel('all');
+								setSearchQuery('');
+							}}
+							className={`px-3.5 py-2 rounded-xl border-2 border-black text-xs font-black shadow-[2px_2px_0px_0px_#0D0D0D] transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+								showOnlyConflicts
+									? 'bg-black text-white hover:bg-neutral-800'
+									: 'bg-white text-black hover:bg-rose-100'
+							}`}>
+							{showOnlyConflicts ? 'Tampilkan Semua Data' : `Filter Hanya Bermasalah (${conflictList.length})`}
+						</button>
+					</div>
+
+					<div className='flex flex-wrap gap-2 pt-1'>
+						{conflictList.map((conflict) => (
+							<button
+								key={conflict.key}
+								type='button'
+								onClick={() => {
+									setShowOnlyConflicts(false);
+									setFilterKelas(conflict.kelas);
+									setFilterMapel(conflict.mapel);
+									setSearchQuery('');
+								}}
+								className='inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-rose-50 border-2 border-black rounded-xl text-xs font-bold text-black shadow-[2px_2px_0px_0px_#0D0D0D] transition-all cursor-pointer text-left'
+								title='Klik untuk memfilter kelas dan mapel ini'>
+								<span className='px-1.5 py-0.5 bg-rose-500 text-white rounded text-[10px] font-black uppercase'>
+									{conflict.teachers.length} Guru
+								</span>
+								<span className='font-black'>
+									{conflict.kelas} • {conflict.mapel}
+								</span>
+								<span className='text-gray-600 font-medium'>
+									({conflict.teachers.map((t) => t.nama_guru).join(', ')})
+								</span>
+							</button>
+						))}
+					</div>
+				</div>
+			)}
+
 			{/* Search & Filter Bar */}
-			<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D] flex flex-col sm:flex-row items-center justify-between gap-3'>
-				<div className='relative w-full sm:w-80'>
+			<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D] flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3'>
+				<div className='relative w-full lg:w-80'>
 					<svg
 						className='w-5 h-5 text-gray-500 absolute left-3.5 top-1/2 -translate-y-1/2'
 						fill='none'
@@ -292,19 +456,48 @@ export default function PenugasanPage() {
 					/>
 				</div>
 
-				<div className='flex items-center gap-2 w-full sm:w-auto'>
-					<label className='text-xs font-black uppercase text-black whitespace-nowrap'>Filter Kelas:</label>
-					<select
-						value={filterKelas}
-						onChange={(e) => setFilterKelas(e.target.value)}
-						className='neo-input !py-2 text-xs sm:text-sm bg-white font-bold max-w-[200px]'>
-						<option value='all'>Semua Kelas ({kelasList.length})</option>
-						{kelasList.map((k) => (
-							<option key={k.id || k.kelas || k.nama_kelas} value={k.nama_kelas || k.kelas}>
-								{k.nama_kelas || k.kelas}
-							</option>
-						))}
-					</select>
+				<div className='flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-end'>
+					{(filterKelas !== 'all' || filterMapel !== 'all' || searchQuery || showOnlyConflicts) && (
+						<button
+							type='button'
+							onClick={() => {
+								setFilterKelas('all');
+								setFilterMapel('all');
+								setSearchQuery('');
+								setShowOnlyConflicts(false);
+							}}
+							className='px-3 py-2 bg-rose-100 hover:bg-rose-200 text-rose-950 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_#0D0D0D] transition-all cursor-pointer'>
+							Reset Filter
+						</button>
+					)}
+					<div className='flex items-center gap-2'>
+						<label className='text-xs font-black uppercase text-black whitespace-nowrap'>Filter Kelas:</label>
+						<select
+							value={filterKelas}
+							onChange={(e) => setFilterKelas(e.target.value)}
+							className='neo-input !py-2 text-xs sm:text-sm bg-white font-bold max-w-[180px]'>
+							<option value='all'>Semua Kelas ({kelasList.length})</option>
+							{kelasList.map((k) => (
+								<option key={k.id || k.kelas || k.nama_kelas} value={k.nama_kelas || k.kelas}>
+									{k.nama_kelas || k.kelas}
+								</option>
+							))}
+						</select>
+					</div>
+					<div className='flex items-center gap-2'>
+						<label className='text-xs font-black uppercase text-black whitespace-nowrap'>Filter Mapel:</label>
+						<select
+							value={filterMapel}
+							onChange={(e) => setFilterMapel(e.target.value)}
+							className='neo-input !py-2 text-xs sm:text-sm bg-white font-bold max-w-[220px]'>
+							<option value='all'>Semua Mapel ({mapelList.length})</option>
+							{mapelList.map((m) => (
+								<option key={m.id || m.mapel} value={m.mapel}>
+									{m.mapel}
+								</option>
+							))}
+						</select>
+					</div>
 				</div>
 			</div>
 
@@ -330,82 +523,117 @@ export default function PenugasanPage() {
 									</td>
 								</tr>
 							) : (
-								Object.entries(groupedByGuru).map(([username, info]) =>
-									info.tugas.map((tugas, idx) => (
-										<tr
-											key={tugas.id_kbm || `${username}-${idx}`}
-											className='hover:bg-teal-50/50 transition-colors'>
-											{/* Guru Column (Merged Rowspan) */}
-											{idx === 0 && (
-												<td
-													className='px-6 py-4 align-top border-r-2 border-black/10 bg-yellow-50/40'
-													rowSpan={info.tugas.length}>
-													<div className='flex items-start gap-3'>
-														<div className='w-10 h-10 rounded-xl bg-yellow-300 border-2 border-black flex items-center justify-center font-black text-sm shadow-[2px_2px_0px_0px_#0D0D0D] shrink-0'>
-															{info.nama.charAt(0).toUpperCase()}
-														</div>
-														<div>
-															<span className='font-black text-black block text-sm sm:text-base'>
-																{info.nama}
-															</span>
-															<span className='font-mono text-xs font-bold text-gray-700 bg-white px-2 py-0.5 rounded border border-black shadow-[1px_1px_0px_0px_#0D0D0D] inline-block mt-1'>
-																@{username}
-															</span>
-															<div className='mt-2'>
-																<span className='text-[10px] font-black uppercase px-2 py-0.5 bg-black text-white rounded-md'>
-																	{info.tugas.length} Beban Tugas
+								Object.entries(groupedByGuru).map(([username, info]) => {
+									const hasGuruConflict = info.tugas.some((t) =>
+										conflictMap.has(buildKelasMapelKey(t.kelas, t.mapel))
+									);
+
+									return info.tugas.map((tugas, idx) => {
+										const conflict = conflictMap.get(buildKelasMapelKey(tugas.kelas, tugas.mapel));
+										const otherTeachers = conflict
+											? conflict.teachers.filter(
+													(t) => (t.id_user || t.username) !== (tugas.id_user || tugas.username)
+												)
+											: [];
+
+										return (
+											<tr
+												key={tugas.id_kbm || `${username}-${idx}`}
+												className={
+													conflict
+														? 'bg-amber-50/80 hover:bg-amber-100/80 transition-colors'
+														: 'hover:bg-teal-50/50 transition-colors'
+												}>
+												{/* Guru Column (Merged Rowspan) */}
+												{idx === 0 && (
+													<td
+														className='px-6 py-4 align-top border-r-2 border-black/10 bg-yellow-50/40'
+														rowSpan={info.tugas.length}>
+														<div className='flex items-start gap-3'>
+															<div className='w-10 h-10 rounded-xl bg-yellow-300 border-2 border-black flex items-center justify-center font-black text-sm shadow-[2px_2px_0px_0px_#0D0D0D] shrink-0'>
+																{info.nama.charAt(0).toUpperCase()}
+															</div>
+															<div>
+																<span className='font-black text-black block text-sm sm:text-base'>
+																	{info.nama}
 																</span>
+																<span className='font-mono text-xs font-bold text-gray-700 bg-white px-2 py-0.5 rounded border border-black shadow-[1px_1px_0px_0px_#0D0D0D] inline-block mt-1'>
+																	@{username}
+																</span>
+																<div className='mt-2 flex flex-wrap gap-1.5'>
+																	<span className='text-[10px] font-black uppercase px-2 py-0.5 bg-black text-white rounded-md'>
+																		{info.tugas.length} Beban Tugas
+																	</span>
+																	{hasGuruConflict && (
+																		<span className='text-[10px] font-black uppercase px-2 py-0.5 bg-rose-500 text-white border border-black rounded-md'>
+																			⚠️ Ada Mapel Ganda
+																		</span>
+																	)}
+																</div>
 															</div>
 														</div>
+													</td>
+												)}
+
+												{/* Kelas Column */}
+												<td className='px-6 py-4'>
+													<span className='inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black bg-orange-200 text-orange-950 border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D]'>
+														<span>🏫</span>
+														<span>{tugas.kelas}</span>
+													</span>
+												</td>
+
+												{/* Mapel Column */}
+												<td className='px-6 py-4'>
+													<div className='flex flex-col items-start gap-1.5'>
+														<span className='inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black bg-teal-200 text-teal-950 border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D]'>
+															<span>📚</span>
+															<span>{tugas.mapel}</span>
+														</span>
+														{conflict && (
+															<span className='inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-black bg-rose-100 text-rose-950 border border-rose-600'>
+																<span>⚠️</span>
+																<span>
+																	{conflict.teachers.length} Guru
+																	{otherTeachers.length > 0
+																		? ` (Bersama: ${otherTeachers.map((t) => t.nama_guru).join(', ')})`
+																		: ''}
+																</span>
+															</span>
+														)}
 													</div>
 												</td>
-											)}
 
-											{/* Kelas Column */}
-											<td className='px-6 py-4'>
-												<span className='inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black bg-orange-200 text-orange-950 border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D]'>
-													<span>🏫</span>
-													<span>{tugas.kelas}</span>
-												</span>
-											</td>
-
-											{/* Mapel Column */}
-											<td className='px-6 py-4'>
-												<span className='inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black bg-teal-200 text-teal-950 border-2 border-black shadow-[2px_2px_0px_0px_#0D0D0D]'>
-													<span>📚</span>
-													<span>{tugas.mapel}</span>
-												</span>
-											</td>
-
-											{/* Action Column */}
-											<td className='px-6 py-4 text-right'>
-												{currentUserRole === 'Kepala Sekolah' ? (
-													<span className='inline-flex items-center gap-1 px-3 py-1 bg-yellow-100 border border-black/30 rounded-lg text-xs font-bold text-gray-700'>
-														<span>👁️</span> Pantau
-													</span>
-												) : (
-													<button
-														onClick={() => handleDelete(tugas.id_kbm, tugas)}
-														className='p-2 bg-rose-100 hover:bg-rose-500 hover:text-white text-rose-900 border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_#0D0D0D] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all'
-														title='Hapus Penugasan Ini'>
-														<svg
-															className='w-4 h-4'
-															fill='none'
-															stroke='currentColor'
-															viewBox='0 0 24 24'
-															strokeWidth='2.5'>
-															<path
-																strokeLinecap='round'
-																strokeLinejoin='round'
-																d='M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16'
-															/>
-														</svg>
-													</button>
-												)}
-											</td>
-										</tr>
-									))
-								)
+												{/* Action Column */}
+												<td className='px-6 py-4 text-right'>
+													{currentUserRole === 'Kepala Sekolah' ? (
+														<span className='inline-flex items-center gap-1 px-3 py-1 bg-yellow-100 border border-black/30 rounded-lg text-xs font-bold text-gray-700'>
+															<span>👁️</span> Pantau
+														</span>
+													) : (
+														<button
+															onClick={() => handleDelete(tugas.id_kbm, tugas)}
+															className='p-2 bg-rose-100 hover:bg-rose-500 hover:text-white text-rose-900 border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_#0D0D0D] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all'
+															title='Hapus Penugasan Ini'>
+															<svg
+																className='w-4 h-4'
+																fill='none'
+																stroke='currentColor'
+																viewBox='0 0 24 24'
+																strokeWidth='2.5'>
+																<path
+																	strokeLinecap='round'
+																	strokeLinejoin='round'
+																	d='M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16'
+																/>
+															</svg>
+														</button>
+													)}
+												</td>
+											</tr>
+										);
+									});
+								})
 							)}
 						</tbody>
 					</table>
@@ -493,6 +721,33 @@ export default function PenugasanPage() {
 										</select>
 									</div>
 								</div>
+
+								{isSameTeacherSelected && (
+									<div className='p-3 bg-rose-100 border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_#0D0D0D] flex items-start gap-2.5'>
+										<span className='text-lg leading-none shrink-0'>⛔</span>
+										<div className='text-xs font-bold text-rose-950'>
+											<p className='font-black uppercase'>Penugasan Duplikat</p>
+											<p className='mt-0.5 font-medium'>
+												Guru yang dipilih sudah terdaftar mengampu <strong>{formData.mapel}</strong> di kelas{' '}
+												<strong>{formData.kelas}</strong>.
+											</p>
+										</div>
+									</div>
+								)}
+
+								{!isSameTeacherSelected && otherTeachersSelected.length > 0 && (
+									<div className='p-3 bg-amber-100 border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_#0D0D0D] flex items-start gap-2.5'>
+										<span className='text-lg leading-none shrink-0'>⚠️</span>
+										<div className='text-xs font-bold text-amber-950'>
+											<p className='font-black uppercase'>Peringatan: Sudah Ada Guru Pengampu</p>
+											<p className='mt-0.5 font-medium'>
+												Mapel <strong>{formData.mapel}</strong> di kelas <strong>{formData.kelas}</strong> sudah diampu oleh{' '}
+												<strong>{otherTeachersSelected.map((t) => t.nama_guru).join(', ')}</strong>. Jika disimpan, kelas &amp;
+												mapel ini akan memiliki <strong>{selectedPairInfo.teachers.length + 1} guru</strong>.
+											</p>
+										</div>
+									</div>
+								)}
 
 								<div className='pt-4 border-t-2 border-black/10 flex gap-3'>
 									<button
