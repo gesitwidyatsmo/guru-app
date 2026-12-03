@@ -17,6 +17,7 @@ import {
 	requireERaporWriteAccess,
 	verifyWaliKelasAccess,
 } from '@/lib/eraporAuth';
+import { validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
 	try {
@@ -247,7 +248,7 @@ export async function POST(request) {
 		// Validasi Wali Kelas / Privileged
 		const { data: kelasData } = await supabase
 			.from('kelas')
-			.select('id, id_wali_kelas, wali_kelas')
+			.select('id, nama_kelas, id_wali_kelas, wali_kelas')
 			.eq('id', kelas_id)
 			.maybeSingle();
 
@@ -287,6 +288,21 @@ export async function POST(request) {
 
 		const semNum = parseInt(semester, 10) || 1;
 		const payloadSiswaIds = [...new Set(payload.map((p) => p?.siswa_id).filter(Boolean))];
+
+		// Validasi keanggotaan siswa agar tidak dapat menghapus/menimpa ekskul siswa kelas lain
+		const membership = await validateStudentIdsBelongToKelas(supabase, {
+			kelasId: kelas_id,
+			kelasNama: kelasData.nama_kelas,
+			tahunAjaran: tahun_ajaran,
+			semester: semNum,
+			studentIds: payloadSiswaIds,
+		});
+		if (!membership.valid) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Terdapat siswa yang bukan merupakan anggota rombel ini.' },
+				{ status: 403 }
+			);
+		}
 
 		// Ambil data mapel ekskul dan nilai guru mapel untuk memproteksi nilai & deskripsi asli
 		const [{ data: ekskulMapels }, { data: appSettingsRow }] = await Promise.all([
@@ -341,30 +357,11 @@ export async function POST(request) {
 			masterPresets = [];
 		}
 
-		// Hapus ekskul lama kelas ini (dan siswa di payload yang mungkin baru pindah kelas) di periode terkait untuk replace bersih
-		const { error: delErr } = await supabase
-			.from('rapor_ekstrakurikuler')
-			.delete()
-			.eq('kelas_id', kelas_id)
-			.eq('semester', semNum)
-			.eq('tahun_ajaran', tahun_ajaran);
-
-		if (delErr) throw delErr;
-
-		if (payloadSiswaIds.length > 0) {
-			const { error: delTransferErr } = await supabase
-				.from('rapor_ekstrakurikuler')
-				.delete()
-				.in('siswa_id', payloadSiswaIds)
-				.eq('semester', semNum)
-				.eq('tahun_ajaran', tahun_ajaran);
-			if (delTransferErr) throw delTransferErr;
-		}
-
-		// Kumpulkan baris baru dengan proteksi nilai & deskripsi
-		const rowsToInsert = [];
+		// Kumpulkan & deduplikasi baris baru SEBELUM menyentuh database (mencegah kehilangan data bila insert/upsert gagal)
+		const dedupedRowsMap = new Map();
 		payload.forEach((item) => {
 			const { siswa_id } = item;
+			if (!siswa_id) return;
 			const list = item.kegiatan || item.ekskul_list || [];
 			list.forEach((k) => {
 				const nama = (k.nama_kegiatan || k.nama_ekskul || '').trim();
@@ -414,12 +411,14 @@ export async function POST(request) {
 					return;
 				}
 
-				rowsToInsert.push({
+				const finalNamaEkskul = matchedMapel?.nama_resmi || nama;
+				const dedupeKey = `${siswa_id}::${finalNamaEkskul.toLowerCase()}`;
+				dedupedRowsMap.set(dedupeKey, {
 					siswa_id,
 					kelas_id,
-					semester: parseInt(semester, 10) || 1,
+					semester: semNum,
 					tahun_ajaran,
-					nama_ekskul: matchedMapel?.nama_resmi || nama,
+					nama_ekskul: finalNamaEkskul,
 					predikat: cleanPredikat,
 					keterangan: cleanKeterangan,
 					updated_at: new Date().toISOString(),
@@ -427,12 +426,63 @@ export async function POST(request) {
 			});
 		});
 
+		const rowsToInsert = Array.from(dedupedRowsMap.values());
+
+		// Ambil baris eksisting untuk kelas ini / siswa valid di payload agar sinkronisasi aman (upsert dulu, lalu hapus sisanya)
+		const [{ data: existingClassRows }, { data: existingStudentRows }] = await Promise.all([
+			supabase
+				.from('rapor_ekstrakurikuler')
+				.select('id, siswa_id, nama_ekskul')
+				.eq('kelas_id', kelas_id)
+				.eq('semester', semNum)
+				.eq('tahun_ajaran', tahun_ajaran),
+			payloadSiswaIds.length > 0
+				? supabase
+						.from('rapor_ekstrakurikuler')
+						.select('id, siswa_id, nama_ekskul')
+						.in('siswa_id', payloadSiswaIds)
+						.eq('semester', semNum)
+						.eq('tahun_ajaran', tahun_ajaran)
+				: Promise.resolve({ data: [] }),
+		]);
+
+		let savedCount = 0;
 		if (rowsToInsert.length > 0) {
-			const { data, error: insErr } = await supabase.from('rapor_ekstrakurikuler').insert(rowsToInsert).select();
-			if (insErr) throw insErr;
+			const { data, error: upsertErr } = await supabase
+				.from('rapor_ekstrakurikuler')
+				.upsert(rowsToInsert, { onConflict: 'siswa_id,nama_ekskul,semester,tahun_ajaran' })
+				.select();
+			if (upsertErr) throw upsertErr;
+			savedCount = data?.length || rowsToInsert.length;
+		}
+
+		// Hapus hanya baris lama yang memang tidak ada lagi pada payload terbaru
+		const desiredKeySet = new Set(
+			rowsToInsert.map((r) => `${r.siswa_id}::${String(r.nama_ekskul || '').toLowerCase()}`)
+		);
+		const existingById = new Map();
+		[...(existingClassRows || []), ...(existingStudentRows || [])].forEach((row) => {
+			if (row?.id) existingById.set(row.id, row);
+		});
+		const staleIdsToDelete = [];
+		existingById.forEach((row) => {
+			const key = `${row.siswa_id}::${String(row.nama_ekskul || '').toLowerCase()}`;
+			if (!desiredKeySet.has(key)) {
+				staleIdsToDelete.push(row.id);
+			}
+		});
+		if (staleIdsToDelete.length > 0) {
+			const { error: delErr } = await supabase
+				.from('rapor_ekstrakurikuler')
+				.delete()
+				.in('id', staleIdsToDelete);
+			if (delErr) throw delErr;
+		}
+
+		if (rowsToInsert.length > 0) {
 			return NextResponse.json({
 				success: true,
-				count: data?.length || rowsToInsert.length,
+				count: savedCount,
 				message: 'Nilai ekstrakurikuler berhasil disimpan',
 			});
 		}

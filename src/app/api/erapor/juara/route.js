@@ -4,7 +4,7 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { fetchSiswaSafe } from '@/utils/erapor';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { buildCategorizedAssignments, calculateStudentGradesList, isNonAcademicTask } from '@/lib/penilaianUtils';
-import { getERaporAuth, requireERaporRole } from '@/lib/eraporAuth';
+import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
 import {
 	compareStudentRankingFair,
 	computeStudentAggregate,
@@ -26,6 +26,20 @@ export async function GET(request) {
 		const auth = await getERaporAuth(request, supabase);
 		const authError = requireERaporRole(auth);
 		if (authError) return authError;
+
+		// Hanya Admin/Kurikulum/Kepala Sekolah atau Wali Kelas yang berhak mengakses rekap juara
+		if (!PRIVILEGED_ROLES.has(auth.role)) {
+			const waliClasses = await getWaliClassesForUser(supabase, {
+				userId: auth.userId,
+				userName: auth.userName,
+			});
+			if (!waliClasses || waliClasses.length === 0) {
+				return NextResponse.json(
+					{ error: 'Akses Ditolak: Rekap Juara & Piagam hanya dapat diakses oleh Wali Kelas atau Administrator.' },
+					{ status: 403 }
+				);
+			}
+		}
 
 		const { searchParams } = new URL(request.url);
 		let tahunAjaran = searchParams.get('tahun_ajaran');

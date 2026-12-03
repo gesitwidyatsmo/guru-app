@@ -273,27 +273,30 @@ export async function persistKuantitatifGrades(
 		if (error) throw error;
 	}
 
-	// Sinkronkan narasi bila disediakan (non-empty upsert, empty on ekskul clears stale narasi)
+	// Sinkronkan narasi bila disediakan pada mapel Ekskul (non-empty upsert, empty on ekskul clears stale narasi)
+	// Untuk mapel akademik non-ekskul, narasi dikelola pada Nilai Kualitatif agar deskripsi_terendah tidak tertimpa.
 	const kualRows = [];
 	const clearDescSiswaIds = [];
-	validGrades.forEach((g) => {
-		if (g.deskripsi === undefined) return;
-		const cleanDesc = String(g.deskripsi || '').trim();
-		if (cleanDesc) {
-			kualRows.push({
-				siswa_id: g.siswa_id,
-				kelas_id: kelasId,
-				mapel_id: mapelId,
-				semester: semNum,
-				tahun_ajaran: tahunAjaran,
-				deskripsi_tertinggi: cleanDesc,
-				deskripsi_terendah: '',
-				updated_at: new Date().toISOString(),
-			});
-		} else if (isEks) {
-			clearDescSiswaIds.push(g.siswa_id);
-		}
-	});
+	if (isEks) {
+		validGrades.forEach((g) => {
+			if (g.deskripsi === undefined) return;
+			const cleanDesc = String(g.deskripsi || '').trim();
+			if (cleanDesc) {
+				kualRows.push({
+					siswa_id: g.siswa_id,
+					kelas_id: kelasId,
+					mapel_id: mapelId,
+					semester: semNum,
+					tahun_ajaran: tahunAjaran,
+					deskripsi_tertinggi: cleanDesc,
+					deskripsi_terendah: '',
+					updated_at: new Date().toISOString(),
+				});
+			} else {
+				clearDescSiswaIds.push(g.siswa_id);
+			}
+		});
+	}
 
 	if (kualRows.length > 0) {
 		await supabase.from('rapor_nilai_kualitatif').upsert(kualRows, {
@@ -510,16 +513,15 @@ export async function fetchStudentsForKelasPeriod(
 	const semList = [...new Set([parseInt(semester, 10) || 1, ...extraSemesters].map((s) => parseInt(s, 10) || 1))];
 
 	if (!isSameAcademicYear && kelasId && tahunAjaran) {
-		const [nkRes, nklRes, absRes, eksRes, catRes] = await Promise.all([
+		const [nkRes, nklRes, absRes, eksRes] = await Promise.all([
 			db.from('rapor_nilai_kuantitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
 			db.from('rapor_nilai_kualitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
 			db.from('rapor_ketidakhadiran').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
 			db.from('rapor_ekstrakurikuler').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
-			db.from('rapor_catatan_wali').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
 		]);
 
 		const recordedIds = new Set();
-		[nkRes.data, nklRes.data, absRes.data, eksRes.data, catRes.data].forEach((rows) => {
+		[nkRes.data, nklRes.data, absRes.data, eksRes.data].forEach((rows) => {
 			(rows || []).forEach((r) => {
 				if (r?.siswa_id) recordedIds.add(r.siswa_id);
 			});
@@ -546,4 +548,48 @@ export async function fetchStudentsForKelasPeriod(
 		orderByAbsen,
 	});
 	return { ...res, isArchive: !isSameAcademicYear };
+}
+
+/**
+ * Memvalidasi bahwa seluruh `siswa_id` dalam payload benar-benar merupakan anggota
+ * kelas target pada periode akademik terkait (mencegah cross-class IDOR / manipulasi siswa_id).
+ */
+export async function validateStudentIdsBelongToKelas(
+	db,
+	{ kelasId, kelasNama = '', tahunAjaran = '', semester = 1, extraSemesters = [], studentIds = [] } = {}
+) {
+	const uniqueIds = [...new Set((studentIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+	if (uniqueIds.length === 0) {
+		return { valid: true, invalidIds: [], allowedSet: new Set() };
+	}
+
+	let resolvedNama = kelasNama;
+	if (!resolvedNama && kelasId) {
+		const { data: kls } = await db.from('kelas').select('nama_kelas').eq('id', kelasId).maybeSingle();
+		resolvedNama = kls?.nama_kelas || '';
+	}
+	if (!resolvedNama) {
+		return { valid: false, invalidIds: uniqueIds, allowedSet: new Set() };
+	}
+
+	const { data: classStudents, error } = await fetchStudentsForKelasPeriod(db, {
+		kelasId,
+		kelasNama: resolvedNama,
+		tahunAjaran,
+		semester,
+		extraSemesters,
+		columns: ['id'],
+		optionalColumns: [],
+	});
+	if (error) {
+		throw error;
+	}
+
+	const allowedSet = new Set((classStudents || []).map((s) => String(s.id)));
+	const invalidIds = uniqueIds.filter((id) => !allowedSet.has(id));
+	return {
+		valid: invalidIds.length === 0,
+		invalidIds,
+		allowedSet,
+	};
 }

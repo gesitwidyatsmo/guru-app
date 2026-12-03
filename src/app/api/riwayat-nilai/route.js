@@ -1,9 +1,24 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
 import { buildKktpLookup, isNonAcademicTask } from '@/lib/penilaianUtils';
+import {
+	ACADEMIC_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	verifyWaliKelasByNameAccess,
+} from '@/lib/eraporAuth';
+
+const RIWAYAT_READ_ROLES = new Set([...ACADEMIC_ROLES, 'Kesiswaan']);
 
 export async function GET(req) {
 	try {
+		const supabase = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, supabase);
+		const authErr = requireERaporRole(auth, RIWAYAT_READ_ROLES);
+		if (authErr) return authErr;
+
 		const { searchParams } = new URL(req.url);
 		const siswa_id = searchParams.get('siswa_id');
 		const tahunAjar = searchParams.get('tahun_ajar');
@@ -14,7 +29,49 @@ export async function GET(req) {
 			return NextResponse.json({ error: 'siswa_id wajib' }, { status: 400 });
 		}
 
-		const supabase = await createClient();
+		const { data: siswaRow } = await supabase
+			.from('siswa')
+			.select('id, kelas, status')
+			.eq('id', siswa_id)
+			.maybeSingle();
+
+		if (!siswaRow) {
+			return NextResponse.json({ error: 'Data siswa tidak ditemukan' }, { status: 404 });
+		}
+
+		const { role, userId, userName } = auth;
+		const isFullAccess = PRIVILEGED_ROLES.has(role) || role === 'Kesiswaan';
+		let allowedMapelsForGuru = null;
+
+		if (!isFullAccess) {
+			const isWali = await verifyWaliKelasByNameAccess(supabase, {
+				userId,
+				role,
+				userName,
+				kelasNama: siswaRow.kelas,
+			});
+
+			if (!isWali) {
+				const [kbmRes, jdwRes] = await Promise.all([
+					supabase.from('guru_kbm').select('mapel').eq('id_user', userId).eq('kelas', siswaRow.kelas),
+					supabase.from('jadwal').select('mapel').eq('id_user', userId).eq('kelas', siswaRow.kelas),
+				]);
+				const taughtMapels = [
+					...new Set(
+						[...(kbmRes.data || []), ...(jdwRes.data || [])]
+							.map((r) => r.mapel)
+							.filter(Boolean)
+					),
+				];
+				if (taughtMapels.length === 0) {
+					return NextResponse.json(
+						{ error: 'Akses Ditolak: Anda bukan wali kelas maupun guru pengajar di kelas siswa ini.' },
+						{ status: 403 }
+					);
+				}
+				allowedMapelsForGuru = taughtMapels;
+			}
+		}
 
 		let query = supabase
 			.from('nilai_siswa')
@@ -38,6 +95,9 @@ export async function GET(req) {
 			`)
 			.eq('siswa_id', siswa_id);
 
+		if (Array.isArray(allowedMapelsForGuru)) {
+			query = query.in('nilai_tugas.mapel', allowedMapelsForGuru);
+		}
 		if (tahunAjar) {
 			query = query.eq('nilai_tugas.tahun_ajar', tahunAjar);
 		}
@@ -78,12 +138,6 @@ export async function GET(req) {
 			return NextResponse.json(nilaiSiswa);
 		}
 
-		const { data: siswaRow } = await supabase
-			.from('siswa')
-			.select('id, kelas, status')
-			.eq('id', siswa_id)
-			.maybeSingle();
-
 		const kelas = siswaRow?.kelas || nilaiSiswa[0]?.kelas || '';
 		let classTasks = [];
 		if (kelas) {
@@ -91,6 +145,9 @@ export async function GET(req) {
 				.from('nilai_tugas')
 				.select('tugas_id, tanggal, mapel, kategori, type, deskripsi, kelas, mode_penilaian, total_soal, tahun_ajar, semester')
 				.eq('kelas', kelas);
+			if (Array.isArray(allowedMapelsForGuru)) {
+				tQuery = tQuery.in('mapel', allowedMapelsForGuru);
+			}
 			if (tahunAjar) tQuery = tQuery.eq('tahun_ajar', tahunAjar);
 			if (semester) {
 				const semNum = parseInt(semester, 10);

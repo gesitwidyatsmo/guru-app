@@ -32,14 +32,20 @@ export async function POST(request) {
 
 		const supabase = await createClient();
 
+		const normalizedPin = String(pin).trim().toUpperCase();
+
 		// Validasi tugas_online & kepemilikan untuk role Guru
 		const { data: taskRow, error: taskError } = await supabaseAdmin
 			.from('tugas_online')
 			.select('*')
-			.eq('pin', pin.toUpperCase())
+			.eq('pin', normalizedPin)
 			.single();
 
-		if (!taskError && taskRow && role === 'Guru') {
+		if (taskError || !taskRow) {
+			return NextResponse.json({ error: 'Tugas online tidak ditemukan' }, { status: 404 });
+		}
+
+		if (role === 'Guru') {
 			let ownerGuruId = taskRow.created_by && taskRow.created_by.startsWith('UID-') ? taskRow.created_by : null;
 			if (!ownerGuruId && taskRow.created_by) {
 				const { data: ownerUser } = await supabaseAdmin
@@ -59,36 +65,31 @@ export async function POST(request) {
 			}
 		}
 
-		// 1. Update nilai di tabel pengumpulan_tugas
-		const { error: updatePengumpulanError } = await supabaseAdmin
+		// 1. Update nilai di tabel pengumpulan_tugas (wajib cocok dengan PIN tugas agar tidak terjadi IDOR lintas tugas)
+		const { data: updatedSubmission, error: updatePengumpulanError } = await supabaseAdmin
 			.from('pengumpulan_tugas')
 			.update({ nilai: numericNilai })
-			.eq('id', id_pengumpulan);
+			.eq('id', id_pengumpulan)
+			.eq('pin', normalizedPin)
+			.select('id, siswa_id, nama_siswa, kelas')
+			.maybeSingle();
 
 		if (updatePengumpulanError) throw updatePengumpulanError;
-
-		// 2. Resolve siswa_id, nama_siswa, kelas dari pengumpulan_tugas jika tidak ada di body
-		let siswaId = bodySiswaId || null;
-		let namaSiswa = bodyNamaSiswa || null;
-		let kelas = bodyKelas || null;
-
-		if (!siswaId || !namaSiswa || !kelas) {
-			const { data: pengumpulanRow } = await supabaseAdmin
-				.from('pengumpulan_tugas')
-				.select('siswa_id, nama_siswa, kelas')
-				.eq('id', id_pengumpulan)
-				.single();
-
-			if (pengumpulanRow) {
-				if (!siswaId) siswaId = pengumpulanRow.siswa_id || null;
-				if (!namaSiswa) namaSiswa = pengumpulanRow.nama_siswa || null;
-				if (!kelas) kelas = pengumpulanRow.kelas || null;
-			}
+		if (!updatedSubmission) {
+			return NextResponse.json(
+				{ error: 'Data pengumpulan tidak ditemukan atau tidak cocok dengan PIN tugas ini.' },
+				{ status: 404 }
+			);
 		}
+
+		// 2. Resolve siswa_id, nama_siswa, kelas secara authoritative dari baris pengumpulan_tugas
+		const siswaId = updatedSubmission.siswa_id || bodySiswaId || null;
+		const namaSiswa = updatedSubmission.nama_siswa || bodyNamaSiswa || null;
+		const kelas = updatedSubmission.kelas || bodyKelas || null;
 
 		// Opsi A: Satu header per kelas — TGS-ONLINE-{PIN}-{KELAS}
 		const kelasKey = (kelas && kelas !== '-') ? kelas : 'UMUM';
-		const tugasId = `TGS-ONLINE-${pin.toUpperCase()}-${kelasKey}`;
+		const tugasId = `TGS-ONLINE-${normalizedPin}-${kelasKey}`;
 
 		// 3. Sinkronisasi ke nilai_tugas + nilai_siswa
 		if (numericNilai !== null) {

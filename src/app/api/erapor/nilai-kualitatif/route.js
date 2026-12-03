@@ -16,6 +16,7 @@ import {
 	requireERaporWriteAccess,
 	verifyTeacherMapelKelasAccess,
 } from '@/lib/eraporAuth';
+import { validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
 	try {
@@ -61,10 +62,11 @@ export async function GET(request) {
 
 		const tingkat = extractTingkat(kelasData.nama_kelas);
 
-		// 3. Ambil seluruh siswa aktif
+		// 3. Ambil seluruh siswa aktif (urut nomor absen konsisten)
 		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
 			kelasNama: kelasData.nama_kelas,
-			columns: ['id', 'nis', 'nisn', 'nama_lengkap'],
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'nomor_absen'],
+			orderByAbsen: true,
 		});
 		if (siswaErr) throw siswaErr;
 
@@ -235,30 +237,59 @@ export async function POST(request) {
 		const tingkat = extractTingkat(kelasData.nama_kelas);
 		const semNum = parseInt(semester, 10) || 1;
 
-		// Bersihkan skor TP siswa yang dikosongkan pada mapel & tingkat terkait
-		const clearedSiswaIds = payload
-			.filter((item) => {
-				const scores = Object.values(item.tp_scores || {}).filter((v) => v !== '' && v !== null && !isNaN(v));
-				return scores.length === 0;
-			})
-			.map((item) => item.siswa_id);
+		// Validasi keanggotaan siswa agar tidak dapat menulis/menghapus rubrik TP siswa kelas lain
+		const membership = await validateStudentIdsBelongToKelas(supabase, {
+			kelasId: kelas_id,
+			kelasNama: kelasData.nama_kelas,
+			tahunAjaran: tahun_ajaran,
+			semester: semNum,
+			studentIds: payload.map((item) => item?.siswa_id),
+		});
+		if (!membership.valid) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Terdapat siswa yang bukan merupakan anggota rombel ini.' },
+				{ status: 403 }
+			);
+		}
 
-		if (clearedSiswaIds.length > 0) {
-			const { data: tpList } = await supabase
-				.from('rapor_tp')
-				.select('id')
-				.eq('mapel_id', mapel_id)
-				.eq('tingkat', tingkat);
+		// Ambil daftar TP sah untuk (mapel_id, tingkat) agar tidak dapat memodifikasi TP mapel/tingkat lain
+		const { data: validTpList } = await supabase
+			.from('rapor_tp')
+			.select('id')
+			.eq('mapel_id', mapel_id)
+			.eq('tingkat', tingkat);
+		const validTpIds = (validTpList || []).map((t) => String(t.id));
+		const validTpSet = new Set(validTpIds);
 
-			const tpIds = (tpList || []).map((t) => t.id);
-			if (tpIds.length > 0) {
-				await supabase
-					.from('rapor_nilai_tp')
-					.delete()
-					.in('siswa_id', clearedSiswaIds)
-					.in('tp_id', tpIds)
-					.eq('semester', semNum)
-					.eq('tahun_ajaran', tahun_ajaran);
+		// Bersihkan skor TP siswa yang dikosongkan (baik kosong total maupun kosong sebagian pada 1+ TP)
+		const payloadSiswaIds = [...new Set(payload.map((item) => item?.siswa_id).filter(Boolean))];
+		if (payloadSiswaIds.length > 0 && validTpIds.length > 0) {
+			const { data: existingTpRows } = await supabase
+				.from('rapor_nilai_tp')
+				.select('id, siswa_id, tp_id')
+				.in('siswa_id', payloadSiswaIds)
+				.in('tp_id', validTpIds)
+				.eq('semester', semNum)
+				.eq('tahun_ajaran', tahun_ajaran);
+
+			const keptPairs = new Set();
+			payload.forEach((item) => {
+				const sid = String(item?.siswa_id || '');
+				Object.entries(item?.tp_scores || {}).forEach(([tp_id, score]) => {
+					const tid = String(tp_id);
+					const parsed = parseInt(score, 10);
+					if (validTpSet.has(tid) && score !== '' && score !== null && !Number.isNaN(parsed) && parsed >= 1 && parsed <= 4) {
+						keptPairs.add(`${sid}::${tid}`);
+					}
+				});
+			});
+
+			const staleTpRowIds = (existingTpRows || [])
+				.filter((row) => !keptPairs.has(`${String(row.siswa_id)}::${String(row.tp_id)}`))
+				.map((row) => row.id);
+
+			if (staleTpRowIds.length > 0) {
+				await supabase.from('rapor_nilai_tp').delete().in('id', staleTpRowIds);
 			}
 		}
 
@@ -286,13 +317,14 @@ export async function POST(request) {
 			const { siswa_id, tp_scores = {}, deskripsi_tertinggi, deskripsi_terendah } = item;
 
 			Object.entries(tp_scores).forEach(([tp_id, score]) => {
-				if (score !== '' && score !== null && !isNaN(score)) {
+				const parsed = parseInt(score, 10);
+				if (validTpSet.has(String(tp_id)) && score !== '' && score !== null && !Number.isNaN(parsed) && parsed >= 1 && parsed <= 4) {
 					rowsTp.push({
 						siswa_id,
 						tp_id,
 						semester: semNum,
 						tahun_ajaran,
-						nilai: parseInt(score, 10),
+						nilai: parsed,
 						updated_at: new Date().toISOString(),
 					});
 				}

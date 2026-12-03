@@ -1,7 +1,17 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
 import { clampScore, isValidScore } from '@/lib/penilaianUtils';
-import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
+import { syncTaskStudentGradesBatch, verifyGuruTaskPermission } from '@/lib/penilaianClient';
+import {
+	ACADEMIC_ROLES,
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	requireERaporWriteAccess,
+	verifyWaliKelasByNameAccess,
+} from '@/lib/eraporAuth';
 
 function generateId() {
 	return 'TGS-' + Math.random().toString(36).substring(2, 11);
@@ -9,6 +19,13 @@ function generateId() {
 
 export async function POST(req) {
 	try {
+		const supabase = await createClient();
+		const db = supabaseAdmin || supabase;
+		const auth = await getERaporAuth(req, db);
+		const authErr = requireERaporWriteAccess(auth, ACADEMIC_ROLES);
+		if (authErr) return authErr;
+
+		const { role, userId } = auth;
 		const body = await req.json();
 		const { judul, mapel, kelas, tanggal, nilai, tahun_ajar, semester, type, deskripsi } = body;
 
@@ -16,15 +33,8 @@ export async function POST(req) {
 			return NextResponse.json({ error: 'Data tidak lengkap' }, { status: 400 });
 		}
 
-		const role = req.headers.get('x-user-role');
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
-		}
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
-
-		if (role === 'Guru' && userId) {
-			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+		if (!EDIT_PRIVILEGED_ROLES.has(role)) {
+			const isAllowed = await verifyGuruTaskPermission(db, userId, kelas, mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda di luar yurisdiksi kelas ini.' }, { status: 403 });
 			}
@@ -33,7 +43,7 @@ export async function POST(req) {
 		const tugasId = generateId();
 		
 		// 1. Insert header to nilai_tugas
-		const { error: tugasError } = await supabase.from('nilai_tugas').insert({
+		const { error: tugasError } = await db.from('nilai_tugas').insert({
 			tugas_id: tugasId,
 			guru_id: userId || null,
 			kategori: judul,
@@ -48,16 +58,17 @@ export async function POST(req) {
 
 		if (tugasError) throw tugasError;
 
-		// 2. Format students and insert to nilai_siswa (hanya siswa aktif; nilai 0 tetap sah)
+		// 2. Format students and insert to nilai_siswa (hanya siswa aktif di kelas target; nilai 0 tetap sah)
 		const data_nilai = [];
 		if (nilai && Array.isArray(nilai)) {
 			const validItems = nilai.filter((n) => isValidScore(n.nilai));
-			const siswaIds = validItems.map((n) => n.siswa_id);
+			const siswaIds = [...new Set(validItems.map((n) => n.siswa_id).filter(Boolean))];
 			
 			if (siswaIds.length > 0) {
-				const { data: siswaData } = await supabase
+				const { data: siswaData } = await db
 					.from('siswa')
-					.select('id, nama_lengkap, status')
+					.select('id, nama_lengkap, status, kelas')
+					.eq('kelas', kelas)
 					.in('id', siswaIds);
 				const activeSiswaMap = new Map(
 					(siswaData || [])
@@ -65,8 +76,10 @@ export async function POST(req) {
 						.map((s) => [s.id, s.nama_lengkap])
 				);
 
+				const seenSiswa = new Set();
 				for (const item of validItems) {
-					if (activeSiswaMap.has(item.siswa_id)) {
+					if (activeSiswaMap.has(item.siswa_id) && !seenSiswa.has(item.siswa_id)) {
+						seenSiswa.add(item.siswa_id);
 						data_nilai.push({
 							tugas_id: tugasId,
 							siswa_id: item.siswa_id,
@@ -79,9 +92,9 @@ export async function POST(req) {
 		}
 
 		if (data_nilai.length > 0) {
-			const { error: nilaiError } = await supabase.from('nilai_siswa').insert(data_nilai);
+			const { error: nilaiError } = await db.from('nilai_siswa').insert(data_nilai);
 			if (nilaiError) {
-				await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
+				await db.from('nilai_tugas').delete().eq('tugas_id', tugasId);
 				throw nilaiError;
 			}
 		}
@@ -103,6 +116,13 @@ export async function POST(req) {
 
 export async function GET(req) {
 	try {
+		const supabase = await createClient();
+		const db = supabaseAdmin || supabase;
+		const auth = await getERaporAuth(req, db);
+		const authErr = requireERaporRole(auth, ACADEMIC_ROLES);
+		if (authErr) return authErr;
+
+		const { role, userId, userName } = auth;
 		const { searchParams } = new URL(req.url);
 		const kelas = searchParams.get('kelas');
 		const mapel = searchParams.get('mapel');
@@ -110,11 +130,7 @@ export async function GET(req) {
 		const tahunAjar = searchParams.get('tahun_ajar');
 		const semester = searchParams.get('semester');
 
-		const role = req.headers.get('x-user-role');
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
-
-		let query = supabase.from('nilai_siswa').select(`
+		let query = db.from('nilai_siswa').select(`
 			id,
 			tugas_id,
 			siswa_id,
@@ -139,19 +155,17 @@ export async function GET(req) {
 		if (tahunAjar) query = query.eq('nilai_tugas.tahun_ajar', tahunAjar);
 		if (semester) query = query.eq('nilai_tugas.semester', parseInt(semester, 10));
 		
-		if (role === 'Guru' && userId) {
+		if (!PRIVILEGED_ROLES.has(role) && userId) {
 			let isClassMapelAuthorized = false;
 			if (kelas && mapel) {
-				isClassMapelAuthorized = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+				isClassMapelAuthorized = await verifyGuruTaskPermission(db, userId, kelas, mapel);
 				if (!isClassMapelAuthorized) {
-					const { data: kelasRow } = await supabase
-						.from('kelas')
-						.select('id, id_wali_kelas')
-						.eq('nama_kelas', kelas)
-						.maybeSingle();
-					if (kelasRow?.id_wali_kelas === userId) {
-						isClassMapelAuthorized = true;
-					}
+					isClassMapelAuthorized = await verifyWaliKelasByNameAccess(db, {
+						userId,
+						role,
+						userName,
+						kelasNama: kelas,
+					});
 				}
 			}
 			if (!isClassMapelAuthorized) {
@@ -186,6 +200,13 @@ export async function GET(req) {
 
 export async function PUT(req) {
 	try {
+		const supabase = await createClient();
+		const db = supabaseAdmin || supabase;
+		const auth = await getERaporAuth(req, db);
+		const authErr = requireERaporWriteAccess(auth, ACADEMIC_ROLES);
+		if (authErr) return authErr;
+
+		const { role, userId } = auth;
 		const body = await req.json();
 		const { tugasId, judul, kelas, mapel, tanggal, nilai } = body;
 
@@ -193,16 +214,9 @@ export async function PUT(req) {
 			return NextResponse.json({ error: 'Data tidak lengkap' }, { status: 400 });
 		}
 
-		const role = req.headers.get('x-user-role');
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
-		}
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
-
-		const { data: existingTugas, error: fetchError } = await supabase
+		const { data: existingTugas, error: fetchError } = await db
 			.from('nilai_tugas')
-			.select('guru_id')
+			.select('guru_id, kelas, mapel')
 			.eq('tugas_id', tugasId)
 			.single();
 
@@ -210,67 +224,56 @@ export async function PUT(req) {
 			return NextResponse.json({ error: 'Tugas tidak ditemukan' }, { status: 404 });
 		}
 
-		if (role === 'Guru' && userId) {
+		if (!EDIT_PRIVILEGED_ROLES.has(role)) {
 			if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.' }, { status: 403 });
 			}
 			
-			const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+			const isAllowed = await verifyGuruTaskPermission(db, userId, existingTugas.kelas, existingTugas.mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.' }, { status: 403 });
 			}
 		}
 
 		const updates = { kategori: judul, tanggal: tanggal };
-		const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
+		const { error: updateError } = await db.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
 		if (updateError) throw updateError;
 
 		if (nilai && Array.isArray(nilai)) {
-			const { data: existingGrades } = await supabase.from('nilai_siswa').select('siswa_id').eq('tugas_id', tugasId);
-			const existingIds = new Set((existingGrades || []).map(g => g.siswa_id));
-			
-			const siswaIdsToUpdate = nilai.filter((n) => isValidScore(n.nilai)).map((n) => n.siswa_id);
-			
-			const newSiswaIds = siswaIdsToUpdate.filter(id => !existingIds.has(id));
-			let siswaMap = new Map();
-			if (newSiswaIds.length > 0) {
-				const { data: siswaData } = await supabase.from('siswa').select('id, nama_lengkap').in('id', newSiswaIds);
-				siswaMap = new Map((siswaData || []).map(s => [s.id, s.nama_lengkap]));
+			const allStudentIds = [...new Set(nilai.map((n) => n.siswa_id).filter(Boolean))];
+			let studentMetaMap = new Map();
+			if (allStudentIds.length > 0) {
+				const { data: siswaData } = await db
+					.from('siswa')
+					.select('id, nama_lengkap, status, kelas')
+					.eq('kelas', existingTugas.kelas)
+					.in('id', allStudentIds);
+				studentMetaMap = new Map((siswaData || []).map((s) => [String(s.id), s]));
 			}
 
-			let updateCount = 0;
-			let insertCount = 0;
+			const entries = nilai
+				.filter((item) => studentMetaMap.has(String(item.siswa_id)))
+				.map((item) => {
+					const hasValidScore = isValidScore(item.nilai);
+					const meta = studentMetaMap.get(String(item.siswa_id));
+					return {
+						siswa_id: item.siswa_id,
+						nama_siswa: meta?.nama_lengkap || item.nama_siswa || 'Siswa',
+						status: meta?.status || 'Aktif',
+						isValid: hasValidScore,
+						nilai: hasValidScore ? clampScore(Number(item.nilai), 0, 100) : null,
+						jumlah_benar: null,
+					};
+				});
 
-			for (const item of nilai) {
-				const hasValidScore = isValidScore(item.nilai);
-				
-				if (hasValidScore) {
-					const numericNilai = clampScore(Number(item.nilai), 0, 100);
-					if (existingIds.has(item.siswa_id)) {
-						await supabase.from('nilai_siswa').update({ nilai: numericNilai }).eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
-						updateCount++;
-					} else if (siswaMap.has(item.siswa_id)) {
-						await supabase.from('nilai_siswa').insert({
-							tugas_id: tugasId,
-							siswa_id: item.siswa_id,
-							nama_siswa: siswaMap.get(item.siswa_id),
-							nilai: numericNilai
-						});
-						insertCount++;
-					}
-				} else {
-					if (existingIds.has(item.siswa_id)) {
-						await supabase.from('nilai_siswa').delete().eq('tugas_id', tugasId).eq('siswa_id', item.siswa_id);
-					}
-				}
-			}
+			const { updatedCount, insertedCount } = await syncTaskStudentGradesBatch(db, { tugasId, entries });
 
 			return NextResponse.json({
 				success: true,
 				message: 'Nilai berhasil diperbarui',
-				updated: updateCount,
-				inserted: insertCount,
-				total: updateCount + insertCount,
+				updated: updatedCount,
+				inserted: insertedCount,
+				total: updatedCount + insertedCount,
 			}, { status: 200 });
 		}
 
@@ -283,19 +286,19 @@ export async function PUT(req) {
 
 export async function DELETE(req) {
 	try {
+		const supabase = await createClient();
+		const db = supabaseAdmin || supabase;
+		const auth = await getERaporAuth(req, db);
+		const authErr = requireERaporWriteAccess(auth, ACADEMIC_ROLES);
+		if (authErr) return authErr;
+
+		const { role, userId } = auth;
 		const { searchParams } = new URL(req.url);
 		const tugasId = searchParams.get('tugasId');
 
 		if (!tugasId) return NextResponse.json({ error: 'tugasId tidak ditemukan' }, { status: 400 });
 
-		const role = req.headers.get('x-user-role');
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
-		}
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
-
-		const { data: existingTugas, error: fetchError } = await supabase
+		const { data: existingTugas, error: fetchError } = await db
 			.from('nilai_tugas')
 			.select('guru_id, kelas, mapel')
 			.eq('tugas_id', tugasId)
@@ -305,18 +308,18 @@ export async function DELETE(req) {
 			return NextResponse.json({ error: 'Tugas tidak ditemukan' }, { status: 404 });
 		}
 
-		if (role === 'Guru' && userId) {
+		if (!EDIT_PRIVILEGED_ROLES.has(role)) {
 			if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
 				return NextResponse.json({ error: 'Akses Ditolak: Dilarang menghapus riwayat penilaian kepunyaan rekan Guru Anda.' }, { status: 403 });
 			}
 			
-			const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
+			const isAllowed = await verifyGuruTaskPermission(db, userId, existingTugas.kelas, existingTugas.mapel);
 			if (!isAllowed) {
 				return NextResponse.json({ error: 'Akses Ditolak: Anda tidak berhak menghapus tugas dari kelas eksternal.' }, { status: 403 });
 			}
 		}
 
-		const { error: deleteError } = await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
+		const { error: deleteError } = await db.from('nilai_tugas').delete().eq('tugas_id', tugasId);
 		if (deleteError) throw deleteError;
 
 		return NextResponse.json({ success: true, message: 'Tugas berhasil dihapus' }, { status: 200 });

@@ -406,7 +406,7 @@ export async function syncEkskulFromKuantitatif(
 
 	const { data: existingRows } = await supabase
 		.from('rapor_ekstrakurikuler')
-		.select('id, siswa_id, kelas_id, nama_ekskul, keterangan')
+		.select('id, siswa_id, kelas_id, nama_ekskul, predikat, keterangan')
 		.in('siswa_id', allSiswaIds)
 		.eq('semester', semNum)
 		.eq('tahun_ajaran', tahunAjaran);

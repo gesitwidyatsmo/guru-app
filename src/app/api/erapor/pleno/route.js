@@ -4,7 +4,7 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { konversiPoinKeSikap } from '@/lib/poinUtils';
 import { checkClassLock, DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess, verifyWaliKelasAccess } from '@/lib/eraporAuth';
-import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
+import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
 	try {
@@ -24,7 +24,7 @@ export async function GET(request) {
 		// 1. Ambil data Kelas & cek otorisasi Wali Kelas / Privileged
 		const { data: klsData, error: klsErr } = await supabase
 			.from('kelas')
-			.select('id, nama_kelas, tingkat, id_wali_kelas, wali_kelas')
+			.select('id, nama_kelas, id_wali_kelas, wali_kelas')
 			.eq('id', kelasId)
 			.single();
 
@@ -315,6 +315,22 @@ export async function POST(request) {
 				{
 					error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Keputusan pleno kenaikan kelas tidak dapat diubah lagi.`,
 				},
+				{ status: 403 }
+			);
+		}
+
+		// Validasi keanggotaan siswa agar tidak dapat menimpa keputusan pleno siswa kelas lain
+		const decisionStudentIds = Object.keys(decisions || {});
+		const membership = await validateStudentIdsBelongToKelas(supabase, {
+			kelasId: kelas_id,
+			tahunAjaran: tahun_ajaran,
+			semester: semNum,
+			extraSemesters: [1],
+			studentIds: decisionStudentIds,
+		});
+		if (!membership.valid) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Terdapat siswa yang bukan merupakan anggota rombel ini.' },
 				{ status: 403 }
 			);
 		}

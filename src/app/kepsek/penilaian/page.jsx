@@ -12,24 +12,11 @@ import {
 	drawKopSuratPDF,
 } from '@/lib/pdfKopSurat';
 import { getActiveGradedScoreRows, getStandardCategoryLabel, getTaskDisplayTitle, isOnlineTaskId } from '@/lib/penilaianUtils';
+import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
 
-// Ekstraksi tingkat jenjang kelas (VII, VIII, IX) dari nama rombel
+// Ekstraksi tingkat jenjang kelas (VII, VIII, IX) dari nama rombel (menghindari VIII salah terdeteksi sebagai VII)
 export const getTingkatKelas = (kelasStr) => {
-	const s = String(kelasStr || '').trim().toUpperCase();
-	if (s.startsWith('VII.') || s.startsWith('VII ') || s === 'VII' || s.startsWith('7')) return 'VII';
-	if (s.startsWith('VIII.') || s.startsWith('VIII ') || s === 'VIII' || s.startsWith('8')) return 'VIII';
-	if (s.startsWith('IX.') || s.startsWith('IX ') || s === 'IX' || s.startsWith('9')) return 'IX';
-	if (s.includes('VII')) return 'VII';
-	if (s.includes('VIII')) return 'VIII';
-	if (s.includes('IX')) return 'IX';
-	return 'VII';
-};
-
-// Default baseline KKTP/KKM jika mapel tertentu belum memiliki entri spesifik
-const DEFAULT_KKTP_BY_TINGKAT = {
-	VII: 70,
-	VIII: 72,
-	IX: 75,
+	return extractTingkatRoman(kelasStr);
 };
 
 // Dapatkan nilai KKM/KKTP yang akurat untuk tugas berdasarkan Mapel dan Jenjang Kelas

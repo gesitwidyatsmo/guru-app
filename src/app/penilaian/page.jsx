@@ -191,12 +191,14 @@ export default function PenilaianPage() {
 	// --- 2b. Fetch Daftar Tugas saat Filter atau Data Berubah ---
 	useEffect(() => {
 		if (!selectedKelas || !selectedMapel) return;
+		let cancelled = false;
 
 		const fetchTugas = async () => {
 			try {
 				setLoadingTugas(true);
 				const supabase = createClient();
 				const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
+				if (cancelled) return;
 				if (role && !userRole) setUserRole(role);
 				if (userId && !currentUserId) setCurrentUserId(userId);
 
@@ -211,11 +213,11 @@ export default function PenilaianPage() {
 					kktpMap,
 				});
 
-				setDaftarTugas(mappedTugas);
+				if (!cancelled) setDaftarTugas(mappedTugas);
 			} catch (err) {
 				console.error('Error fetching tugas:', err);
 			} finally {
-				setLoadingTugas(false);
+				if (!cancelled) setLoadingTugas(false);
 			}
 		};
 		fetchTugas();
@@ -223,7 +225,10 @@ export default function PenilaianPage() {
 			if (!Swal.isVisible()) fetchTugas();
 		};
 		window.addEventListener('focus', handleFocus);
-		return () => window.removeEventListener('focus', handleFocus);
+		return () => {
+			cancelled = true;
+			window.removeEventListener('focus', handleFocus);
+		};
 	}, [selectedKelas, selectedMapel, tahunAjar, semester, refreshTrigger, siswaList.length, kktpMap, userRole, currentUserId]);
 
 	// --- 3. Load Nilai Detail saat Tugas Dipilih ---
@@ -244,11 +249,13 @@ export default function PenilaianPage() {
 			return;
 		}
 
+		let cancelled = false;
 		const loadNilaiTugas = async () => {
 			try {
 				const supabase = createClient();
 				
 				const { data: headerData } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', selectedTugasId).single();
+				if (cancelled) return;
 				if (headerData) {
 					const isOnline = isOnlineTaskId(headerData.tugas_id || selectedTugasId);
 					setJudul(getTaskDisplayTitle(headerData));
@@ -262,6 +269,7 @@ export default function PenilaianPage() {
 				}
 
 				const { data: siswaData } = await supabase.from('nilai_siswa').select('siswa_id, nilai, jumlah_benar').eq('tugas_id', selectedTugasId);
+				if (cancelled) return;
 				if (siswaData) {
 					const existingIds = siswaData.map((item) => item.siswa_id);
 					setInitialSiswaIds(existingIds);
@@ -280,9 +288,22 @@ export default function PenilaianPage() {
 			}
 		};
 		loadNilaiTugas();
+		return () => {
+			cancelled = true;
+		};
 	}, [selectedTugasId]);
 
 	// --- Helper Functions ---
+
+	const escapeHtml = (val) =>
+		String(val ?? '')
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;')
+			.replace(/'/g, '&#39;');
+
+	const isStudentActive = (s) => !s?.status || s.status === 'Aktif';
 
 	const getSiswaById = (siswaId) => {
 		return siswaList.find((s) => s.id === siswaId);
@@ -375,7 +396,7 @@ export default function PenilaianPage() {
 
 	// Aksi Cepat Eksplisit: Tandai siswa aktif yang masih kosong dengan nilai 0
 	const handleFillEmptyWithZero = () => {
-		const activeStudents = siswaKelasIni.filter((s) => s.status === 'Aktif');
+		const activeStudents = siswaKelasIni.filter(isStudentActive);
 		const nextNilai = { ...nilai };
 		const nextBenar = { ...jumlahBenar };
 		let filledCount = 0;
@@ -415,7 +436,7 @@ export default function PenilaianPage() {
 		const max = parseFloat(totalSoal) || 25;
 		const calculated = calcNilaiFromBenar(max, totalSoal, skalaMaks, pembulatan);
 		filteredSiswa.forEach((s) => {
-			if (s.status === 'Aktif') {
+			if (isStudentActive(s)) {
 				newBenar[s.id] = String(max);
 				newNilai[s.id] = String(calculated);
 			}
@@ -470,6 +491,10 @@ export default function PenilaianPage() {
 
 	// Simpan Massal (Hanya untuk Mode Tugas Baru)
 	const handleSimpanMassal = async () => {
+		if (userRole === 'Kepala Sekolah') {
+			Swal.fire('Akses Ditolak', 'Kepala Sekolah hanya memiliki hak akses pantau (read-only).', 'warning');
+			return;
+		}
 		if (!isViewingActive) {
 			Swal.fire({
 				icon: 'warning',
@@ -489,7 +514,7 @@ export default function PenilaianPage() {
 		}
 
 		// Ambil seluruh siswa aktif kelas (termasuk jika guru sedang mengetik di kotak pencarian)
-		const activeStudents = siswaKelasIni.filter((s) => s.status === 'Aktif');
+		const activeStudents = siswaKelasIni.filter(isStudentActive);
 		const filledEntries = [];
 		activeStudents.forEach((s) => {
 			if (modePenilaian === 'jumlah_benar') {
@@ -645,6 +670,7 @@ export default function PenilaianPage() {
 
 	// Edit Nilai Per Siswa (Popup) - Mode Tugas Lama
 	const handleEditNilai = async (siswaId, currentNilai, currentBenar) => {
+		if (userRole === 'Kepala Sekolah') return;
 		const siswa = getSiswaById(siswaId);
 		if (!siswa) return;
 
@@ -652,15 +678,15 @@ export default function PenilaianPage() {
 		const curBenar = isValidScore(currentBenar) ? currentBenar : '';
 		const curNilai = isValidScore(currentNilai) ? String(currentNilai) : '';
 		const safeSkala = clampScore(parseFloat(skalaMaks) || 100, 1, 100);
-		const fallbackBenar = curNilai !== '' ? Math.round((parseFloat(curNilai) / safeSkala) * (parseFloat(totalSoal) || 25)) : 0;
+		const fallbackBenar = curNilai !== '' ? Math.round((parseFloat(curNilai) / safeSkala) * (parseFloat(totalSoal) || 25)) : '';
 
 		const { value: resultData } = await Swal.fire({
 			title: `<h3 class="text-2xl font-black text-[#0D0D0D] uppercase tracking-tight">Edit Nilai</h3>`,
 			html: `
         <div class="text-left bg-[#FFF5F0] p-4 mb-6 border-4 border-[#0D0D0D] shadow-[4px_4px_0px_0px_#0D0D0D]">
           <p class="text-xs font-bold text-[#0D0D0D] mb-1 uppercase tracking-wider">Siswa</p>
-          <p class="font-black text-[#0D0D0D] text-lg leading-tight mb-2">${siswa.nama_lengkap}</p>
-          <p class="text-[10px] font-bold font-mono text-[#0D0D0D] bg-white border-2 border-[#0D0D0D] inline-block px-2 py-0.5 shadow-[2px_2px_0px_0px_#0D0D0D]">NIS: ${siswa.nis || '-'}</p>
+          <p class="font-black text-[#0D0D0D] text-lg leading-tight mb-2">${escapeHtml(siswa.nama_lengkap)}</p>
+          <p class="text-[10px] font-bold font-mono text-[#0D0D0D] bg-white border-2 border-[#0D0D0D] inline-block px-2 py-0.5 shadow-[2px_2px_0px_0px_#0D0D0D]">NIS: ${escapeHtml(siswa.nis || '-')}</p>
         </div>
         ${isJumlahBenarMode ? `
         <div class="mb-4 text-left">
@@ -828,8 +854,8 @@ export default function PenilaianPage() {
 				<div class="text-left">
 					<p class="text-gray-700 mb-2">Anda akan menghapus tugas:</p>
 					<div class="bg-red-50 p-3 rounded-lg border border-red-200">
-						<p class="font-bold text-red-700">${judul}</p>
-						<p class="text-sm text-red-600 mt-1">${selectedKelas} - ${selectedMapel}</p>
+						<p class="font-bold text-red-700">${escapeHtml(judul)}</p>
+						<p class="text-sm text-red-600 mt-1">${escapeHtml(selectedKelas)} - ${escapeHtml(selectedMapel)}</p>
 					</div>
 					<p class="text-sm text-gray-500 mt-3">⚠️ Semua nilai siswa untuk tugas ini akan dihapus permanen!</p>
 				</div>
@@ -882,6 +908,7 @@ export default function PenilaianPage() {
 
 	// Update Judul / Tanggal / Konfigurasi (Mode Edit)
 	const handleUpdateInfoTugas = async () => {
+		if (userRole === 'Kepala Sekolah') return;
 		if (!selectedTugasId) return;
 		if (!judul.trim()) {
 			require('sweetalert2').fire('Error', 'Judul tidak boleh kosong', 'error');
@@ -1519,14 +1546,16 @@ export default function PenilaianPage() {
 										const isEditMode = !!selectedTugasId;
 										const isNewStudentInTask = isEditMode && !initialSiswaIds.includes(siswa.id);
 
+										const studentIsActive = isStudentActive(siswa);
+
 										return (
 											<div
 												key={siswa.id}
 												onClick={() => {
-													if (isEditMode && siswa.status === 'Aktif' && userRole !== 'Kepala Sekolah') handleEditNilai(siswa.id, nilaiSiswa, benarSiswa);
+													if (isEditMode && studentIsActive && userRole !== 'Kepala Sekolah') handleEditNilai(siswa.id, nilaiSiswa, benarSiswa);
 												}}
 												className={`grid grid-cols-12 gap-3 p-3.5 items-center transition-all ${
-													siswa.status !== 'Aktif'
+													!studentIsActive
 														? 'bg-gray-100 opacity-60'
 														: isEditMode
 														? 'cursor-pointer hover:bg-[#F5C518] group'
@@ -1536,12 +1565,12 @@ export default function PenilaianPage() {
 												<div className={modePenilaian === 'jumlah_benar' ? 'col-span-4 sm:col-span-4' : 'col-span-5 sm:col-span-6'}>
 													<div className='flex items-center gap-2'>
 														<p className='font-bold text-[#0D0D0D] text-base group-hover:underline transition-colors'>{siswa.nama_lengkap}</p>
-														{siswa.status !== 'Aktif' && (
+														{!studentIsActive && (
 															<span className='px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#E8451A] text-white border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D] uppercase'>
 																{siswa.status}
 															</span>
 														)}
-														{isNewStudentInTask && siswa.status === 'Aktif' && (
+														{isNewStudentInTask && studentIsActive && (
 															<span className='px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#00A693] text-white border-2 border-[#0D0D0D] shadow-[2px_2px_0px_0px_#0D0D0D]'>BARU</span>
 														)}
 													</div>
@@ -1562,7 +1591,7 @@ export default function PenilaianPage() {
 																		type='number'
 																		min='0'
 																		max={totalSoal}
-																		disabled={siswa.status !== 'Aktif'}
+																		disabled={!studentIsActive}
 																		value={benarSiswa}
 																		onChange={(e) => handleJumlahBenarChange(siswa.id, e.target.value)}
 																		onWheel={(e) => e.target.blur()}
@@ -1605,7 +1634,7 @@ export default function PenilaianPage() {
 																type='number'
 																min='0'
 																max='100'
-																disabled={siswa.status !== 'Aktif'}
+																disabled={!studentIsActive}
 																value={nilaiSiswa}
 																onChange={(e) => handleNilaiChange(siswa.id, e.target.value)}
 																onWheel={(e) => e.target.blur()}

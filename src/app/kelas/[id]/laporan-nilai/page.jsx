@@ -295,11 +295,16 @@ export default function LaporanPage() {
 		});
 	}, [siswaList, assignments, bobot, convertConfig, calcMethod, countMissingAsZero]);
 
-	// --- 3.5 Kalkulasi Nilai Aktual Min & Max ---
+	// --- 3.5 Kalkulasi Nilai Aktual Min & Max (hanya siswa yang memiliki minimal 1 nilai masuk) ---
 	const actualStats = useMemo(() => {
 		if (!studentGrades || studentGrades.length === 0) return { min: 0, max: 100 };
 
-		const scores = studentGrades.map((s) => s.finalOrig);
+		const scores = studentGrades
+			.filter((s) => s.hasAnyScore)
+			.map((s) => s.finalOrig)
+			.filter((sc) => Number.isFinite(sc));
+		if (scores.length === 0) return { min: 0, max: 100 };
+
 		const min = Math.min(...scores);
 		const max = Math.max(...scores);
 

@@ -72,14 +72,17 @@ export default function NilaiKualitatifPage() {
 	// Modal Custom Deskripsi
 	const [editingDescSiswa, setEditingDescSiswa] = useState(null);
 
-	// Fetch master mapel & kelas
+	// Fetch master mapel & kelas (sinkron dengan periode aktif / arsip)
 	useEffect(() => {
+		let cancelled = false;
 		async function fetchMaster() {
 			try {
+				const periodeQs = `tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`;
 				const [resMapel, resKelas] = await Promise.all([
-					fetch('/api/mapel?only_kbm=true'),
-					fetch('/api/kelas?only_kbm=true'),
+					fetch(`/api/mapel?only_kbm=true&${periodeQs}`),
+					fetch(`/api/kelas?only_kbm=true&${periodeQs}`),
 				]);
+				if (cancelled) return;
 
 				let initialMapel = [];
 				let initialKelas = [];
@@ -105,7 +108,7 @@ export default function NilaiKualitatifPage() {
 				const activeMapelId = targetMapelId && initialMapel.some((m) => m.id === targetMapelId)
 					? targetMapelId
 					: initialMapel[0]?.id || '';
-				setSelectedMapelId(activeMapelId);
+				setSelectedMapelId((prev) => (prev && initialMapel.some((m) => m.id === prev) ? prev : activeMapelId));
 
 				const activeMapelObj = initialMapel.find((m) => m.id === activeMapelId);
 				let initialFilteredKelas = initialKelas;
@@ -117,19 +120,22 @@ export default function NilaiKualitatifPage() {
 				}
 				setKelasList(initialFilteredKelas);
 
-				if (targetKelasId && initialFilteredKelas.some((k) => k.id === targetKelasId)) {
-					setSelectedKelasId(targetKelasId);
-				} else if (initialFilteredKelas.length > 0) {
-					setSelectedKelasId(initialFilteredKelas[0].id);
-				}
+				setSelectedKelasId((prev) => {
+					if (prev && initialFilteredKelas.some((k) => k.id === prev)) return prev;
+					if (targetKelasId && initialFilteredKelas.some((k) => k.id === targetKelasId)) return targetKelasId;
+					return initialFilteredKelas[0]?.id || '';
+				});
 			} catch (err) {
 				console.error('Error fetching master:', err);
 			} finally {
-				setLoading(false);
+				if (!cancelled) setLoading(false);
 			}
 		}
 		fetchMaster();
-	}, []);
+		return () => {
+			cancelled = true;
+		};
+	}, [tahunAjaran, semester]);
 
 	// Handler pergantian mapel secara sinkron & instan
 	const handleMapelChange = useCallback((newMapelId) => {

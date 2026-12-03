@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { checkClassLock, getKKTPForMapel, fetchSiswaSafe } from '@/utils/erapor';
-import { persistKuantitatifGrades } from '@/lib/eraporServerUtils';
+import { persistKuantitatifGrades, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 import {
 	EDIT_PRIVILEGED_ROLES,
 	getERaporAuth,
@@ -71,10 +71,11 @@ export async function GET(request) {
 			}
 		}
 
-		// Ambil seluruh siswa aktif di kelas tersebut
+		// Ambil seluruh siswa aktif di kelas tersebut (urut nomor absen konsisten)
 		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
 			kelasNama: kelasData.nama_kelas,
-			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin'],
+			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin', 'nomor_absen'],
+			orderByAbsen: true,
 		});
 
 		if (siswaErr) throw siswaErr;
@@ -211,6 +212,20 @@ export async function POST(request) {
 					{ status: 403 }
 				);
 			}
+		}
+
+		// Validasi keanggotaan siswa agar tidak dapat menulis/menghapus nilai siswa kelas lain
+		const membership = await validateStudentIdsBelongToKelas(supabase, {
+			kelasId: kelas_id,
+			tahunAjaran: tahun_ajaran,
+			semester,
+			studentIds: grades.map((g) => g?.siswa_id),
+		});
+		if (!membership.valid) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Terdapat siswa yang bukan merupakan anggota rombel ini.' },
+				{ status: 403 }
+			);
 		}
 
 		const { upsertedCount } = await persistKuantitatifGrades(supabase, {

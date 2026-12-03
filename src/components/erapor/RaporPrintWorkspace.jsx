@@ -1319,7 +1319,7 @@ export default function RaporPrintWorkspace({
 							💡 <strong>Tips Cetak Presisi A4 (Maks. 6 Mapel/Halaman):</strong> Gunakan ukuran kertas <strong>A4</strong>, Margin <strong>Default</strong>, Skala <strong>100%</strong>, dan <strong>matikan &quot;Headers and footers&quot;</strong> di dialog print browser agar TTD tidak terdorong ke halaman baru.
 						</span>
 					</div>
-					<div id='rapor-print-container' className='block space-y-8 py-4 print:py-0 print:space-y-0'>
+					<div id='rapor-print-container' className='block space-y-8 py-4 overflow-x-auto print:overflow-visible print:py-0 print:space-y-0'>
 						{preparedSheetList.map((sheet, idx) => {
 							const isLastSheet = idx === preparedSheetList.length - 1;
 							const nextSheet = !isLastSheet ? preparedSheetList[idx + 1] : null;

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
 import { hitungTotalPoinBersih, konversiPoinKeSikap } from '@/lib/poinUtils';
 import {
 	buildCategorizedAssignments,
@@ -9,9 +10,24 @@ import {
 } from '@/lib/penilaianUtils';
 import { verifyGuruTaskPermission } from '@/lib/penilaianClient';
 import { fetchSiswaSafe, getKKTPForMapel } from '@/utils/erapor';
+import {
+	ACADEMIC_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	verifyWaliKelasByNameAccess,
+} from '@/lib/eraporAuth';
+
+const REKAP_READ_ROLES = new Set([...ACADEMIC_ROLES, 'Kesiswaan']);
 
 export async function GET(req) {
 	try {
+		const supabase = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, supabase);
+		const authErr = requireERaporRole(auth, REKAP_READ_ROLES);
+		if (authErr) return authErr;
+
+		const { role, userId, userName } = auth;
 		const { searchParams } = new URL(req.url);
 		const kelas = searchParams.get('kelas');
 		const bulan = searchParams.get('bulan') || 'all';
@@ -26,9 +42,50 @@ export async function GET(req) {
 			return NextResponse.json({ error: 'Parameter kelas harus diisi' }, { status: 400 });
 		}
 
-		const role = req.headers.get('x-user-role');
-		const userId = req.headers.get('x-user-id');
-		const supabase = await createClient();
+		// Verifikasi yurisdiksi untuk Guru / Wali Kelas SEBELUM mengambil daftar siswa & poin
+		let isPrivilegedOrKesiswaan = PRIVILEGED_ROLES.has(role) || role === 'Kesiswaan';
+		let isWaliKelasTarget = false;
+		let allowedMapelsForGuru = null;
+
+		if (!isPrivilegedOrKesiswaan) {
+			isWaliKelasTarget = await verifyWaliKelasByNameAccess(supabase, {
+				userId,
+				role,
+				userName,
+				kelasNama: kelas,
+			});
+
+			if (!isWaliKelasTarget) {
+				if (mapel) {
+					const hasMapelPerm = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
+					if (!hasMapelPerm) {
+						return NextResponse.json(
+							{ error: `Akses Ditolak: Anda bukan wali kelas maupun pengampu ${mapel} di kelas ${kelas}.` },
+							{ status: 403 }
+						);
+					}
+				} else {
+					const [kbmRes, jdwRes] = await Promise.all([
+						supabase.from('guru_kbm').select('mapel').eq('id_user', userId).eq('kelas', kelas),
+						supabase.from('jadwal').select('mapel').eq('id_user', userId).eq('kelas', kelas),
+					]);
+					const taughtMapels = [
+						...new Set(
+							[...(kbmRes.data || []), ...(jdwRes.data || [])]
+								.map((r) => r.mapel)
+								.filter(Boolean)
+						),
+					];
+					if (taughtMapels.length === 0) {
+						return NextResponse.json(
+							{ error: `Akses Ditolak: Anda tidak memiliki penugasan pada kelas ${kelas}.` },
+							{ status: 403 }
+						);
+					}
+					allowedMapelsForGuru = taughtMapels;
+				}
+			}
+		}
 
 		// 1. Ambil data siswa aktif di kelas (aman bila kolom opsional belum ada)
 		const { data: siswaDiKelas, error: siswaError } = await fetchSiswaSafe(supabase, {
@@ -47,6 +104,8 @@ export async function GET(req) {
 
 		if (mapel) {
 			queryTugas = queryTugas.eq('mapel', mapel);
+		} else if (Array.isArray(allowedMapelsForGuru) && allowedMapelsForGuru.length > 0) {
+			queryTugas = queryTugas.in('mapel', allowedMapelsForGuru);
 		}
 		if (tahunAjar) {
 			queryTugas = queryTugas.eq('tahun_ajar', tahunAjar);
@@ -55,26 +114,6 @@ export async function GET(req) {
 			const semNum = parseInt(semester, 10);
 			if (!Number.isNaN(semNum)) {
 				queryTugas = queryTugas.eq('semester', semNum);
-			}
-		}
-
-		if (role === 'Guru' && userId) {
-			let isClassMapelAuthorized = false;
-			if (mapel) {
-				isClassMapelAuthorized = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
-			}
-			if (!isClassMapelAuthorized) {
-				const { data: kelasRow } = await supabase
-					.from('kelas')
-					.select('id, id_wali_kelas')
-					.eq('nama_kelas', kelas)
-					.maybeSingle();
-				if (kelasRow?.id_wali_kelas === userId) {
-					isClassMapelAuthorized = true;
-				}
-			}
-			if (!isClassMapelAuthorized) {
-				queryTugas = queryTugas.eq('guru_id', userId);
 			}
 		}
 

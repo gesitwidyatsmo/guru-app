@@ -13,6 +13,7 @@ import {
 	computeSemesterAttendanceCounts,
 	fetchStudentsForKelasPeriod,
 	resolveSemesterDateRange,
+	validateStudentIdsBelongToKelas,
 } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
@@ -250,16 +251,34 @@ export async function POST(request) {
 			return NextResponse.json({ error: 'Payload tidak valid' }, { status: 400 });
 		}
 
+		// Validasi keanggotaan siswa agar tidak dapat menimpa ketidakhadiran/catatan siswa kelas lain
+		const semNumSave = parseInt(semester, 10) || 1;
+		const membership = await validateStudentIdsBelongToKelas(supabase, {
+			kelasId: kelas_id,
+			kelasNama: kelasData.nama_kelas,
+			tahunAjaran: tahun_ajaran,
+			semester: semNumSave,
+			studentIds: listToSave.map((p) => p?.siswa_id),
+		});
+		if (!membership.valid) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Terdapat siswa yang bukan merupakan anggota rombel ini.' },
+				{ status: 403 }
+			);
+		}
+
 		const rowsToUpsert = listToSave.map((p) => {
-			const aVal = parseInt(p.tanpa_keterangan ?? p.alfa ?? p.alpa ?? 0, 10) || 0;
-			const cVal = (p.catatan_wali_kelas ?? p.catatan ?? '').trim();
+			const aVal = Math.max(0, parseInt(p.tanpa_keterangan ?? p.alfa ?? p.alpa ?? 0, 10) || 0);
+			const sVal = Math.max(0, parseInt(p.sakit, 10) || 0);
+			const iVal = Math.max(0, parseInt(p.izin, 10) || 0);
+			const cVal = String(p.catatan_wali_kelas ?? p.catatan ?? '').trim();
 			return {
 				siswa_id: p.siswa_id,
 				kelas_id,
-				semester: parseInt(semester, 10) || 1,
+				semester: semNumSave,
 				tahun_ajaran,
-				sakit: parseInt(p.sakit, 10) || 0,
-				izin: parseInt(p.izin, 10) || 0,
+				sakit: sVal,
+				izin: iVal,
 				tanpa_keterangan: aVal,
 				catatan_wali_kelas: cVal,
 				updated_at: new Date().toISOString(),
