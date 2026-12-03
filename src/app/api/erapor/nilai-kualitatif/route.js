@@ -1,34 +1,28 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat, checkClassLock, getKKTPForMapel, fetchSiswaSafe } from '@/utils/erapor';
-import { isEkskulMapel, isMatchingEkskulMapel, getOfficialEkskulName } from '@/lib/eraporEkskulUtils';
-
-async function getAuthInfo(request, supabase) {
-	let role = request.headers.get('x-user-role');
-	let userId = request.headers.get('x-user-id');
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-	return { role, userId };
-}
+import {
+	extractTingkat,
+	checkClassLock,
+	getKKTPForMapel,
+	fetchSiswaSafe,
+	syncEkskulFromKualitatif,
+} from '@/utils/erapor';
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	requireERaporWriteAccess,
+	verifyTeacherMapelKelasAccess,
+} from '@/lib/eraporAuth';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		const { searchParams } = new URL(request.url);
 		const kelasId = searchParams.get('kelas_id');
@@ -40,50 +34,29 @@ export async function GET(request) {
 			return NextResponse.json({ error: 'kelas_id dan mapel_id wajib disertakan' }, { status: 400 });
 		}
 
-		// 1. Ambil detail kelas
-		const { data: kelasData, error: kelasErr } = await supabase
-			.from('kelas')
-			.select('id, nama_kelas')
-			.eq('id', kelasId)
-			.single();
+		// 1. Ambil detail kelas & mapel
+		const [{ data: kelasData, error: kelasErr }, { data: mapelData, error: mapelErr }] = await Promise.all([
+			supabase.from('kelas').select('id, nama_kelas').eq('id', kelasId).single(),
+			supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapelId).single(),
+		]);
 		if (kelasErr) throw kelasErr;
-
-		// 2. Ambil detail mapel
-		const { data: mapelData, error: mapelErr } = await supabase
-			.from('mapel')
-			.select('id, mapel, nama_resmi')
-			.eq('id', mapelId)
-			.single();
 		if (mapelErr) throw mapelErr;
 
 		// Validasi otorisasi Guru
-		if (role === 'Guru' && userId) {
-			const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase
-					.from('guru_kbm')
-					.select('id_kbm')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-				supabase
-					.from('jadwal')
-					.select('id')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-			]);
-
-			const isAllowed = (kbmRes.data && kbmRes.data.length > 0) || (jdwRes.data && jdwRes.data.length > 0);
-
-			if (!isAllowed) {
-				return NextResponse.json(
-					{ error: `Akses Ditolak: Anda tidak ditugaskan mengajar ${mapelData.mapel} di kelas ${kelasData.nama_kelas}.` },
-					{ status: 403 }
-				);
-			}
+		const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
+		const isAllowed = await verifyTeacherMapelKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			kelasNama: kelasData.nama_kelas,
+			mapelNames,
+			tahunAjar: tahunAjaran,
+			semester,
+		});
+		if (!isAllowed) {
+			return NextResponse.json(
+				{ error: `Akses Ditolak: Anda tidak ditugaskan mengajar ${mapelData.mapel} di kelas ${kelasData.nama_kelas}.` },
+				{ status: 403 }
+			);
 		}
 
 		const tingkat = extractTingkat(kelasData.nama_kelas);
@@ -95,31 +68,13 @@ export async function GET(request) {
 		});
 		if (siswaErr) throw siswaErr;
 
-		// 4. Ambil Tujuan Pembelajaran (TP) untuk mapel dan tingkat ini
-		let tpQuery = supabase
+		// 4. Ambil Tujuan Pembelajaran (TP) untuk mapel dan tingkat ini (mendukung TP Kurikulum & tim guru mapel)
+		const { data: tpList, error: tpErr } = await supabase
 			.from('rapor_tp')
 			.select('id, kode_tp, deskripsi, tingkat')
 			.eq('mapel_id', mapelId)
 			.eq('tingkat', tingkat)
 			.order('created_at', { ascending: true });
-
-		// Jika role Guru: batasi HANYA TP yang dibuat oleh guru yang bersangkutan
-		if (role === 'Guru' && userId) {
-			tpQuery = tpQuery.eq('id_user', userId);
-		}
-
-		let { data: tpList, error: tpErr } = await tpQuery;
-		// Fallback jika kolom id_user belum dimigrasi di database
-		if (tpErr && tpErr.message?.includes('id_user')) {
-			const fallback = await supabase
-				.from('rapor_tp')
-				.select('id, kode_tp, deskripsi, tingkat')
-				.eq('mapel_id', mapelId)
-				.eq('tingkat', tingkat)
-				.order('created_at', { ascending: true });
-			tpList = fallback.data;
-			tpErr = fallback.error;
-		}
 		if (tpErr) throw tpErr;
 
 		const siswaIds = (siswaList || []).map((s) => s.id);
@@ -151,7 +106,7 @@ export async function GET(request) {
 			existingDeskripsi = descData || [];
 		}
 
-		// 7. Ambil nilai kuantitatif (nilai_akhir rapor) jika sudah diisi
+		// 7. Ambil nilai kuantitatif (nilai_akhir rapor)
 		const kuantitatifMap = {};
 		if (siswaIds.length > 0 && tahunAjaran) {
 			const { data: kuantitatifData } = await supabase
@@ -167,7 +122,6 @@ export async function GET(request) {
 			});
 		}
 
-		// 8. Ambil nilai KKM / KKTP spesifik untuk mapel, jenjang, dan periode ini
 		const { kkm } = await getKKTPForMapel(supabase, {
 			mapelId,
 			namaKelas: kelasData?.nama_kelas,
@@ -175,7 +129,6 @@ export async function GET(request) {
 			semester,
 		});
 
-		// Susun struktur data gabungan per siswa
 		const descMap = {};
 		existingDeskripsi.forEach((d) => {
 			descMap[d.siswa_id] = {
@@ -184,7 +137,7 @@ export async function GET(request) {
 			};
 		});
 
-		const tpScoreMap = {}; // { [siswaId]: { [tpId]: score } }
+		const tpScoreMap = {};
 		existingNilaiTp.forEach((ntp) => {
 			if (!tpScoreMap[ntp.siswa_id]) tpScoreMap[ntp.siswa_id] = {};
 			tpScoreMap[ntp.siswa_id][ntp.tp_id] = ntp.nilai;
@@ -201,7 +154,6 @@ export async function GET(request) {
 			deskripsi_terendah: descMap[s.id]?.deskripsi_terendah || '',
 		}));
 
-		// Cek proteksi kunci kelas
 		const lockInfo = await checkClassLock(supabase, { kelasId, tahunAjaran, semester });
 
 		return NextResponse.json({
@@ -224,7 +176,9 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
 
 		const body = await request.json();
 		const { kelas_id, mapel_id, semester, tahun_ajaran, payload } = body;
@@ -236,51 +190,39 @@ export async function POST(request) {
 		// Cek apakah rombel terkunci
 		const lockInfo = await checkClassLock(supabase, {
 			kelasId: kelas_id,
-			tahun_ajaran: tahun_ajaran,
+			tahunAjaran: tahun_ajaran,
 			semester,
 		});
-		if (lockInfo.isLocked) {
-			const isPrivileged = role === 'Admin' || role === 'Kurikulum' || role === 'Superadmin';
-			if (!isPrivileged) {
-				return NextResponse.json(
-					{
-						error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Nilai rapor tidak dapat diubah lagi. Hubungi Wali Kelas atau Kurikulum untuk membuka kunci.`,
-					},
-					{ status: 403 }
-				);
-			}
+		if (lockInfo.isLocked && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{
+					error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Nilai rapor tidak dapat diubah lagi. Hubungi Wali Kelas atau Kurikulum untuk membuka kunci.`,
+				},
+				{ status: 403 }
+			);
 		}
 
-		// Validasi otorisasi Guru
-		if (role === 'Guru' && userId) {
-			const [{ data: kelasData }, { data: mapelData }] = await Promise.all([
-				supabase.from('kelas').select('id, nama_kelas').eq('id', kelas_id).maybeSingle(),
-				supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapel_id).maybeSingle(),
-			]);
+		const [{ data: kelasData }, { data: mapelData }] = await Promise.all([
+			supabase.from('kelas').select('id, nama_kelas').eq('id', kelas_id).maybeSingle(),
+			supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapel_id).maybeSingle(),
+		]);
 
-			if (!kelasData || !mapelData) {
-				return NextResponse.json({ error: 'Data kelas atau mapel tidak valid.' }, { status: 400 });
-			}
+		if (!kelasData || !mapelData) {
+			return NextResponse.json({ error: 'Data kelas atau mapel tidak valid.' }, { status: 400 });
+		}
 
+		// Validasi otorisasi Guru (Kepala Sekolah bersifat hanya-baca)
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase
-					.from('guru_kbm')
-					.select('id_kbm')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-				supabase
-					.from('jadwal')
-					.select('id')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-			]);
-
-			const isAllowed = (kbmRes.data && kbmRes.data.length > 0) || (jdwRes.data && jdwRes.data.length > 0);
+			const isAllowed = await verifyTeacherMapelKelasAccess(supabase, {
+				userId: auth.userId,
+				role: auth.role,
+				kelasNama: kelasData.nama_kelas,
+				mapelNames,
+				tahunAjar: tahun_ajaran,
+				semester,
+				forWrite: true,
+			});
 
 			if (!isAllowed) {
 				return NextResponse.json(
@@ -290,7 +232,10 @@ export async function POST(request) {
 			}
 		}
 
-		// Identifikasi siswa yang nilai TP-nya dikosongkan untuk dibersihkan dari database
+		const tingkat = extractTingkat(kelasData.nama_kelas);
+		const semNum = parseInt(semester, 10) || 1;
+
+		// Bersihkan skor TP siswa yang dikosongkan pada mapel & tingkat terkait
 		const clearedSiswaIds = payload
 			.filter((item) => {
 				const scores = Object.values(item.tp_scores || {}).filter((v) => v !== '' && v !== null && !isNaN(v));
@@ -302,7 +247,8 @@ export async function POST(request) {
 			const { data: tpList } = await supabase
 				.from('rapor_tp')
 				.select('id')
-				.eq('mapel_id', mapel_id);
+				.eq('mapel_id', mapel_id)
+				.eq('tingkat', tingkat);
 
 			const tpIds = (tpList || []).map((t) => t.id);
 			if (tpIds.length > 0) {
@@ -311,18 +257,26 @@ export async function POST(request) {
 					.delete()
 					.in('siswa_id', clearedSiswaIds)
 					.in('tp_id', tpIds)
-					.eq('semester', parseInt(semester, 10) || 1)
+					.eq('semester', semNum)
 					.eq('tahun_ajaran', tahun_ajaran);
 			}
+		}
 
+		// Selalu hapus baris deskripsi yang dikosongkan meskipun skor TP siswa belum kosong
+		const emptyDescIds = payload
+			.filter((item) => !String(item.deskripsi_tertinggi || '').trim() && !String(item.deskripsi_terendah || '').trim())
+			.map((item) => item.siswa_id)
+			.filter(Boolean);
+
+		if (emptyDescIds.length > 0) {
 			await supabase
 				.from('rapor_nilai_kualitatif')
 				.delete()
 				.eq('kelas_id', kelas_id)
 				.eq('mapel_id', mapel_id)
-				.eq('semester', parseInt(semester, 10) || 1)
+				.eq('semester', semNum)
 				.eq('tahun_ajaran', tahun_ajaran)
-				.in('siswa_id', clearedSiswaIds);
+				.in('siswa_id', emptyDescIds);
 		}
 
 		const rowsTp = [];
@@ -331,13 +285,12 @@ export async function POST(request) {
 		payload.forEach((item) => {
 			const { siswa_id, tp_scores = {}, deskripsi_tertinggi, deskripsi_terendah } = item;
 
-			// Kumpulkan skor TP
 			Object.entries(tp_scores).forEach(([tp_id, score]) => {
 				if (score !== '' && score !== null && !isNaN(score)) {
 					rowsTp.push({
 						siswa_id,
 						tp_id,
-						semester: parseInt(semester, 10) || 1,
+						semester: semNum,
 						tahun_ajaran,
 						nilai: parseInt(score, 10),
 						updated_at: new Date().toISOString(),
@@ -345,22 +298,22 @@ export async function POST(request) {
 				}
 			});
 
-			// Kumpulkan deskripsi narasi
-			if (deskripsi_tertinggi || deskripsi_terendah) {
+			const cleanTertinggi = String(deskripsi_tertinggi || '').trim();
+			const cleanTerendah = String(deskripsi_terendah || '').trim();
+			if (cleanTertinggi || cleanTerendah) {
 				rowsKualitatif.push({
 					siswa_id,
 					kelas_id,
 					mapel_id,
-					semester: parseInt(semester, 10) || 1,
+					semester: semNum,
 					tahun_ajaran,
-					deskripsi_tertinggi: deskripsi_tertinggi || '',
-					deskripsi_terendah: deskripsi_terendah || '',
+					deskripsi_tertinggi: cleanTertinggi,
+					deskripsi_terendah: cleanTerendah,
 					updated_at: new Date().toISOString(),
 				});
 			}
 		});
 
-		// Upsert ke rapor_nilai_tp
 		if (rowsTp.length > 0) {
 			const { error: errTp } = await supabase.from('rapor_nilai_tp').upsert(rowsTp, {
 				onConflict: 'siswa_id,tp_id,semester,tahun_ajaran',
@@ -368,7 +321,6 @@ export async function POST(request) {
 			if (errTp) throw errTp;
 		}
 
-		// Upsert ke rapor_nilai_kualitatif
 		if (rowsKualitatif.length > 0) {
 			const { error: errKual } = await supabase.from('rapor_nilai_kualitatif').upsert(rowsKualitatif, {
 				onConflict: 'siswa_id,mapel_id,kelas_id,semester,tahun_ajaran',
@@ -376,43 +328,14 @@ export async function POST(request) {
 			if (errKual) throw errKual;
 		}
 
-		// Sinkronisasi otomatis ke rapor_ekstrakurikuler jika ini mapel ekstrakurikuler (Opsi A: kelompok === 'Ekskul')
-		const { data: mapelInfo } = await supabase
-			.from('mapel')
-			.select('id, mapel, nama_resmi, kelompok')
-			.eq('id', mapel_id)
-			.maybeSingle();
-
-		if (mapelInfo?.kelompok === 'Ekskul' || isEkskulMapel(mapel_id, mapelInfo)) {
-			const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapel_id, mapelInfo);
-			const ekskulKeyword = mapelInfo?.mapel || (String(mapel_id).toUpperCase().includes('ASW') ? 'aswaja' : 'khot');
-			for (const item of payload) {
-				if (item.deskripsi_tertinggi && item.deskripsi_tertinggi.trim()) {
-					const { data: existingList } = await supabase
-						.from('rapor_ekstrakurikuler')
-						.select('id, nama_kegiatan')
-						.eq('siswa_id', item.siswa_id)
-						.eq('kelas_id', kelas_id)
-						.eq('semester', parseInt(semester, 10) || 1)
-						.eq('tahun_ajaran', tahun_ajaran);
-
-					const existingEks = (existingList || []).find((row) =>
-						isMatchingEkskulMapel(row.nama_kegiatan, mapelInfo || mapel_id)
-					);
-
-					if (existingEks) {
-						await supabase
-							.from('rapor_ekstrakurikuler')
-							.update({
-								nama_kegiatan: ekskulName,
-								keterangan: item.deskripsi_tertinggi.trim(),
-								updated_at: new Date().toISOString(),
-							})
-							.eq('id', existingEks.id);
-					}
-				}
-			}
-		}
+		// Sinkronkan narasi ke tabel rapor_ekstrakurikuler menggunakan kolom resmi nama_ekskul
+		await syncEkskulFromKualitatif(supabase, {
+			kelasId: kelas_id,
+			mapelId: mapel_id,
+			semester: semNum,
+			tahunAjaran: tahun_ajaran,
+			items: payload,
+		});
 
 		return NextResponse.json({
 			success: true,

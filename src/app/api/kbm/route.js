@@ -46,6 +46,8 @@ export async function GET(req) {
 			nama_guru: r.users?.nama_lengkap || 'Akun Terhapus',
 			kelas: r.kelas,
 			mapel: r.mapel,
+			tahun_ajar: r.tahun_ajar || '',
+			semester: r.semester || 1,
 		}));
 
 		result.sort((a, b) => a.nama_guru.localeCompare(b.nama_guru));

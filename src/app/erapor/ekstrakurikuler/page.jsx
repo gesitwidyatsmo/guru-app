@@ -18,6 +18,7 @@ import {
 import Loader from '@/app/components/loading';
 import { extractTingkat } from '@/utils/erapor';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
+import { useAcademic } from '@/context/AcademicContext';
 import { isEkskulMapel, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
 
 const EKSKUL_PRESETS = [
@@ -31,6 +32,12 @@ const EKSKUL_PRESETS = [
 
 export default function EkstrakurikulerPage() {
 	const { userRole, isWaliKelas, isPrivileged } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	// Wali kelas memantau nilai mapel ekskul (Aswaja & Khot) dan menilai ekskul murni/pilihan
 	const isWaliKelasUser = userRole === 'Guru';
 
@@ -38,12 +45,10 @@ export default function EkstrakurikulerPage() {
 	const [selectedKelasId, setSelectedKelasId] = useState('');
 	const [masterPresets, setMasterPresets] = useState([]);
 
-	// Periode
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
-
 	const [students, setStudents] = useState([]);
 	const [ekskulData, setEkskulData] = useState({}); // { [siswaId]: [ { nama_ekskul, predikat, keterangan } ] }
+	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
+	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
@@ -95,9 +100,8 @@ export default function EkstrakurikulerPage() {
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resKelas, resTahun, resMyClass] = await Promise.all([
+				const [resKelas, resMyClass] = await Promise.all([
 					fetch('/api/kelas?only_wali=true'),
-					fetch('/api/tahun-ajar'),
 					fetch('/api/wali-kelas/my-class').catch(() => null),
 				]);
 
@@ -115,15 +119,6 @@ export default function EkstrakurikulerPage() {
 
 				setKelasList(listK);
 				if (listK.length > 0) setSelectedKelasId(listK[0].id);
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
-				}
 			} catch (err) {
 				console.error('Error fetching master:', err);
 			} finally {
@@ -137,11 +132,16 @@ export default function EkstrakurikulerPage() {
 		if (!selectedKelasId) return;
 		try {
 			setLoading(true);
-			const url = `/api/erapor/ekstrakurikuler?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${tahunAjaran}`;
+			const url = `/api/erapor/ekstrakurikuler?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
 			const res = await fetch(url);
 			if (res.ok) {
 				const json = await res.json();
 				setStudents(json.students || []);
+				setLockStatus({
+					isLocked: Boolean(json.is_locked),
+					isGlobal: Boolean(json.is_locked_global),
+					lockedByName: json.locked_by_name || (json.is_locked_global ? 'Kurikulum (Global)' : ''),
+				});
 
 				const eMap = {};
 				(json.students || []).forEach((s) => {
@@ -152,7 +152,7 @@ export default function EkstrakurikulerPage() {
 									id: item.id,
 									nama_ekskul: item.nama_ekskul || item.nama_kegiatan,
 									nama_kegiatan: item.nama_kegiatan || item.nama_ekskul,
-									predikat: item.predikat || 'Baik',
+									predikat: item.predikat || '',
 									keterangan: item.keterangan || '',
 									nilai_angka: item.nilai_angka,
 									is_auto_synced: item.is_auto_synced,
@@ -184,9 +184,13 @@ export default function EkstrakurikulerPage() {
 							  ];
 				});
 				setEkskulData(eMap);
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				Swal.fire('Gagal Memuat', errJson.error || 'Gagal memuat data ekstrakurikuler siswa.', 'error');
 			}
 		} catch (err) {
 			console.error('Error fetching ekskul:', err);
+			Swal.fire('Gagal Memuat', err.message || 'Terjadi kesalahan jaringan saat memuat data ekstrakurikuler.', 'error');
 		} finally {
 			setLoading(false);
 		}
@@ -197,6 +201,7 @@ export default function EkstrakurikulerPage() {
 	}, [fetchEkskul]);
 
 	const addEkskulRow = (siswaId) => {
+		if (isWriteLocked) return;
 		setEkskulData((prev) => ({
 			...prev,
 			[siswaId]: [
@@ -207,6 +212,7 @@ export default function EkstrakurikulerPage() {
 	};
 
 	const removeEkskulRow = (siswaId, index) => {
+		if (isWriteLocked) return;
 		setEkskulData((prev) => {
 			const list = prev[siswaId] || [];
 			const target = list[index];
@@ -229,6 +235,7 @@ export default function EkstrakurikulerPage() {
 	};
 
 	const updateEkskulField = (siswaId, index, field, value) => {
+		if (isWriteLocked) return;
 		setEkskulData((prev) => {
 			const list = [...(prev[siswaId] || [])];
 			const target = list[index];
@@ -244,20 +251,18 @@ export default function EkstrakurikulerPage() {
 				const matchedPreset = availablePresets.find(
 					(p) => p.nama_ekskul.toLowerCase() === value.toLowerCase()
 				);
-				if (matchedPreset) {
-					// Otomatis terapkan deskripsi standar kurikulum & predikat baku jika belum diisi
-					if (!currentItem.keterangan || currentItem.keterangan.trim() === '') {
-						currentItem.keterangan = matchedPreset.keterangan || '';
-					}
-					if (!currentItem.predikat) {
-						currentItem.predikat = 'Baik';
-					}
+				if (matchedPreset && (!currentItem.keterangan || currentItem.keterangan.trim() === '') && currentItem.predikat) {
+					currentItem.keterangan = matchedPreset.keterangan || '';
 				}
 			}
 			if (field === 'predikat' && value) {
 				// Jika predikat dipilih dan keterangan masih kosong, otomatis berikan template deskripsi
 				if (!currentItem.keterangan || currentItem.keterangan.trim() === '') {
-					currentItem.keterangan = getDefaultNarasiEkskul(currentItem.nama_ekskul, value) || '';
+					const matchedPreset = availablePresets.find(
+						(p) => p.nama_ekskul.toLowerCase() === (currentItem.nama_ekskul || '').toLowerCase()
+					);
+					currentItem.keterangan =
+						matchedPreset?.keterangan || getDefaultNarasiEkskul(currentItem.nama_ekskul, value) || '';
 				}
 			}
 			list[index] = currentItem;
@@ -327,12 +332,48 @@ export default function EkstrakurikulerPage() {
 				</div>
 				<button
 					onClick={handleSave}
-					disabled={saving || loading || students.length === 0}
-					className='px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
-					<Save className='w-4 h-4' />
-					<span>{saving ? 'Menyimpan...' : 'Simpan Pemetaan Ekskul'}</span>
+					disabled={saving || loading || students.length === 0 || isWriteLocked}
+					title={isWriteLocked ? `Terkunci (${lockStatus.lockedByName || 'Kurikulum'})` : 'Simpan Pemetaan Ekstrakurikuler'}
+					className='px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-2 cursor-pointer'>
+					{isWriteLocked ? <Lock className='w-4 h-4' /> : <Save className='w-4 h-4' />}
+					<span>{isWriteLocked ? 'Rombel Terkunci' : saving ? 'Menyimpan...' : 'Simpan Pemetaan Ekskul'}</span>
 				</button>
 			</div>
+
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah hanya dapat memantau data ekstrakurikuler siswa tanpa melakukan perubahan.
+						</p>
+					</div>
+				</div>
+			)}
+
+			{lockStatus.isLocked && (
+				<div className='p-4 bg-rose-50 border-3 border-rose-500 rounded-2xl shadow-[3px_3px_0px_0px_#f43f5e] flex items-center gap-3 text-rose-900'>
+					<div className='w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black text-rose-950 flex items-center gap-2'>
+							<span>STATUS ROMBEL: TERKUNCI</span>
+							<span className='px-2 py-0.5 text-[10px] font-black uppercase rounded bg-rose-200 text-rose-800 border border-rose-400'>
+								{lockStatus.isGlobal ? 'Kunci Global Kurikulum' : 'Kunci Wali Kelas'}
+							</span>
+						</div>
+						<p className='text-xs text-rose-800 font-medium mt-0.5'>
+							{lockStatus.isGlobal
+								? 'Pengisian nilai dan data ekstrakurikuler sedang dikunci terpusat oleh Kurikulum.'
+								: `Rombel ini sedang dikunci (${lockStatus.lockedByName || 'Wali Kelas'}). Pengubahan data dikunci untuk role non-Admin.`}
+						</p>
+					</div>
+				</div>
+			)}
 
 			{loading ? (
 				<div className='p-16 text-center bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-4'>
@@ -454,7 +495,8 @@ export default function EkstrakurikulerPage() {
 											</div>
 											<button
 												onClick={() => addEkskulRow(s.siswa_id)}
-												className='px-2.5 py-1 bg-yellow-200 hover:bg-yellow-300 text-black border border-black rounded-lg text-xs font-black flex items-center gap-1 shadow-[1px_1px_0px_0px_#000]'>
+												disabled={isWriteLocked}
+												className='px-2.5 py-1 bg-yellow-200 hover:bg-yellow-300 text-black border border-black rounded-lg text-xs font-black flex items-center gap-1 shadow-[1px_1px_0px_0px_#000] disabled:opacity-50 disabled:cursor-not-allowed'>
 												<Plus className='w-3 h-3' />
 												<span>Tambah Kegiatan</span>
 											</button>
@@ -469,6 +511,7 @@ export default function EkstrakurikulerPage() {
 												{list.map((item, eIdx) => {
 													const isMapel = item.is_mapel_ekskul || item.is_auto_synced || isEkskulMapel(item.nama_ekskul);
 													const isGraded = item.is_graded_by_guru || (item.nilai_angka !== undefined && item.nilai_angka !== null && item.nilai_angka !== '');
+													const isRowLocked = isMapel || isWriteLocked;
 
 													return (
 														<div
@@ -485,13 +528,13 @@ export default function EkstrakurikulerPage() {
 																<div className='relative'>
 																	<input
 																		type='text'
-																		list={isMapel ? undefined : 'ekskul-options'}
-																		disabled={isMapel}
+																		list={isRowLocked ? undefined : 'ekskul-options'}
+																		disabled={isRowLocked}
 																		placeholder='Pilih kegiatan ekstrakurikuler...'
 																		value={item.nama_ekskul}
 																		onChange={(e) => updateEkskulField(s.siswa_id, eIdx, 'nama_ekskul', e.target.value)}
 																		className={`w-full px-2.5 py-1.5 border-2 rounded-xl font-bold focus:outline-none transition-all ${
-																			isMapel
+																			isRowLocked
 																				? 'bg-purple-100/70 border-purple-400 text-purple-950 cursor-not-allowed shadow-xs'
 																				: 'bg-white border-black focus:bg-yellow-50'
 																		}`}
@@ -530,11 +573,11 @@ export default function EkstrakurikulerPage() {
 																<div className='relative'>
 																	<select
 																		value={item.predikat || ''}
-																		disabled={isMapel}
+																		disabled={isRowLocked}
 																		onChange={(e) => updateEkskulField(s.siswa_id, eIdx, 'predikat', e.target.value)}
-																		title={isMapel ? 'Nilai predikat terhubung langsung dari Guru Mapel (hanya pantauan)' : 'Pilih Predikat'}
+																		title={isMapel ? 'Nilai predikat terhubung langsung dari Guru Mapel (hanya pantauan)' : isWriteLocked ? 'Rombel dikunci' : 'Pilih Predikat'}
 																		className={`w-full px-2.5 py-1.5 border-2 rounded-xl font-bold focus:outline-none transition-all ${
-																			isMapel
+																			isRowLocked
 																				? 'bg-purple-50/70 border-purple-300 text-purple-950 cursor-not-allowed font-black'
 																				: 'bg-white border-black focus:bg-yellow-50 cursor-pointer'
 																		}`}>
@@ -544,12 +587,12 @@ export default function EkstrakurikulerPage() {
 																		<option value='Cukup'>Cukup</option>
 																		<option value='Kurang'>Kurang</option>
 																	</select>
-																	{isMapel && (
+																	{isRowLocked && (
 																		<Lock className='w-3 h-3 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none' />
 																	)}
 																</div>
 																<span className='text-[9px] font-bold text-gray-400 flex items-center gap-0.5'>
-																	{isMapel && <Lock className='w-2.5 h-2.5' />} Predikat
+																	{isRowLocked && <Lock className='w-2.5 h-2.5' />} Predikat
 																</span>
 															</div>
 
@@ -558,8 +601,8 @@ export default function EkstrakurikulerPage() {
 																<div className='relative'>
 																	<input
 																		type='text'
-																		readOnly={isMapel}
-																		disabled={isMapel}
+																		readOnly={isRowLocked}
+																		disabled={isRowLocked}
 																		placeholder={
 																			isMapel
 																				? isGraded
@@ -569,19 +612,19 @@ export default function EkstrakurikulerPage() {
 																		}
 																		value={item.keterangan || ''}
 																		onChange={(e) => updateEkskulField(s.siswa_id, eIdx, 'keterangan', e.target.value)}
-																		title={isMapel ? 'Deskripsi capaian disinkronkan dari Guru Mapel' : 'Keterangan capaian kegiatan'}
+																		title={isMapel ? 'Deskripsi capaian disinkronkan dari Guru Mapel' : isWriteLocked ? 'Rombel dikunci' : 'Keterangan capaian kegiatan'}
 																		className={`w-full px-2.5 py-1.5 border-2 rounded-xl font-medium focus:outline-none transition-all ${
-																			isMapel
+																			isRowLocked
 																				? 'bg-purple-50/70 border-purple-300 text-purple-950 cursor-not-allowed placeholder-gray-400'
 																				: 'bg-white border-black focus:bg-yellow-50'
 																		}`}
 																	/>
-																	{isMapel && (
+																	{isRowLocked && (
 																		<Lock className='w-3 h-3 absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none' />
 																	)}
 																</div>
 																<span className='text-[9px] font-bold text-gray-400 flex items-center gap-0.5'>
-																	{isMapel && <Lock className='w-2.5 h-2.5' />} Deskripsi Capaian
+																	{isRowLocked && <Lock className='w-2.5 h-2.5' />} Deskripsi Capaian
 																</span>
 															</div>
 
@@ -590,10 +633,10 @@ export default function EkstrakurikulerPage() {
 																<button
 																	type='button'
 																	onClick={() => removeEkskulRow(s.siswa_id, eIdx)}
-																	disabled={isMapel}
-																	title={isMapel ? 'Mapel ekstrakurikuler wajib tidak dapat dihapus' : 'Hapus Baris'}
+																	disabled={isRowLocked}
+																	title={isMapel ? 'Mapel ekstrakurikuler wajib tidak dapat dihapus' : isWriteLocked ? 'Rombel dikunci' : 'Hapus Baris'}
 																	className={`p-1.5 border rounded-lg transition-all ${
-																		isMapel
+																		isRowLocked
 																			? 'bg-gray-100 text-gray-300 border-gray-200 cursor-not-allowed'
 																			: 'bg-rose-100 hover:bg-rose-200 text-rose-900 border-black shadow-[1px_1px_0px_#000] cursor-pointer'
 																	}`}>

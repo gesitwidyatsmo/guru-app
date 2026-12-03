@@ -30,7 +30,9 @@ export default function ERaporDashboard() {
 	const isWaliKelas = auth?.isWaliKelas || false;
 	const isPrivileged = auth?.isPrivileged || false;
 
-	const { tahunAjarAktif, semesterAktif } = useAcademic();
+	const { tahunAjar, semester, tahunAjarAktif, semesterAktif } = useAcademic();
+	const selectedTahunAjar = tahunAjar || tahunAjarAktif;
+	const selectedSemester = semester || semesterAktif;
 
 	const [stats, setStats] = useState(null);
 	const [loading, setLoading] = useState(true);
@@ -39,8 +41,8 @@ export default function ERaporDashboard() {
 		async function fetchStats() {
 			try {
 				const params = new URLSearchParams();
-				if (tahunAjarAktif) params.set('tahun_ajaran', tahunAjarAktif);
-				if (semesterAktif) params.set('semester', String(semesterAktif));
+				if (selectedTahunAjar) params.set('tahun_ajaran', selectedTahunAjar);
+				if (selectedSemester) params.set('semester', String(selectedSemester));
 				const resStats = await fetch(`/api/erapor/dashboard?${params.toString()}`);
 				if (resStats.ok) {
 					const dataS = await resStats.json();
@@ -54,7 +56,7 @@ export default function ERaporDashboard() {
 		}
 		setLoading(true);
 		fetchStats();
-	}, [tahunAjarAktif, semesterAktif]);
+	}, [selectedTahunAjar, selectedSemester]);
 
 	const kbmProgress = stats?.guru_kbm_progress || [];
 	const waliInfo = stats?.wali_kelas_info;
@@ -494,7 +496,7 @@ export default function ERaporDashboard() {
 										<h3 className='text-lg sm:text-xl font-black text-white flex items-center gap-2'>
 											<span>Zona Wali Kelas</span>
 											<span className='px-2.5 py-0.5 bg-yellow-300 text-black border border-black rounded-lg text-xs font-black shadow-[1.5px_1.5px_0px_#000]'>
-												{waliInfo?.nama_kelas || 'IX.G'}
+												{waliInfo?.nama_kelas || '-'}
 											</span>
 										</h3>
 										<p className='text-xs font-medium text-teal-100'>
@@ -511,13 +513,13 @@ export default function ERaporDashboard() {
 							<div className='p-5 sm:p-6 space-y-5'>
 								<div className='space-y-2.5'>
 									<span className='text-xs font-black uppercase tracking-wider text-gray-700'>
-										Status Kesiapan Rombel {waliInfo?.nama_kelas || 'IX.G'}:
+										Status Kesiapan Rombel {waliInfo?.nama_kelas || '-'}:
 									</span>
 
 									<div className='grid grid-cols-2 gap-3 text-xs'>
 										<div className='p-3 bg-gray-50 border-2 border-black rounded-xl space-y-1'>
 											<span className='text-gray-500 font-bold block text-[11px]'>Total Siswa Binaan</span>
-											<span className='text-xl font-black text-black'>{waliInfo?.total_siswa || 28} Siswa</span>
+											<span className='text-xl font-black text-black'>{waliInfo?.total_siswa ?? 0} Siswa</span>
 											<span className='text-[10px] text-gray-500 block font-medium'>Status: Aktif</span>
 										</div>
 
@@ -624,7 +626,7 @@ export default function ERaporDashboard() {
 						</div>
 
 						<div className='p-4 bg-teal-50 border-t-2 border-black text-xs text-gray-700 font-medium flex items-center justify-between'>
-							<span>Kelas Binaan: <strong>{waliInfo?.nama_kelas || 'IX.G'}</strong></span>
+							<span>Kelas Binaan: <strong>{waliInfo?.nama_kelas || '-'}</strong></span>
 							<span>Status: <strong>Siap Dicetak Setelah Semua Mapel Selesai</strong></span>
 						</div>
 					</div>

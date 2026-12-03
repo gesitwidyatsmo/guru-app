@@ -19,17 +19,22 @@ import {
 	CheckCircle2,
 } from 'lucide-react';
 import { useERaporAuth } from '../ERaporLayoutClient';
+import { useAcademic } from '@/context/AcademicContext';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
+import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 
 export default function ERaporJuaraPage() {
 	const auth = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+
 	const [activeTab, setActiveTab] = useState('kelas'); // 'kelas' | 'umum'
 	const [loading, setLoading] = useState(true);
 
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
 	const [schoolProfile, setSchoolProfile] = useState(DEFAULT_PROFIL_SEKOLAH);
+	const [periodSettings, setPeriodSettings] = useState({});
 	const [juaraData, setJuaraData] = useState(null);
 
 	const [selectedKelas, setSelectedKelas] = useState('');
@@ -40,37 +45,53 @@ export default function ERaporJuaraPage() {
 	const loadData = useCallback(async () => {
 		try {
 			setLoading(true);
-			const [resTahun, resJuara, pProfile] = await Promise.all([
-				fetch('/api/tahun-ajar'),
+			const [resJuara, pProfile, resEraporSettings] = await Promise.all([
 				fetch(`/api/erapor/juara?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
+				fetch(`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`).catch(() => null),
 			]);
 
-			if (pProfile) setSchoolProfile(pProfile);
+			const eraporSettings = resEraporSettings && resEraporSettings.ok ? await resEraporSettings.json().catch(() => ({})) : {};
+			setPeriodSettings(eraporSettings || {});
+			const resolvedMeta = resolveTitimangsaForPeriod({
+				tahunAjaran,
+				semester,
+				periodeMap: eraporSettings?.periode_map || {},
+				setRapor: eraporSettings || {},
+				profil: pProfile || {},
+			});
+			setSchoolProfile({
+				...(pProfile || DEFAULT_PROFIL_SEKOLAH),
+				...(eraporSettings?.tempat_rapor || resolvedMeta.tempatRapor
+					? { tempat_rapor: resolvedMeta.tempatRapor || eraporSettings.tempat_rapor }
+					: {}),
+				...(eraporSettings?.tanggal_rapor_ganjil ? { tanggal_rapor_ganjil: eraporSettings.tanggal_rapor_ganjil } : {}),
+				...(eraporSettings?.tanggal_rapor_genap ? { tanggal_rapor_genap: eraporSettings.tanggal_rapor_genap } : {}),
+				...(resolvedMeta.namaKepsek || eraporSettings?.nama_kepsek
+					? { nama_kepsek: resolvedMeta.namaKepsek || eraporSettings.nama_kepsek }
+					: {}),
+				...(resolvedMeta.nipKepsek || eraporSettings?.nip_kepsek
+					? { nip_kepsek: resolvedMeta.nipKepsek || eraporSettings.nip_kepsek }
+					: {}),
+			});
 
-			if (resTahun.ok) {
-				const tData = await resTahun.json();
-				const aktif = tData.find((t) => t.is_aktif) || tData[0];
-				if (aktif && (!tahunAjaran || tahunAjaran === '2026/2027')) {
-					setTahunAjaran(aktif.nama || '2026/2027');
-					setSemester(aktif.semester || 1);
-				}
+			if (!resJuara.ok) {
+				const errJson = await resJuara.json().catch(() => ({}));
+				throw new Error(errJson.error || 'Gagal memuat rekapitulasi juara kelas & umum.');
 			}
 
-			if (resJuara.ok) {
-				const jData = await resJuara.json();
-				setJuaraData(jData);
-				if (jData?.kelas_list?.length > 0 && !selectedKelas) {
-					setSelectedKelas(jData.kelas_list[0].nama_kelas);
-				}
+			const jData = await resJuara.json();
+			setJuaraData(jData);
+			if (jData?.kelas_list?.length > 0) {
+				setSelectedKelas((prev) => prev || jData.kelas_list[0].nama_kelas);
 			}
 		} catch (err) {
 			console.error('Error load data juara:', err);
-			Swal.fire('Error', 'Gagal memuat rekapitulasi juara kelas & umum.', 'error');
+			Swal.fire('Error', err.message || 'Gagal memuat rekapitulasi juara kelas & umum.', 'error');
 		} finally {
 			setLoading(false);
 		}
-	}, [tahunAjaran, semester, selectedKelas]);
+	}, [tahunAjaran, semester]);
 
 	useEffect(() => {
 		loadData();
@@ -107,11 +128,7 @@ export default function ERaporJuaraPage() {
 
 	// Top 3 Kelas Terpilih
 	const top3Kelas = useMemo(() => {
-		if (selectedKelas === 'ALL') {
-			const firstK = Object.keys(juaraKelasMap)[0];
-			return (juaraKelasMap[firstK] || []).slice(0, 3);
-		}
-		if (!selectedKelas || !juaraKelasMap[selectedKelas]) return [];
+		if (!selectedKelas || selectedKelas === 'ALL' || !juaraKelasMap[selectedKelas]) return [];
 		return (juaraKelasMap[selectedKelas] || []).slice(0, 3);
 	}, [selectedKelas, juaraKelasMap]);
 
@@ -137,6 +154,17 @@ export default function ERaporJuaraPage() {
 	// HANDLER CETAK PIAGAM
 	// -------------------------------------------------------------
 
+	const tanggalPiagamPeriode = useMemo(() => {
+		const resolved = resolveTitimangsaForPeriod({
+			tahunAjaran,
+			semester,
+			periodeMap: periodSettings?.periode_map || {},
+			setRapor: periodSettings || {},
+			profil: schoolProfile || {},
+		});
+		return resolved.tanggalRapor;
+	}, [periodSettings, schoolProfile, semester, tahunAjaran]);
+
 	// 1. Cetak Piagam Single Siswa
 	const handleCetakPiagamSingle = (siswa, defaultLabel) => {
 		try {
@@ -149,7 +177,7 @@ export default function ERaporJuaraPage() {
 				tahunAjaran,
 				semester,
 				schoolProfile,
-				tanggalPiagam: schoolProfile.tanggal_rapor_ganjil || '20 Desember 2026',
+				tanggalPiagam: tanggalPiagamPeriode,
 				waliKelasName: siswa.wali_kelas,
 				waliKelasNip: siswa.nip_wali,
 				rataRata: siswa.rata_rata,
@@ -168,6 +196,14 @@ export default function ERaporJuaraPage() {
 
 	// 2. Cetak Piagam Juara 1, 2, 3 untuk Kelas yang Aktif (Batch 3 Siswa)
 	const handleCetakPiagamTop3Kelas = () => {
+		if (!selectedKelas || selectedKelas === 'ALL') {
+			Swal.fire(
+				'Pilih Rombel Spesifik',
+				'Silakan pilih satu kelas terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)" untuk mencetak seluruh rombel.',
+				'info'
+			);
+			return;
+		}
 		if (top3Kelas.length === 0) {
 			Swal.fire('Perhatian', 'Belum ada data nilai di kelas ini.', 'warning');
 			return;
@@ -188,7 +224,7 @@ export default function ERaporJuaraPage() {
 				schoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: schoolProfile.tanggal_rapor_ganjil || '20 Desember 2026',
+				tanggalPiagam: tanggalPiagamPeriode,
 				batchTitle: `Piagam_Top3_Kelas_${selectedKelas}`,
 			});
 
@@ -226,7 +262,7 @@ export default function ERaporJuaraPage() {
 				schoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: schoolProfile.tanggal_rapor_ganjil || '20 Desember 2026',
+				tanggalPiagam: tanggalPiagamPeriode,
 				batchTitle: `Piagam_Semua_Juara_Kelas_${tahunAjaran.replace('/', '-')}`,
 			});
 
@@ -256,6 +292,7 @@ export default function ERaporJuaraPage() {
 				juaraLabel: s.juara_label || `JUARA UMUM ${labelTingkat}`,
 				kelas: s.kelas,
 				waliKelasName: s.wali_kelas,
+				waliKelasNip: s.nip_wali,
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
@@ -264,7 +301,7 @@ export default function ERaporJuaraPage() {
 				schoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: schoolProfile.tanggal_rapor_ganjil || '20 Desember 2026',
+				tanggalPiagam: tanggalPiagamPeriode,
 				batchTitle: `Piagam_Juara_Umum_${labelTingkat.replace(/\s+/g, '_')}`,
 			});
 
@@ -386,9 +423,19 @@ export default function ERaporJuaraPage() {
 						<>
 							<button
 								onClick={handleCetakPiagamTop3Kelas}
-								className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+								disabled={!selectedKelas || selectedKelas === 'ALL' || top3Kelas.length === 0}
+								title={
+									selectedKelas === 'ALL'
+										? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)"'
+										: 'Cetak Piagam Top 3 untuk kelas terpilih'
+								}
+								className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 								<Printer className='w-3.5 h-3.5' />
-								<span>Cetak Piagam Juara 1-3 ({selectedKelas})</span>
+								<span>
+									{selectedKelas === 'ALL' || !selectedKelas
+										? 'Cetak Top 3 (Pilih 1 Rombel)'
+										: `Cetak Piagam Juara 1-3 (${selectedKelas})`}
+								</span>
 							</button>
 							<button
 								onClick={handleCetakSemuaJuaraKelas}

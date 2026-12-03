@@ -21,8 +21,10 @@ import {
 	SlidersHorizontal,
 	Eye,
 	CheckCircle,
+	CalendarCheck2,
 } from 'lucide-react';
 import ModalEditBiodataSiswa from '@/app/components/ModalEditBiodataSiswa';
+import ModalMassalDiterimaSiswa from '@/app/components/ModalMassalDiterimaSiswa';
 
 export default function WaliKelasBiodataPage() {
 	const router = useRouter();
@@ -41,6 +43,7 @@ export default function WaliKelasBiodataPage() {
 	const [isModalOpen, setIsModalOpen] = useState(false);
 	const [isCreateMode, setIsCreateMode] = useState(false);
 	const [selectedSiswa, setSelectedSiswa] = useState(null);
+	const [isMassalDiterimaOpen, setIsMassalDiterimaOpen] = useState(false);
 
 	const fetchHubData = useCallback(async () => {
 		try {
@@ -220,9 +223,12 @@ export default function WaliKelasBiodataPage() {
 			'Tempat Lahir': s.tempat_lahir || '',
 			'Tanggal Lahir': s.tanggal_lahir ? String(s.tanggal_lahir).substring(0, 10) : '',
 			Agama: s.agama || 'Islam',
+			'Status dalam Keluarga': s.status_dalam_keluarga || 'Anak Kandung',
 			'Anak Ke': s.anak_ke || '',
 			'Jumlah Saudara': s.jumlah_saudara !== null && s.jumlah_saudara !== undefined ? s.jumlah_saudara : '',
 			'Sekolah Asal': s.sekolah_asal || '',
+			'Diterima di Kelas': s.diterima_di_kelas || '',
+			'Tanggal Diterima': s.diterima_pada_tanggal ? String(s.diterima_pada_tanggal).substring(0, 10) : '',
 			'Alamat Jalan': s.alamat || '',
 			RT: s.rt || '',
 			RW: s.rw || '',
@@ -238,9 +244,13 @@ export default function WaliKelasBiodataPage() {
 			'Nama Ibu': s.nama_ibu || '',
 			'Pendidikan Ibu': s.pendidikan_ibu || '',
 			'Pekerjaan Ibu': s.pekerjaan_ibu || '',
+			'Alamat Orang Tua': s.alamat_orang_tua || '',
+			'Telp Orang Tua': s.telepon_orang_tua || '',
 			'Nama Wali': s.nama_wali || '',
 			'Pendidikan Wali': s.pendidikan_wali || '',
 			'Pekerjaan Wali': s.pekerjaan_wali || '',
+			'Alamat Wali': s.alamat_wali || '',
+			'Telp Wali': s.telepon_wali || '',
 		}));
 
 		const worksheet = XLSX.utils.json_to_sheet(dataToExport);
@@ -305,6 +315,12 @@ export default function WaliKelasBiodataPage() {
 					</div>
 
 					<div className='flex flex-wrap items-center gap-2.5'>
+						<button
+							onClick={() => setIsMassalDiterimaOpen(true)}
+							className='px-3.5 py-2.5 bg-emerald-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+							<CalendarCheck2 className='w-4 h-4' />
+							<span>Isi Massal Diterima</span>
+						</button>
 						<button
 							onClick={handleExportExcel}
 							className='px-3.5 py-2.5 bg-white text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5'>
@@ -708,6 +724,16 @@ export default function WaliKelasBiodataPage() {
 					initialData={selectedSiswa}
 					defaultKelas={kelas?.nama_kelas || ''}
 					isCreate={isCreateMode}
+				/>
+
+				{/* MODAL ISI MASSAL DATA DITERIMA */}
+				<ModalMassalDiterimaSiswa
+					isOpen={isMassalDiterimaOpen}
+					onClose={() => setIsMassalDiterimaOpen(false)}
+					onSuccess={fetchHubData}
+					defaultKelas={kelas?.nama_kelas || ''}
+					students={allStudents}
+					lockKelas={true}
 				/>
 			</div>
 		</div>

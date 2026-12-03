@@ -7,6 +7,7 @@ import Loader from '../../components/loading';
 import Swal from 'sweetalert2';
 import * as XLSX from 'xlsx';
 import { useAdminAuth } from '../AdminLayoutClient';
+import ModalMassalDiterimaSiswa from '../../components/ModalMassalDiterimaSiswa';
 
 function AdminSiswaContent() {
 	const searchParams = useSearchParams();
@@ -38,17 +39,23 @@ function AdminSiswaContent() {
 
 	const [formData, setFormData] = useState({
 		nis: '',
+		nisn: '',
 		nama_lengkap: '',
 		kelas: '',
 		jenis_kelamin: 'Laki-laki',
 		status: 'Aktif',
+		diterima_di_kelas: '',
+		diterima_pada_tanggal: '',
 	});
 
-	// Modals: Import Excel
+	// Modals: Import Excel & Isi Massal Diterima
 	const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 	const [importTargetKelas, setImportTargetKelas] = useState('');
+	const [importDiterimaKelas, setImportDiterimaKelas] = useState('');
+	const [importDiterimaTanggal, setImportDiterimaTanggal] = useState('');
 	const [importFile, setImportFile] = useState(null);
 	const [isImporting, setIsImporting] = useState(false);
+	const [isMassalDiterimaOpen, setIsMassalDiterimaOpen] = useState(false);
 
 	const loadData = async () => {
 		try {
@@ -118,15 +125,18 @@ function AdminSiswaContent() {
 	// Modal Handlers
 	const openCreateModal = () => {
 		if (isReadOnly) return;
+		const defaultKls = filterKelas !== 'all' ? filterKelas : (kelasList[0]?.kelas || '');
 		setIsEditMode(false);
 		setEditId(null);
 		setFormData({
 			nis: '',
 			nisn: '',
 			nama_lengkap: '',
-			kelas: filterKelas !== 'all' ? filterKelas : (kelasList[0]?.kelas || ''),
+			kelas: defaultKls,
 			jenis_kelamin: 'Laki-laki',
 			status: 'Aktif',
+			diterima_di_kelas: defaultKls,
+			diterima_pada_tanggal: '',
 		});
 		setIsModalOpen(true);
 	};
@@ -142,6 +152,8 @@ function AdminSiswaContent() {
 			kelas: item.kelas || '',
 			jenis_kelamin: item.jenis_kelamin || 'Laki-laki',
 			status: item.status || 'Aktif',
+			diterima_di_kelas: item.diterima_di_kelas || '',
+			diterima_pada_tanggal: item.diterima_pada_tanggal ? String(item.diterima_pada_tanggal).substring(0, 10) : '',
 		});
 		setIsModalOpen(true);
 	};
@@ -270,10 +282,12 @@ function AdminSiswaContent() {
 			Kelas: s.kelas,
 			'Jenis Kelamin': s.jenis_kelamin,
 			Status: s.status,
+			'Diterima di Kelas': s.diterima_di_kelas || '-',
+			'Tanggal Diterima': s.diterima_pada_tanggal ? String(s.diterima_pada_tanggal).substring(0, 10) : '-',
 		}));
 
 		const ws = XLSX.utils.json_to_sheet(exportRows);
-		ws['!cols'] = [{ wch: 6 }, { wch: 16 }, { wch: 32 }, { wch: 14 }, { wch: 16 }, { wch: 14 }];
+		ws['!cols'] = [{ wch: 6 }, { wch: 16 }, { wch: 32 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 18 }];
 		const wb = XLSX.utils.book_new();
 		XLSX.utils.book_append_sheet(wb, ws, 'Data_Siswa');
 
@@ -285,12 +299,12 @@ function AdminSiswaContent() {
 	// Download template import Excel
 	const handleDownloadTemplate = () => {
 		const sampleData = [
-			{ 'NIS': '1001', 'Nama Lengkap': 'Ahmad Fauzi', 'Jenis Kelamin': 'Laki-laki' },
-			{ 'NIS': '1002', 'Nama Lengkap': 'Siti Aisyah', 'Jenis Kelamin': 'Perempuan' },
-			{ 'NIS': '1003', 'Nama Lengkap': 'Budi Santoso', 'Jenis Kelamin': 'Laki-laki' },
+			{ 'NIS': '1001', 'Nama Lengkap': 'Ahmad Fauzi', 'Jenis Kelamin': 'Laki-laki', 'Diterima di Kelas': 'VII.A', 'Tanggal Diterima': '2026-07-13' },
+			{ 'NIS': '1002', 'Nama Lengkap': 'Siti Aisyah', 'Jenis Kelamin': 'Perempuan', 'Diterima di Kelas': 'VII.A', 'Tanggal Diterima': '2026-07-13' },
+			{ 'NIS': '1003', 'Nama Lengkap': 'Budi Santoso (Contoh Pindahan)', 'Jenis Kelamin': 'Laki-laki', 'Diterima di Kelas': 'VIII.B', 'Tanggal Diterima': '2026-01-05' },
 		];
 		const ws = XLSX.utils.json_to_sheet(sampleData);
-		ws['!cols'] = [{ wch: 14 }, { wch: 30 }, { wch: 16 }];
+		ws['!cols'] = [{ wch: 14 }, { wch: 32 }, { wch: 16 }, { wch: 20 }, { wch: 18 }];
 		const wb = XLSX.utils.book_new();
 		XLSX.utils.book_append_sheet(wb, ws, 'Template_Siswa');
 		XLSX.writeFile(wb, 'Template_Import_Siswa.xlsx');
@@ -313,6 +327,12 @@ function AdminSiswaContent() {
 			const formDataPayload = new FormData();
 			formDataPayload.append('file', importFile);
 			formDataPayload.append('kelas_target', importTargetKelas);
+			if (importDiterimaKelas.trim()) {
+				formDataPayload.append('diterima_di_kelas_default', importDiterimaKelas.trim());
+			}
+			if (importDiterimaTanggal) {
+				formDataPayload.append('diterima_pada_tanggal_default', importDiterimaTanggal);
+			}
 
 			const res = await fetch('/api/siswa', {
 				method: 'POST',
@@ -333,6 +353,8 @@ function AdminSiswaContent() {
 
 			setIsImportModalOpen(false);
 			setImportFile(null);
+			setImportDiterimaKelas('');
+			setImportDiterimaTanggal('');
 			loadData();
 		} catch (err) {
 			Swal.fire('Gagal Import', err.message, 'error');
@@ -382,8 +404,19 @@ function AdminSiswaContent() {
 					{!isReadOnly && (
 						<>
 							<button
+								onClick={() => setIsMassalDiterimaOpen(true)}
+								className='neo-btn-outline flex items-center justify-center gap-2 text-xs sm:text-sm !py-2.5 !px-4 bg-emerald-200 flex-1 sm:flex-none'
+								title='Isi tanggal & kelas diterima serentak per rombel tanpa menimpa siswa pindahan'>
+								<span>📅</span>
+								<span>Isi Massal Diterima</span>
+							</button>
+
+							<button
 								onClick={() => {
-									setImportTargetKelas(filterKelas !== 'all' ? filterKelas : (kelasList[0]?.kelas || ''));
+									const defaultTarget = filterKelas !== 'all' ? filterKelas : (kelasList[0]?.kelas || '');
+									setImportTargetKelas(defaultTarget);
+									setImportDiterimaKelas(defaultTarget);
+									setImportDiterimaTanggal('');
 									setIsImportModalOpen(true);
 								}}
 								className='neo-btn-outline flex items-center justify-center gap-2 text-xs sm:text-sm !py-2.5 !px-4 bg-yellow-100 flex-1 sm:flex-none'>
@@ -783,6 +816,40 @@ function AdminSiswaContent() {
 								</div>
 							</div>
 
+							<div className='p-3.5 bg-emerald-50 border-2 border-black rounded-xl space-y-2.5'>
+								<p className='text-xs font-black uppercase text-black'>
+									Diterima di Sekolah Ini (Lembar Biodata Rapor)
+								</p>
+								<div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+									<div>
+										<label className='block text-[11px] font-black uppercase text-black mb-1'>
+											Diterima di Kelas
+										</label>
+										<input
+											type='text'
+											placeholder='Contoh: VII.A / VIII.B (kosongkan = -)'
+											value={formData.diterima_di_kelas}
+											onChange={(e) => setFormData({ ...formData, diterima_di_kelas: e.target.value })}
+											className='neo-input text-sm bg-white font-bold'
+										/>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black uppercase text-black mb-1'>
+											Tanggal Diterima
+										</label>
+										<input
+											type='date'
+											value={formData.diterima_pada_tanggal}
+											onChange={(e) => setFormData({ ...formData, diterima_pada_tanggal: e.target.value })}
+											className='neo-input text-sm bg-white font-bold'
+										/>
+									</div>
+								</div>
+								<p className='text-[10px] font-medium text-gray-600'>
+									Untuk siswa pindahan, isi kelas &amp; tanggal sesuai surat pindah agar terpisah dari rekan sekelasnya.
+								</p>
+							</div>
+
 							<div className='pt-4 border-t-2 border-black/10 flex justify-end gap-3'>
 								<button
 									type='button'
@@ -806,9 +873,9 @@ function AdminSiswaContent() {
 			{/* Modal Import Excel */}
 			{isImportModalOpen && (
 				<div className='fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150'>
-					<div className='bg-white border-3 border-black rounded-2xl w-full max-w-lg shadow-[8px_8px_0px_0px_#0D0D0D] overflow-hidden'>
+					<div className='bg-white border-3 border-black rounded-2xl w-full max-w-lg shadow-[8px_8px_0px_0px_#0D0D0D] overflow-hidden max-h-[92vh] flex flex-col'>
 						{/* Header Modal */}
-						<div className='bg-yellow-300 border-b-2 border-black p-5 flex items-center justify-between'>
+						<div className='bg-yellow-300 border-b-2 border-black p-5 flex items-center justify-between shrink-0'>
 							<h3 className='font-black text-lg text-black uppercase tracking-tight flex items-center gap-2'>
 								<span>📊</span>
 								<span>Import Data Siswa via Excel</span>
@@ -821,11 +888,11 @@ function AdminSiswaContent() {
 						</div>
 
 						{/* Form Content */}
-						<form onSubmit={handleImportSubmit} className='p-6 space-y-4'>
+						<form onSubmit={handleImportSubmit} className='p-6 space-y-4 overflow-y-auto'>
 							<div className='bg-yellow-50 border-2 border-black rounded-xl p-4 space-y-2'>
 								<p className='text-xs font-black uppercase text-black'>Format Kolom Spreadsheet:</p>
 								<p className='text-xs text-gray-700 leading-relaxed font-medium'>
-									Pastikan file Excel memiliki kolom: <b>NIS</b>, <b>Nama Lengkap</b>, dan opsional <b>Jenis Kelamin</b>.
+									Pastikan file Excel memiliki kolom: <b>NIS</b>, <b>Nama Lengkap</b>, dan opsional <b>Jenis Kelamin</b>, <b>Diterima di Kelas</b>, <b>Tanggal Diterima</b>.
 								</p>
 								<button
 									type='button'
@@ -852,6 +919,35 @@ function AdminSiswaContent() {
 										</option>
 									))}
 								</select>
+							</div>
+
+							<div className='grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-emerald-50 border-2 border-black rounded-xl'>
+								<div>
+									<label className='block text-[11px] font-black uppercase text-black mb-1'>
+										Default Diterima di Kelas
+									</label>
+									<input
+										type='text'
+										placeholder='Opsional (misal: VII.A)'
+										value={importDiterimaKelas}
+										onChange={(e) => setImportDiterimaKelas(e.target.value)}
+										className='neo-input text-xs sm:text-sm bg-white font-bold'
+									/>
+								</div>
+								<div>
+									<label className='block text-[11px] font-black uppercase text-black mb-1'>
+										Default Tanggal Diterima
+									</label>
+									<input
+										type='date'
+										value={importDiterimaTanggal}
+										onChange={(e) => setImportDiterimaTanggal(e.target.value)}
+										className='neo-input text-xs sm:text-sm bg-white font-bold'
+									/>
+								</div>
+								<p className='sm:col-span-2 text-[10px] font-medium text-gray-600'>
+									Dipakai hanya jika baris di Excel tidak mengisi kolom Diterima di Kelas / Tanggal Diterima sendiri.
+								</p>
 							</div>
 
 							<div>
@@ -886,6 +982,17 @@ function AdminSiswaContent() {
 					</div>
 				</div>
 			)}
+
+			{/* Modal Isi Massal Data Diterima Siswa */}
+			<ModalMassalDiterimaSiswa
+				isOpen={isMassalDiterimaOpen}
+				onClose={() => setIsMassalDiterimaOpen(false)}
+				onSuccess={loadData}
+				kelasList={kelasList}
+				defaultKelas={filterKelas !== 'all' ? filterKelas : ''}
+				students={siswaList}
+				lockKelas={false}
+			/>
 		</div>
 	);
 }

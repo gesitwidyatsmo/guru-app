@@ -95,7 +95,8 @@ function drawHeader(doc, school, width) {
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(7.5);
 	doc.setTextColor(71, 85, 105);
-	const subText = `${school.alamat || 'Jl. Perintis Desa Kuala Gading, Batang Cenaku, Inhu, Riau'} • NPSN: ${school.npsn || '69953165'} • Akreditasi: ${school.akreditasi || 'A'}`;
+	const alamatTeks = school.alamat || school.alamat_sekolah || DEFAULT_PROFIL_SEKOLAH.alamat;
+	const subText = `${alamatTeks} • NPSN: ${school.npsn || '69953165'} • Akreditasi: ${school.akreditasi || 'A'}`;
 	doc.text(subText, centerX, 33, { align: 'center' });
 
 	// Garis pemisah ornamen emas ganda
@@ -107,6 +108,93 @@ function drawHeader(doc, school, width) {
 }
 
 /**
+ * Menormalkan nomor identitas pegawai/guru (NIP/NIY/NPY/NUPTK/NRG) tanpa memaksakan awalan NIP.
+ * @param {string} rawId
+ * @param {string} defaultPrefix
+ * @returns {string}
+ */
+export function formatIdentityNumber(rawId, defaultPrefix = 'NIP.') {
+	const cleaned = String(rawId ?? '').trim();
+	if (!cleaned || cleaned === '-') return '';
+	if (/^(NIP|NIY|NPY|NUPTK|NRG)\b/i.test(cleaned)) {
+		return cleaned;
+	}
+	return `${defaultPrefix} ${cleaned}`;
+}
+
+/**
+ * Menyelesaikan seluruh metadata piagam & penanda tangan secara konsisten untuk Semester 1 maupun 2.
+ * @param {Object} data
+ * @returns {Object}
+ */
+export function resolvePiagamMeta(data = {}) {
+	const school = { ...DEFAULT_PROFIL_SEKOLAH, ...(data.schoolProfile || {}) };
+	const siswa = data.siswa || {};
+	const juaraLabel = String(data.juaraLabel || 'JUARA KELAS').toUpperCase();
+	const kategoriLabel = data.kategori || 'Hasil Belajar Akademik (E-Rapor)';
+	const kelas = data.kelas || siswa.kelas || '-';
+	const tahunAjar = data.tahunAjaran || '2026/2027';
+	const semester = String(data.semester ?? '1');
+
+	const yearParts = String(tahunAjar)
+		.split('/')
+		.map((x) => parseInt(x.trim(), 10))
+		.filter((n) => !Number.isNaN(n));
+	const y1 = yearParts[0] || new Date().getFullYear();
+	const y2 = yearParts[1] || y1 + 1;
+	const defaultTanggal = semester === '2' ? `26 Juni ${y2}` : `20 Desember ${y1}`;
+	const configuredTanggal =
+		semester === '2'
+			? school.tanggal_rapor_genap || school.tanggal_rapor
+			: school.tanggal_rapor_ganjil || school.tanggal_rapor;
+
+	const nomorPiagam = data.nomorPiagam || `421.3/SMPI-TB4/PP-RAPOR/${semester}/${tahunAjar.replace('/', '-')}`;
+	const tanggalPiagam =
+		(data.tanggalPiagam && String(data.tanggalPiagam).trim()) ||
+		(configuredTanggal && String(configuredTanggal).trim()) ||
+		defaultTanggal;
+	const tempatPiagam =
+		(school.tempat_rapor && String(school.tempat_rapor).trim()) ||
+		(data.tempatPiagam && String(data.tempatPiagam).trim()) ||
+		'Kuala Gading';
+	const namaKepsek = (school.nama_kepsek && String(school.nama_kepsek).trim()) || 'Kepala Sekolah';
+	const nipKepsek = formatIdentityNumber(school.nip_kepsek);
+	const waliKelasName = data.waliKelasName || siswa.wali_kelas || '';
+	const waliKelasNip = data.waliKelasNip || siswa.nip_wali || '';
+
+	const isPiagamUmum = juaraLabel.includes('UMUM');
+	const rawWakaName = String(data.wakaKurikulumName || school.nama_waka_kurikulum || '').trim();
+	const effectiveWakaName = rawWakaName && rawWakaName.toLowerCase() !== 'waka kurikulum' ? rawWakaName : '';
+	const leftTitle = isPiagamUmum ? 'Waka Kurikulum,' : 'Wali Kelas,';
+	const leftName = isPiagamUmum
+		? effectiveWakaName || '( ........................................ )'
+		: waliKelasName || '( ........................................ )';
+	const leftId = isPiagamUmum
+		? formatIdentityNumber(data.wakaKurikulumNip || school.nip_waka_kurikulum || '')
+		: formatIdentityNumber(waliKelasNip);
+
+	return {
+		school,
+		siswa,
+		juaraLabel,
+		kategoriLabel,
+		kelas,
+		tahunAjar,
+		semester,
+		nomorPiagam,
+		tanggalPiagam,
+		tempatPiagam,
+		namaKepsek,
+		nipKepsek,
+		waliKelasName,
+		waliKelasNip,
+		leftTitle,
+		leftName,
+		leftId,
+	};
+}
+
+/**
  * Menggambar sebuah Piagam pada dokumen jsPDF yang sedang aktif
  */
 export function drawSinglePiagam(doc, data = {}) {
@@ -114,20 +202,23 @@ export function drawSinglePiagam(doc, data = {}) {
 	const height = doc.internal.pageSize.getHeight();
 	const centerX = width / 2;
 
-	const school = { ...DEFAULT_PROFIL_SEKOLAH, ...(data.schoolProfile || {}) };
-	const siswa = data.siswa || {};
-	const juaraLabel = String(data.juaraLabel || 'JUARA KELAS').toUpperCase();
-	const kategoriLabel = data.kategori || 'Hasil Belajar Akademik (E-Rapor)';
-	const kelas = data.kelas || siswa.kelas || '-';
-	const tahunAjar = data.tahunAjaran || '2026/2027';
-	const semester = data.semester || '1';
-	const nomorPiagam = data.nomorPiagam || `421.3/SMPI-TB4/PP-RAPOR/${semester}/${tahunAjar.replace('/', '-')}`;
-	const tanggalPiagam = data.tanggalPiagam || school.tanggal_rapor_ganjil || '20 Desember 2026';
-	const tempatPiagam = school.tempat_rapor || 'Kuala Gading';
-	const namaKepsek = school.nama_kepsek || 'Mujib Kodar, S.Pd.I';
-	const nipKepsek = school.nip_kepsek && school.nip_kepsek !== '-' ? `NIP. ${school.nip_kepsek}` : 'NIY. 20160701001';
-	const waliKelasName = data.waliKelasName || siswa.wali_kelas || '';
-	const waliKelasNip = data.waliKelasNip || '';
+	const {
+		school,
+		siswa,
+		juaraLabel,
+		kategoriLabel,
+		kelas,
+		tahunAjar,
+		semester,
+		nomorPiagam,
+		tanggalPiagam,
+		tempatPiagam,
+		namaKepsek,
+		nipKepsek,
+		leftTitle,
+		leftName,
+		leftId,
+	} = resolvePiagamMeta(data);
 
 	// 1. Gambar Bingkai / Frame
 	drawCertificateBorder(doc, width, height);
@@ -218,11 +309,6 @@ export function drawSinglePiagam(doc, data = {}) {
 	const signY = 160;
 
 	// Sisi Kiri: Wali Kelas (jika piagam kelas) atau Waka Kurikulum (jika piagam umum)
-	const isPiagamUmum = juaraLabel.includes('UMUM');
-	const leftTitle = isPiagamUmum ? 'Waka Kurikulum,' : 'Wali Kelas,';
-	const leftName = isPiagamUmum ? (data.wakaKurikulumName || 'Waka Kurikulum') : (waliKelasName || 'Guru Wali Kelas');
-	const leftId = isPiagamUmum ? '' : (waliKelasNip ? `NIP. ${waliKelasNip}` : '');
-
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(9);
 	doc.setTextColor(15, 23, 42);
@@ -246,9 +332,11 @@ export function drawSinglePiagam(doc, data = {}) {
 
 	doc.setFont('helvetica', 'bold');
 	doc.text(namaKepsek, width - 55, signY + 28, { align: 'center' });
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(8);
-	doc.text(nipKepsek, width - 55, signY + 32, { align: 'center' });
+	if (nipKepsek) {
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(8);
+		doc.text(nipKepsek, width - 55, signY + 32, { align: 'center' });
+	}
 }
 
 /**

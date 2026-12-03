@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getMaintenanceStatus } from '@/lib/maintenanceMode';
+import { SESSION_TOKEN_COOKIE, signSessionToken, verifySessionToken } from '@/lib/sessionToken';
 
 export const config = {
 	matcher: [
@@ -43,7 +44,7 @@ export async function proxy(request) {
 		return NextResponse.next({ request });
 	}
 
-	const publicRoutes = [
+	const publicPrefixRoutes = [
 		'/pemeliharaan',
 		'/api/maintenance',
 		'/login',
@@ -51,39 +52,46 @@ export async function proxy(request) {
 		'/api/soal',
 		'/api/login',
 		'/api/logout',
-		'/api/kelas',
-		'/api/siswa',
 		'/berkas',
 		'/api/berkas',
-		'/api/settings',
 		'/api/app-icon',
 		'/offline',        // PWA: halaman fallback saat offline harus bisa diakses tanpa login
 		'/manifest.json',  // PWA: manifest harus selalu bisa diakses
 	];
-	const isPublicRoute = publicRoutes.some((route) => pathname.startsWith(route));
+	// Hanya endpoint GET persis ini yang dibuka untuk kebutuhan halaman publik (/soal & ikon sekolah);
+	// seluruh operasi tulis (POST/PUT/PATCH/DELETE) serta sub-route seperti /api/siswa/bulk-import
+	// dan /api/siswa/urutan wajib terautentikasi.
+	const publicExactGetRoutes = new Set([
+		'/api/kelas',
+		'/api/siswa',
+		'/api/settings',
+	]);
+	const isPublicRoute =
+		publicPrefixRoutes.some((route) => pathname === route || pathname.startsWith(`${route}/`)) ||
+		(request.method === 'GET' && publicExactGetRoutes.has(pathname));
 
 	let payload = null;
+	let verifiedFromSignedToken = false;
 
-	// Optimasi Supabase Auth & Egress: Gunakan cookie sesi lokal jika masih aktif & valid
-	const cookieUserId = request.cookies.get('user_id')?.value;
-	const cookieUserRole = request.cookies.get('user_role')?.value;
-	const rawCookieName = request.cookies.get('user_name')?.value;
+	// Optimasi Supabase Auth & Egress: Hanya gunakan sesi lokal dari cookie JWT HttpOnly tertandatangani
 	const hasValidSessionCookie = request.cookies.get('auth_session_valid')?.value === 'true';
+	const rawSessionToken = request.cookies.get(SESSION_TOKEN_COOKIE)?.value;
 
 	// Cek apakah ada cookie token Supabase yang aktif
 	const hasSupabaseCookie = request.cookies.getAll().some(
 		(c) => c.name.startsWith('sb-') && Boolean(c.value)
 	);
 
-	if (cookieUserId && cookieUserRole && hasValidSessionCookie && hasSupabaseCookie) {
-		// Sesi aktif & valid dari cookie — hemat kuota dengan tidak memanggil network Supabase Auth
-		payload = {
-			id: cookieUserId,
-			role: decodeURIComponent(cookieUserRole).trim(),
-			nama_lengkap: rawCookieName ? decodeURIComponent(rawCookieName) : '',
-		};
-	} else if (!isPublicRoute || pathname === '/login') {
-		// Hanya panggil Supabase Auth jika cookie belum lengkap atau expired
+	if (rawSessionToken && hasValidSessionCookie && hasSupabaseCookie) {
+		const verified = await verifySessionToken(rawSessionToken);
+		if (verified) {
+			payload = verified;
+			verifiedFromSignedToken = true;
+		}
+	}
+
+	if (!payload && (!isPublicRoute || pathname === '/login' || hasSupabaseCookie)) {
+		// Panggil Supabase Auth jika token tertandatangani belum ada, kedaluwarsa, atau gagal verifikasi
 		const {
 			data: { user },
 		} = await supabase.auth.getUser();
@@ -267,8 +275,30 @@ export async function proxy(request) {
 			finalResponse = NextResponse.redirect(new URL('/', request.url));
 		}
 	}
-	// Area kurikulum: bisa diakses oleh Kurikulum, Admin, dan Kepala Sekolah (monitoring)
-	else if (pathname.startsWith('/kurikulum') && payload?.role !== 'Kurikulum' && payload?.role !== 'Admin' && payload?.role !== 'Kepala Sekolah') {
+	// Area kurikulum: bisa diakses oleh Kurikulum, Admin, Kepala Sekolah (monitoring), dan Superadmin
+	else if (
+		pathname.startsWith('/kurikulum') &&
+		payload?.role !== 'Kurikulum' &&
+		payload?.role !== 'Admin' &&
+		payload?.role !== 'Kepala Sekolah' &&
+		payload?.role !== 'Superadmin'
+	) {
+		if (!payload) {
+			finalResponse = NextResponse.redirect(new URL('/login', request.url));
+		} else {
+			finalResponse = NextResponse.redirect(new URL('/', request.url));
+		}
+	}
+	// Area E-Rapor: khusus role akademik (Guru, Wali Kelas, Admin, Kurikulum, Kepala Sekolah, Superadmin)
+	else if (
+		pathname.startsWith('/erapor') &&
+		payload?.role !== 'Guru' &&
+		payload?.role !== 'Wali Kelas' &&
+		payload?.role !== 'Admin' &&
+		payload?.role !== 'Kurikulum' &&
+		payload?.role !== 'Kepala Sekolah' &&
+		payload?.role !== 'Superadmin'
+	) {
 		if (!payload) {
 			finalResponse = NextResponse.redirect(new URL('/login', request.url));
 		} else {
@@ -331,21 +361,47 @@ export async function proxy(request) {
 
 		attachUserCookies(finalResponse, payload);
 
+		const host = request.headers.get('host') || '';
+		const isLocalNetwork = /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host);
+		const secureCookie = !isLocalNetwork && process.env.NODE_ENV === 'production';
+
 		// Auto-renew auth_session_valid
 		const hasCustomSession = request.cookies.has('auth_session_valid');
 		if (!hasCustomSession) {
 			finalResponse.cookies.set('auth_session_valid', 'true', {
 				httpOnly: true,
-				secure: process.env.NODE_ENV === 'production',
+				secure: secureCookie,
 				sameSite: 'lax',
 				path: '/',
 				maxAge: 2 * 60 * 60, // 2 jam
 			});
 		}
+
+		// Issue / refresh signed HttpOnly session token apabila diverifikasi ulang dari Supabase
+		if (!verifiedFromSignedToken) {
+			const signedToken = await signSessionToken(payload, { maxAgeSeconds: 2 * 60 * 60 });
+			if (signedToken) {
+				finalResponse.cookies.set(SESSION_TOKEN_COOKIE, signedToken, {
+					httpOnly: true,
+					secure: secureCookie,
+					sameSite: 'lax',
+					path: '/',
+					maxAge: 2 * 60 * 60,
+				});
+			}
+		}
 	} 
-	// Route publik tanpa login
+	// Route publik tanpa login: bersihkan header x-user-* agar klien tidak bisa spoofing
 	else {
-		finalResponse = NextResponse.next({ request });
+		const sanitizedHeaders = new Headers(request.headers);
+		sanitizedHeaders.delete('x-user-role');
+		sanitizedHeaders.delete('x-user-id');
+		sanitizedHeaders.delete('x-user-name');
+		finalResponse = NextResponse.next({
+			request: {
+				headers: sanitizedHeaders,
+			},
+		});
 	}
 
 	// PENTING: Kembalikan semua cookie yang telah di-set atau dihapus oleh Supabase

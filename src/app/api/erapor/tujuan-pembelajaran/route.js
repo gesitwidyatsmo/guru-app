@@ -1,44 +1,72 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat, cleanTpDeskripsi } from '@/utils/erapor';
+import { extractTingkat, cleanTpDeskripsi, checkClassLock } from '@/utils/erapor';
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	requireERaporWriteAccess,
+} from '@/lib/eraporAuth';
+import { computeNextTpCode, fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
 
-async function getAuthInfo(request) {
-	let role = request.headers.get('x-user-role');
-	let userId = request.headers.get('x-user-id');
+async function checkTeacherMapelTingkat(supabase, { userId, mapelId, tingkatNum, tahunAjar = '', semester = null }) {
+	const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+		tahunAjar,
+		semester,
+		userId,
+		selectFields: 'kelas, mapel, tahun_ajar, semester',
+	});
+	const normalizeName = (v) => String(v || '').trim().toLowerCase();
+	const myCombined = [...kbmRows, ...jadwalRows];
+	const assignedPairs = new Set();
+	const myMapelNames = new Set();
+	const myTingkats = new Set();
 
-	if (!role || !userId) {
-		try {
-			const client = await createClient();
-			const {
-				data: { user },
-			} = await client.auth.getUser();
-			if (user) {
-				const { data: userProfile } = await supabaseAdmin
-					.from('users')
-					.select('id_user, role')
-					.eq('auth_id', user.id)
-					.maybeSingle();
-				if (userProfile) {
-					role = role || userProfile.role;
-					userId = userId || userProfile.id_user;
-				}
-			}
-		} catch (e) {
-			console.error('Error getting auth info:', e);
+	myCombined.forEach((r) => {
+		const mName = normalizeName(r.mapel);
+		const t = extractTingkat(r.kelas);
+		if (mName) myMapelNames.add(mName);
+		if (t) myTingkats.add(t);
+		if (mName && t) assignedPairs.add(`${mName}::${t}`);
+	});
+
+	if (mapelId) {
+		const { data: mapelData } = await supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapelId).maybeSingle();
+		const candidates = [normalizeName(mapelData?.mapel), normalizeName(mapelData?.nama_resmi)].filter(Boolean);
+		const hasMapel = mapelData && candidates.some((nm) => myMapelNames.has(nm));
+		if (!hasMapel) {
+			return { ok: false, error: `Akses Ditolak: Anda tidak mengajar mata pelajaran ${mapelData?.mapel || ''}.` };
 		}
+		if (tingkatNum) {
+			const hasExactPair = candidates.some((nm) => assignedPairs.has(`${nm}::${tingkatNum}`));
+			if (!hasExactPair) {
+				return {
+					ok: false,
+					error: `Akses Ditolak: Anda tidak memiliki penugasan mengajar ${mapelData?.mapel || 'mata pelajaran ini'} di Kelas ${tingkatNum}.`,
+				};
+			}
+		}
+	} else if (tingkatNum && !myTingkats.has(tingkatNum)) {
+		return { ok: false, error: `Akses Ditolak: Anda tidak memiliki penugasan mengajar di Kelas ${tingkatNum}.` };
 	}
-	return { role, userId };
+
+	return { ok: true, myMapelNames: [...myMapelNames], myTingkats: [...myTingkats] };
 }
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		const { searchParams } = new URL(request.url);
 		const mapelId = searchParams.get('mapel_id');
 		const tingkat = searchParams.get('tingkat');
+		const tahunAjarParam = searchParams.get('tahun_ajaran') || searchParams.get('tahun_ajar') || '';
+		const semesterParam = searchParams.get('semester') ? parseInt(searchParams.get('semester'), 10) : null;
 
 		let query = supabase
 			.from('rapor_tp')
@@ -46,33 +74,41 @@ export async function GET(request) {
 			.order('tingkat', { ascending: true })
 			.order('created_at', { ascending: true });
 
-		// Jika role Guru: batasi HANYA TP yang diajarkan dan dibuat oleh guru tersebut
-		if (role === 'Guru' && userId) {
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase.from('guru_kbm').select('kelas, mapel').eq('id_user', userId),
-				supabase.from('jadwal').select('kelas, mapel').eq('id_user', userId),
-			]);
-			const myCombined = [...(kbmRes.data || []), ...(jdwRes.data || [])];
+		let allowedPairs = null;
 
+		if (!PRIVILEGED_ROLES.has(auth.role)) {
+			const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+				tahunAjar: tahunAjarParam,
+				semester: semesterParam,
+				userId: auth.userId,
+				selectFields: 'kelas, mapel, tahun_ajar, semester',
+			});
+			const myCombined = [...kbmRows, ...jadwalRows];
 			const myMapelNames = [...new Set(myCombined.map((r) => r.mapel).filter(Boolean))];
 			const myTingkats = [...new Set(myCombined.map((r) => extractTingkat(r.kelas)).filter(Boolean))];
 
 			if (myMapelNames.length > 0 && myTingkats.length > 0) {
-				const { data: allMapels } = await supabase
-					.from('mapel')
-					.select('id, mapel, nama_resmi');
+				const { data: allMapels } = await supabase.from('mapel').select('id, mapel, nama_resmi');
+				const nameToIds = new Map();
+				(allMapels || []).forEach((m) => {
+					[m.mapel, m.nama_resmi].filter(Boolean).forEach((nm) => {
+						if (!nameToIds.has(nm)) nameToIds.set(nm, []);
+						nameToIds.get(nm).push(m.id);
+					});
+				});
 
-				const allowedSet = new Set(myMapelNames);
-				const myMapels = (allMapels || []).filter(
-					(m) => allowedSet.has(m.mapel) || allowedSet.has(m.nama_resmi)
-				);
+				allowedPairs = new Set();
+				myCombined.forEach((row) => {
+					const t = extractTingkat(row.kelas);
+					const ids = nameToIds.get(row.mapel) || [];
+					if (t) {
+						ids.forEach((mid) => allowedPairs.add(`${mid}::${t}`));
+					}
+				});
 
-				const myMapelIds = (myMapels || []).map((m) => m.id);
-				if (myMapelIds.length > 0) {
-					query = query.in('mapel_id', myMapelIds);
-				} else {
-					return NextResponse.json([]);
-				}
+				const myMapelIds = [...new Set(myMapelNames.flatMap((nm) => nameToIds.get(nm) || []))];
+				if (myMapelIds.length === 0) return NextResponse.json([]);
+				query = query.in('mapel_id', myMapelIds);
 
 				if (!tingkat || tingkat === 'all') {
 					query = query.in('tingkat', myTingkats);
@@ -80,9 +116,6 @@ export async function GET(request) {
 			} else {
 				return NextResponse.json([]);
 			}
-
-			// Filter ketat TP hanya milik guru yang bersangkutan
-			query = query.eq('id_user', userId);
 		}
 
 		if (mapelId && mapelId !== 'all') {
@@ -95,28 +128,12 @@ export async function GET(request) {
 
 		let { data, error } = await query;
 
-		// Fallback toleran jika kolom id_user belum dimigrasi di database
 		if (error && error.message?.includes('id_user')) {
 			let fallbackQuery = supabase
 				.from('rapor_tp')
 				.select('*, mapel:mapel_id(id, mapel, nama_resmi)')
 				.order('tingkat', { ascending: true })
 				.order('created_at', { ascending: true });
-
-			if (role === 'Guru' && userId) {
-				const { data: myKbm } = await supabase
-					.from('guru_kbm')
-					.select('kelas, mapel')
-					.eq('id_user', userId);
-				const myMapelNames = [...new Set((myKbm || []).map((r) => r.mapel).filter(Boolean))];
-				const myTingkats = [...new Set((myKbm || []).map((r) => extractTingkat(r.kelas)).filter(Boolean))];
-				if (myMapelNames.length > 0 && myTingkats.length > 0) {
-					const { data: myMapels } = await supabase.from('mapel').select('id').in('mapel', myMapelNames);
-					const myMapelIds = (myMapels || []).map((m) => m.id);
-					if (myMapelIds.length > 0) fallbackQuery = fallbackQuery.in('mapel_id', myMapelIds);
-					if (!tingkat || tingkat === 'all') fallbackQuery = fallbackQuery.in('tingkat', myTingkats);
-				}
-			}
 
 			if (mapelId && mapelId !== 'all') fallbackQuery = fallbackQuery.eq('mapel_id', mapelId);
 			if (tingkat && tingkat !== 'all') fallbackQuery = fallbackQuery.eq('tingkat', parseInt(tingkat, 10));
@@ -128,7 +145,10 @@ export async function GET(request) {
 
 		if (error) throw error;
 
-		// Muat informasi profil pembuat (guru)
+		if (allowedPairs && Array.isArray(data)) {
+			data = data.filter((item) => allowedPairs.has(`${item.mapel_id}::${item.tingkat}`));
+		}
+
 		if (Array.isArray(data) && data.length > 0) {
 			const userIds = [...new Set(data.map((d) => d.id_user).filter(Boolean))];
 			let userMap = {};
@@ -156,65 +176,72 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
+
+		const lockInfo = await checkClassLock(supabase, {});
+		if (lockInfo.isGlobal && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{ error: `Akses Ditolak: E-Rapor sedang dikunci terpusat (${lockInfo.lockedByName}). TP tidak dapat ditambah.` },
+				{ status: 403 }
+			);
+		}
 
 		const body = await request.json();
-		const { mapel_id, tingkat, deskripsi, kode_tp, list_tp } = body;
+		const { mapel_id, tingkat, deskripsi, kode_tp, list_tp, tahun_ajaran, tahun_ajar, semester } = body;
 
 		if (!mapel_id) {
 			return NextResponse.json({ error: 'Mata pelajaran wajib dipilih' }, { status: 400 });
 		}
 
-		// Validasi otorisasi jika Guru: harus mengajar mapel ini dan tingkat kelas ini
-		if (role === 'Guru' && userId) {
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase.from('guru_kbm').select('kelas, mapel').eq('id_user', userId),
-				supabase.from('jadwal').select('kelas, mapel').eq('id_user', userId),
-			]);
-			const myCombined = [...(kbmRes.data || []), ...(jdwRes.data || [])];
-
-			const myMapelNames = [...new Set(myCombined.map((r) => r.mapel).filter(Boolean))];
-			const myTingkats = [...new Set(myCombined.map((r) => extractTingkat(r.kelas)).filter(Boolean))];
-
-			const { data: mapelData } = await supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapel_id).maybeSingle();
-			const hasMapel = mapelData && (myMapelNames.includes(mapelData.mapel) || myMapelNames.includes(mapelData.nama_resmi));
-			if (!hasMapel) {
-				return NextResponse.json({ error: `Akses Ditolak: Anda tidak mengajar mata pelajaran ${mapelData?.mapel || ''}.` }, { status: 403 });
-			}
-
-			const targetTingkat = parseInt(tingkat, 10);
-			if (targetTingkat && !myTingkats.includes(targetTingkat)) {
-				return NextResponse.json({ error: `Akses Ditolak: Anda tidak memiliki penugasan mengajar di Kelas ${targetTingkat}.` }, { status: 403 });
+		const tingkatNum = parseInt(tingkat, 10) || 7;
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			const check = await checkTeacherMapelTingkat(supabase, {
+				userId: auth.userId,
+				mapelId: mapel_id,
+				tingkatNum,
+				tahunAjar: tahun_ajaran || tahun_ajar || '',
+				semester: semester ? parseInt(semester, 10) : null,
+			});
+			if (!check.ok) {
+				return NextResponse.json({ error: check.error }, { status: 403 });
 			}
 		}
 
-		// Support single or batch insert
 		if (Array.isArray(list_tp) && list_tp.length > 0) {
-			const rows = list_tp
-				.map((t) => {
-					const cleanD = cleanTpDeskripsi(t.deskripsi);
-					const r = {
-						mapel_id: mapel_id,
-						tingkat: parseInt(tingkat, 10) || 7,
-						deskripsi: cleanD.slice(0, 100),
-						kode_tp: t.kode_tp?.trim() || '-',
-					};
-					if (userId) r.id_user = userId;
-					return r;
-				})
-				.filter((r) => r.deskripsi);
+			const normalizedBulk = list_tp
+				.map((t) => ({
+					cleanD: cleanTpDeskripsi(t?.deskripsi),
+					kode_tp: t?.kode_tp?.trim() || '-',
+				}))
+				.filter((r) => r.cleanD);
 
-			if (rows.length === 0) {
+			if (normalizedBulk.length === 0) {
 				return NextResponse.json({ error: 'Data TP tidak valid' }, { status: 400 });
 			}
 
+			const tooLongIdx = normalizedBulk.findIndex((r) => r.cleanD.length > 100);
+			if (tooLongIdx !== -1) {
+				return NextResponse.json(
+					{
+						error: `Deskripsi TP ke-${tooLongIdx + 1} melebihi 100 karakter (${normalizedBulk[tooLongIdx].cleanD.length} karakter). Harap persingkat agar rapi di lembar rapor.`,
+					},
+					{ status: 400 }
+				);
+			}
+
+			const rows = normalizedBulk.map((item) => ({
+				mapel_id,
+				tingkat: tingkatNum,
+				deskripsi: item.cleanD,
+				kode_tp: item.kode_tp,
+				id_user: auth.userId,
+			}));
+
 			let { data, error } = await supabase.from('rapor_tp').insert(rows).select();
 			if (error && error.message?.includes('id_user')) {
-				const fallbackRows = rows.map((r) => {
-					const copy = { ...r };
-					delete copy.id_user;
-					return copy;
-				});
+				const fallbackRows = rows.map(({ id_user: _, ...rest }) => rest);
 				const res = await supabase.from('rapor_tp').insert(fallbackRows).select();
 				data = res.data;
 				error = res.error;
@@ -238,23 +265,21 @@ export async function POST(request) {
 
 		let finalKodeTp = kode_tp?.trim();
 		if (!finalKodeTp || finalKodeTp === '-') {
-			const { count } = await supabase
+			const { data: existingTps } = await supabase
 				.from('rapor_tp')
-				.select('*', { count: 'exact', head: true })
+				.select('kode_tp')
 				.eq('mapel_id', mapel_id)
-				.eq('tingkat', parseInt(tingkat, 10) || 7);
-			finalKodeTp = `TP ${(count || 0) + 1}`;
+				.eq('tingkat', tingkatNum);
+			finalKodeTp = computeNextTpCode(existingTps || []);
 		}
 
 		const insertPayload = {
 			mapel_id,
-			tingkat: parseInt(tingkat, 10) || 7,
+			tingkat: tingkatNum,
 			deskripsi: cleanDesc,
 			kode_tp: finalKodeTp,
+			id_user: auth.userId,
 		};
-		if (userId) {
-			insertPayload.id_user = userId;
-		}
 
 		let { data, error } = await supabase
 			.from('rapor_tp')
@@ -263,8 +288,8 @@ export async function POST(request) {
 			.single();
 
 		if (error && error.message?.includes('id_user')) {
-			delete insertPayload.id_user;
-			const res = await supabase.from('rapor_tp').insert(insertPayload).select().single();
+			const { id_user: _, ...fallbackPayload } = insertPayload;
+			const res = await supabase.from('rapor_tp').insert(fallbackPayload).select().single();
 			data = res.data;
 			error = res.error;
 		}
@@ -280,10 +305,20 @@ export async function POST(request) {
 export async function PUT(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
+
+		const lockInfo = await checkClassLock(supabase, {});
+		if (lockInfo.isGlobal && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{ error: `Akses Ditolak: E-Rapor sedang dikunci terpusat (${lockInfo.lockedByName}). TP tidak dapat diubah.` },
+				{ status: 403 }
+			);
+		}
 
 		const body = await request.json();
-		const { id, mapel_id, tingkat, deskripsi, kode_tp } = body;
+		const { id, mapel_id, tingkat, deskripsi, kode_tp, tahun_ajaran, tahun_ajar, semester } = body;
 
 		const cleanDesc = cleanTpDeskripsi(deskripsi);
 		if (!id || !cleanDesc) {
@@ -297,45 +332,33 @@ export async function PUT(request) {
 			);
 		}
 
-		// Validasi kepemilikan TP untuk role Guru
-		if (role === 'Guru' && userId) {
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const { data: existingTp } = await supabase
 				.from('rapor_tp')
-				.select('id, id_user')
+				.select('id, id_user, mapel_id, tingkat')
 				.eq('id', id)
 				.maybeSingle();
 
-			if (existingTp && existingTp.id_user && existingTp.id_user !== userId) {
+			const isCreator =
+				existingTp &&
+				(existingTp.id_user === auth.userId || (!existingTp.id_user && (auth.role === 'Guru' || auth.role === 'Wali Kelas')));
+
+			if (!isCreator) {
 				return NextResponse.json(
 					{ error: 'Akses Ditolak: Anda hanya dapat mengubah TP yang Anda buat sendiri.' },
 					{ status: 403 }
 				);
 			}
-		}
 
-		if (role === 'Guru' && userId && (mapel_id || tingkat)) {
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase.from('guru_kbm').select('kelas, mapel').eq('id_user', userId),
-				supabase.from('jadwal').select('kelas, mapel').eq('id_user', userId),
-			]);
-			const myCombined = [...(kbmRes.data || []), ...(jdwRes.data || [])];
-
-			const myMapelNames = [...new Set(myCombined.map((r) => r.mapel).filter(Boolean))];
-			const myTingkats = [...new Set(myCombined.map((r) => extractTingkat(r.kelas)).filter(Boolean))];
-
-			if (mapel_id) {
-				const { data: mapelData } = await supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapel_id).maybeSingle();
-				const hasMapel = mapelData && (myMapelNames.includes(mapelData.mapel) || myMapelNames.includes(mapelData.nama_resmi));
-				if (!hasMapel) {
-					return NextResponse.json({ error: `Akses Ditolak: Anda tidak mengajar mata pelajaran ${mapelData?.mapel || ''}.` }, { status: 403 });
-				}
-			}
-
-			if (tingkat) {
-				const targetTingkat = parseInt(tingkat, 10);
-				if (!myTingkats.includes(targetTingkat)) {
-					return NextResponse.json({ error: `Akses Ditolak: Anda tidak memiliki penugasan mengajar di Kelas ${targetTingkat}.` }, { status: 403 });
-				}
+			const checkTarget = await checkTeacherMapelTingkat(supabase, {
+				userId: auth.userId,
+				mapelId: mapel_id || existingTp.mapel_id || null,
+				tingkatNum: tingkat ? parseInt(tingkat, 10) : existingTp.tingkat || null,
+				tahunAjar: tahun_ajaran || tahun_ajar || null,
+				semester: semester || null,
+			});
+			if (!checkTarget.ok) {
+				return NextResponse.json({ error: checkTarget.error }, { status: 403 });
 			}
 		}
 
@@ -366,7 +389,18 @@ export async function PUT(request) {
 export async function DELETE(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
+
+		const lockInfo = await checkClassLock(supabase, {});
+		if (lockInfo.isGlobal && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{ error: `Akses Ditolak: E-Rapor sedang dikunci terpusat (${lockInfo.lockedByName}). TP tidak dapat dihapus.` },
+				{ status: 403 }
+			);
+		}
+
 		const { searchParams } = new URL(request.url);
 		const id = searchParams.get('id');
 
@@ -374,26 +408,40 @@ export async function DELETE(request) {
 			return NextResponse.json({ error: 'ID wajib disertakan' }, { status: 400 });
 		}
 
-		// Validasi kepemilikan TP untuk role Guru
-		if (role === 'Guru' && userId) {
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const { data: existingTp } = await supabase
 				.from('rapor_tp')
-				.select('id, id_user')
+				.select('id, id_user, mapel_id, tingkat')
 				.eq('id', id)
 				.maybeSingle();
 
-			if (existingTp && existingTp.id_user && existingTp.id_user !== userId) {
+			const isCreator =
+				existingTp &&
+				(existingTp.id_user === auth.userId || (!existingTp.id_user && (auth.role === 'Guru' || auth.role === 'Wali Kelas')));
+
+			if (!isCreator) {
 				return NextResponse.json(
 					{ error: 'Akses Ditolak: Anda hanya dapat menghapus TP yang Anda buat sendiri.' },
 					{ status: 403 }
 				);
+			}
+
+			if (!existingTp.id_user && existingTp.mapel_id && existingTp.tingkat) {
+				const checkTarget = await checkTeacherMapelTingkat(supabase, {
+					userId: auth.userId,
+					mapelId: existingTp.mapel_id,
+					tingkatNum: existingTp.tingkat,
+				});
+				if (!checkTarget.ok) {
+					return NextResponse.json({ error: checkTarget.error }, { status: 403 });
+				}
 			}
 		}
 
 		const { error } = await supabase.from('rapor_tp').delete().eq('id', id);
 		if (error) throw error;
 
-		return NextResponse.json({ success: true, message: 'TP berhasil dihapus' });
+		return NextResponse.json({ success: true });
 	} catch (error) {
 		console.error('Error DELETE rapor_tp:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });

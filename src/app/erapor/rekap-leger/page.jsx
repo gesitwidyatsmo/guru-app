@@ -6,6 +6,8 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import Swal from 'sweetalert2';
 import { fetchSchoolProfile, drawKopSuratPDF, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
+import { formatIdentityNumber } from '@/lib/pdfPiagam';
+import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import {
 	TableProperties,
 	Download,
@@ -17,6 +19,8 @@ import {
 	Unlock,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
+import { useAcademic } from '@/context/AcademicContext';
+import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 
 // Helper kode singkatan nama mata pelajaran agar muat rapi di tabel & PDF
 function getMapelShortCode(name = '') {
@@ -76,15 +80,18 @@ function getMapelShortCode(name = '') {
 }
 
 export default function RekapLegerPage() {
+	const { userRole } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	const [kelasList, setKelasList] = useState([]);
 	const [selectedKelasId, setSelectedKelasId] = useState('');
 
-	// Periode
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
-
 	const [legerData, setLegerData] = useState(null);
 	const [schoolProfile, setSchoolProfile] = useState(DEFAULT_PROFIL_SEKOLAH);
+	const [periodSettings, setPeriodSettings] = useState({});
 	const [loading, setLoading] = useState(true);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
@@ -93,14 +100,18 @@ export default function RekapLegerPage() {
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resKelas, resTahun, resMyClass, pProfile] = await Promise.all([
+				const [resKelas, resMyClass, pProfile] = await Promise.all([
 					fetch('/api/kelas?only_wali=true'),
-					fetch('/api/tahun-ajar'),
 					fetch('/api/wali-kelas/my-class').catch(() => null),
 					fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 				]);
 
-				if (pProfile) setSchoolProfile(pProfile);
+				setSchoolProfile((prev) => ({
+					...(pProfile || DEFAULT_PROFIL_SEKOLAH),
+					...(prev?.tempat_rapor ? { tempat_rapor: prev.tempat_rapor } : {}),
+					...(prev?.nama_kepsek ? { nama_kepsek: prev.nama_kepsek } : {}),
+					...(prev?.nip_kepsek ? { nip_kepsek: prev.nip_kepsek } : {}),
+				}));
 
 				let listK = [];
 				if (resKelas.ok) {
@@ -116,15 +127,6 @@ export default function RekapLegerPage() {
 
 				setKelasList(listK);
 				if (listK.length > 0) setSelectedKelasId(listK[0].id);
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
-				}
 			} catch (err) {
 				console.error('Error fetching master:', err);
 			} finally {
@@ -134,18 +136,49 @@ export default function RekapLegerPage() {
 		fetchMaster();
 	}, []);
 
+	useEffect(() => {
+		let cancelled = false;
+		async function loadPeriodSettings() {
+			try {
+				const res = await fetch(
+					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+				);
+				if (!res.ok || cancelled) return;
+				const eraporSettings = await res.json().catch(() => ({}));
+				if (cancelled) return;
+				setPeriodSettings(eraporSettings || {});
+				setSchoolProfile((prev) => ({
+					...prev,
+					...(eraporSettings?.tempat_rapor ? { tempat_rapor: eraporSettings.tempat_rapor } : {}),
+					...(eraporSettings?.nama_kepsek ? { nama_kepsek: eraporSettings.nama_kepsek } : {}),
+					...(eraporSettings?.nip_kepsek ? { nip_kepsek: eraporSettings.nip_kepsek } : {}),
+				}));
+			} catch {
+				// Abaikan jika gagal memuat pengaturan periode
+			}
+		}
+		loadPeriodSettings();
+		return () => {
+			cancelled = true;
+		};
+	}, [tahunAjaran, semester]);
+
 	const fetchLeger = useCallback(async () => {
 		if (!selectedKelasId) return;
 		try {
 			setLoading(true);
-			const url = `/api/erapor/leger?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${tahunAjaran}`;
+			const url = `/api/erapor/leger?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
 			const res = await fetch(url);
 			if (res.ok) {
 				const json = await res.json();
 				setLegerData(json);
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				Swal.fire('Gagal Memuat', errJson.error || 'Gagal memuat rekapitulasi leger nilai kelas.', 'error');
 			}
 		} catch (err) {
 			console.error('Error fetching leger:', err);
+			Swal.fire('Gagal Memuat', err.message || 'Terjadi kesalahan jaringan saat memuat leger.', 'error');
 		} finally {
 			setLoading(false);
 		}
@@ -279,7 +312,11 @@ export default function RekapLegerPage() {
 
 			const currentKelas = kelasList.find((k) => k.id === selectedKelasId);
 			const namaKelas = currentKelas?.nama_kelas || currentKelas?.kelas || legerData?.kelas?.nama_kelas || 'Kelas';
-			const waliNama = currentKelas?.wali_kelas || legerData?.kelas?.wali?.nama_lengkap || '-';
+			const waliNama =
+				legerData?.kelas?.wali_nama ||
+				currentKelas?.wali_kelas ||
+				legerData?.kelas?.wali?.nama_lengkap ||
+				'-';
 
 			doc.setFont('helvetica', 'bold');
 			doc.setFontSize(11);
@@ -398,11 +435,20 @@ export default function RekapLegerPage() {
 				signY = 16;
 			}
 
-			const todayFormatted = new Intl.DateTimeFormat('id-ID', {
-				day: 'numeric',
-				month: 'long',
-				year: 'numeric',
-			}).format(new Date());
+			const resolvedTitimangsa = resolveTitimangsaForPeriod({
+				tahunAjaran,
+				semester,
+				periodeMap: periodSettings?.periode_map || {},
+				setRapor: periodSettings || {},
+				profil: schoolProfile || {},
+			});
+			const legerDateText =
+				resolvedTitimangsa?.tanggalRapor ||
+				new Intl.DateTimeFormat('id-ID', {
+					day: 'numeric',
+					month: 'long',
+					year: 'numeric',
+				}).format(new Date());
 
 			doc.setFontSize(8);
 			doc.setFont('helvetica', 'normal');
@@ -412,14 +458,20 @@ export default function RekapLegerPage() {
 			doc.text('Mengetahui,', 24, signY);
 			doc.text('Kepala Sekolah', 24, signY + 4);
 			doc.setFont('helvetica', 'bold');
-			doc.text(schoolProfile.nama_kepsek || '( .......................................... )', 24, signY + 20);
+			doc.text(
+				resolvedTitimangsa?.namaKepsek || schoolProfile.nama_kepsek || '( .......................................... )',
+				24,
+				signY + 20
+			);
 			doc.setFont('helvetica', 'normal');
-			if (schoolProfile.nip_kepsek) {
-				doc.text(`NIP. ${schoolProfile.nip_kepsek}`, 24, signY + 24);
+			const formattedKepsekId = formatIdentityNumber(resolvedTitimangsa?.nipKepsek || schoolProfile.nip_kepsek);
+			if (formattedKepsekId) {
+				doc.text(formattedKepsekId, 24, signY + 24);
 			}
 
 			// Kanan: Wali Kelas
-			doc.text(`Batang Cenaku, ${todayFormatted}`, pageWidth - 70, signY);
+			const tempatSign = resolvedTitimangsa?.tempatRapor || schoolProfile.tempat_rapor || 'Kuala Gading';
+			doc.text(`${tempatSign}, ${legerDateText}`, pageWidth - 70, signY);
 			doc.text('Wali Kelas,', pageWidth - 70, signY + 4);
 			doc.setFont('helvetica', 'bold');
 			doc.text(waliNama, pageWidth - 70, signY + 20);
@@ -457,23 +509,25 @@ export default function RekapLegerPage() {
 					</p>
 				</div>
 				<div className='flex items-center gap-2 flex-wrap'>
-					<button
-						type='button'
-						onClick={handleToggleLock}
-						disabled={loading || togglingLock || !selectedKelasId || kelasList.length === 0}
-						className={`px-4 py-2 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-2 cursor-pointer ${
-							lockStatus.isLocked
-								? 'bg-rose-500 hover:bg-rose-600 text-white'
-								: 'bg-amber-300 hover:bg-amber-400 text-black'
-						}`}
-						title={
-							lockStatus.isLocked
-								? `Nilai kelas ini terkunci (${lockStatus.lockedByName || 'Wali Kelas'}). Klik untuk membuka kunci.`
-								: 'Kunci nilai rombel agar tidak dapat diubah oleh guru mapel'
-						}>
-						{lockStatus.isLocked ? <Lock className='w-4 h-4' /> : <Unlock className='w-4 h-4' />}
-						<span>{lockStatus.isLocked ? 'Kelas Terkunci' : 'Kunci Nilai'}</span>
-					</button>
+					{!isReadOnlyKepsek && (
+						<button
+							type='button'
+							onClick={handleToggleLock}
+							disabled={loading || togglingLock || !selectedKelasId || kelasList.length === 0}
+							className={`px-4 py-2 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-2 cursor-pointer ${
+								lockStatus.isLocked
+									? 'bg-rose-500 hover:bg-rose-600 text-white'
+									: 'bg-amber-300 hover:bg-amber-400 text-black'
+							}`}
+							title={
+								lockStatus.isLocked
+									? `Nilai kelas ini terkunci (${lockStatus.lockedByName || 'Wali Kelas'}). Klik untuk membuka kunci.`
+									: 'Kunci nilai rombel agar tidak dapat diubah oleh guru mapel'
+							}>
+							{lockStatus.isLocked ? <Lock className='w-4 h-4' /> : <Unlock className='w-4 h-4' />}
+							<span>{lockStatus.isLocked ? 'Kelas Terkunci' : 'Kunci Nilai'}</span>
+						</button>
+					)}
 					<button
 						type='button'
 						onClick={handleExportPDF}
@@ -492,6 +546,21 @@ export default function RekapLegerPage() {
 					</button>
 				</div>
 			</div>
+
+			{/* Banner Mode Supervisi Kepala Sekolah */}
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah dapat memantau leger dan mengunduh PDF/Excel, namun tidak dapat mengubah status kunci nilai rombel.
+						</p>
+					</div>
+				</div>
+			)}
 
 			{/* Banner Peringatan Jika Kelas Terkunci */}
 			{lockStatus.isLocked && (
@@ -513,7 +582,7 @@ export default function RekapLegerPage() {
 							</p>
 						</div>
 					</div>
-					{!lockStatus.isGlobal && (
+					{!lockStatus.isGlobal && !isReadOnlyKepsek && (
 						<button
 							type='button'
 							onClick={handleToggleLock}
@@ -568,9 +637,12 @@ export default function RekapLegerPage() {
 						Semester {semester} • {tahunAjaran}
 					</span>
 
-					{legerData?.kelas?.wali?.nama_lengkap && (
+					{(legerData?.kelas?.wali_nama || legerData?.kelas?.wali?.nama_lengkap) && (
 						<span className='text-xs font-bold text-gray-600'>
-							Wali Kelas: <strong className='text-black'>{legerData.kelas.wali.nama_lengkap}</strong>
+							Wali Kelas:{' '}
+							<strong className='text-black'>
+								{legerData.kelas.wali_nama || legerData.kelas.wali?.nama_lengkap}
+							</strong>
 						</span>
 					)}
 				</div>
@@ -619,9 +691,10 @@ export default function RekapLegerPage() {
 									</th>
 									{mapelList.map((m) => {
 										const label = getMapelShortCode(m.mapel || m.nama_resmi);
-										const fullTitle = m.nama_resmi && m.nama_resmi !== m.mapel 
-											? `${m.nama_resmi} (${m.mapel})` 
+										const baseName = m.nama_resmi && m.nama_resmi !== m.mapel
+											? `${m.nama_resmi} (${m.mapel})`
 											: (m.nama_resmi || m.mapel);
+										const fullTitle = `${baseName} • KKTP ${m.kktp ?? 75}`;
 										return (
 											<th
 												key={m.id}
@@ -645,7 +718,13 @@ export default function RekapLegerPage() {
 								</tr>
 							</thead>
 							<tbody className='divide-y-2 divide-black font-bold text-gray-900'>
-								{filteredStudents.map((s, idx) => (
+								{filteredStudents.map((s, idx) => {
+									const rankVal = s.ranking ?? s.peringkat ?? '-';
+									const isIncompleteGrades =
+										s.is_nilai_lengkap === false &&
+										(s.jumlah_mapel_terisi || 0) > 0 &&
+										(s.jumlah_mapel_aktif || 0) > 0;
+									return (
 									<tr key={s.siswa_id} className='group hover:bg-yellow-50/60 transition-colors'>
 										<td className='w-12 min-w-[48px] max-w-[48px] p-2.5 text-center font-black border-r-2 border-black sticky left-0 bg-white group-hover:bg-yellow-50 transition-colors z-10'>
 											{idx + 1}
@@ -660,12 +739,15 @@ export default function RekapLegerPage() {
 										</td>
 										{mapelList.map((m) => {
 											const val = s.nilai[m.id];
+											const isMissing = val === null || val === undefined;
+											const kktpThreshold = Number(m.kktp ?? 75);
 											return (
 												<td
 													key={m.id}
 													className={`w-20 min-w-[80px] max-w-[80px] p-2 text-center border-r-2 border-black font-mono ${
-														val === null ? 'text-gray-300 italic' : val < 70 ? 'text-rose-600 font-black' : ''
-													}`}>
+														isMissing ? 'text-gray-300 italic' : Number(val) < kktpThreshold ? 'text-rose-600 font-black' : ''
+													}`}
+													title={!isMissing && Number(val) < kktpThreshold ? `Di bawah KKTP (${kktpThreshold})` : undefined}>
 													{val ?? '-'}
 												</td>
 											);
@@ -677,16 +759,26 @@ export default function RekapLegerPage() {
 											{s.rata_rata ?? '-'}
 										</td>
 										<td className='w-16 min-w-[64px] max-w-[64px] p-2 text-center font-black bg-emerald-50/50'>
-											{s.peringkat !== '-' ? (
-												<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded-md'>
-													{s.peringkat}
-												</span>
-											) : (
-												'-'
-											)}
+											<div className='flex flex-col items-center justify-center gap-0.5'>
+												{rankVal !== '-' ? (
+													<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded-md'>
+														{rankVal}
+													</span>
+												) : (
+													'-'
+												)}
+												{isIncompleteGrades && (
+													<span
+														className='text-[9px] font-bold text-amber-800 bg-amber-100 px-1 rounded border border-amber-400'
+														title={`Baru terisi ${s.jumlah_mapel_terisi} dari ${s.jumlah_mapel_aktif} mapel aktif`}>
+														{s.jumlah_mapel_terisi}/{s.jumlah_mapel_aktif}
+													</span>
+												)}
+											</div>
 										</td>
 									</tr>
-								))}
+									);
+								})}
 							</tbody>
 							{filteredStudents.length > 0 && (
 								<tfoot className='border-t-2 border-black font-black text-black bg-yellow-100'>

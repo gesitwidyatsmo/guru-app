@@ -1,0 +1,163 @@
+import {
+	computeBalancedRowHeightPx,
+	formatBirthPlaceDate,
+	formatGenderIndo,
+	formatStudentPhone,
+	formatStudentWali,
+	getDefaultSheetByKelas,
+	getTingkatKelas,
+	paginateRaporSubjects,
+	resolveRaporCoverMinistry,
+} from '@/lib/eraporPrintUtils';
+
+describe('eraporPrintUtils', () => {
+	describe('biodata formatters', () => {
+		it('memformat jenis kelamin dengan aman tanpa menganggap kosong sebagai Perempuan', () => {
+			expect(formatGenderIndo('L')).toBe('Laki-laki');
+			expect(formatGenderIndo('laki-laki')).toBe('Laki-laki');
+			expect(formatGenderIndo('P')).toBe('Perempuan');
+			expect(formatGenderIndo('Perempuan')).toBe('Perempuan');
+			expect(formatGenderIndo('')).toBe('-');
+			expect(formatGenderIndo(null)).toBe('-');
+		});
+
+		it('memformat tempat dan tanggal lahir tanpa koma menggantung', () => {
+			expect(formatBirthPlaceDate('Indragiri Hulu', '12 Mei 2012')).toBe('Indragiri Hulu, 12 Mei 2012');
+			expect(formatBirthPlaceDate('Indragiri Hulu', '')).toBe('Indragiri Hulu');
+			expect(formatBirthPlaceDate('', '12 Mei 2012')).toBe('12 Mei 2012');
+			expect(formatBirthPlaceDate('', '')).toBe('-');
+		});
+
+		it('memprioritaskan no_hp & nama_wali terbaru di atas kolom legacy telepon_siswa & wali_siswa', () => {
+			expect(formatStudentPhone({ no_hp: '08123456789' })).toBe('08123456789');
+			expect(formatStudentPhone({ telepon_siswa: '0822000', no_hp: '0811999' })).toBe('0811999');
+			expect(formatStudentPhone({ telepon_siswa: '0822000', no_hp: '' })).toBe('0822000');
+			expect(formatStudentPhone({})).toBe('-');
+
+			expect(formatStudentWali({ nama_wali: 'Bapak Ahmad' })).toBe('Bapak Ahmad');
+			expect(formatStudentWali({ wali_siswa: 'Ibu Siti', nama_wali: 'Bapak Ahmad' })).toBe('Bapak Ahmad');
+			expect(formatStudentWali({ wali_siswa: 'Ibu Siti', nama_wali: '' })).toBe('Ibu Siti');
+			expect(formatStudentWali({})).toBe('-');
+		});
+
+		it('mendeteksi tingkat kelas & default sheet dengan benar', () => {
+			expect(getTingkatKelas('VII A')).toBe(7);
+			expect(getTingkatKelas('VIII B')).toBe(8);
+			expect(getTingkatKelas('IX A')).toBe(9);
+			expect(getDefaultSheetByKelas('IX A')).toBe('9A');
+			expect(getDefaultSheetByKelas('VIII B')).toBe('7B_8A');
+		});
+	});
+
+	describe('paginateRaporSubjects & computeBalancedRowHeightPx', () => {
+		const makeMapel = (idx, capaianLen = 60) => ({
+			id: `MP-${idx}`,
+			nama_mapel: `Mata Pelajaran Ke-${idx}`,
+			nilai: 85,
+			capaian: 'A'.repeat(capaianLen),
+		});
+
+		it('selalu membagi 12 mapel menjadi maksimal 6 mapel per halaman dan memisah lembar penutup', () => {
+			const mapels = Array.from({ length: 12 }, (_, i) => makeMapel(i + 1, 90));
+			const res = paginateRaporSubjects(mapels, {
+				closingContext: {
+					ekskuls: [{ nama_kegiatan: 'Pramuka', keterangan: 'Baik' }],
+					catatan: 'Terus tingkatkan semangat belajar.',
+					semester: 2,
+				},
+			});
+
+			expect(res.subjectPages).toHaveLength(2);
+			expect(res.subjectPages[0].items).toHaveLength(6);
+			expect(res.subjectPages[0].startNumber).toBe(1);
+			expect(res.subjectPages[1].items).toHaveLength(6);
+			expect(res.subjectPages[1].startNumber).toBe(7);
+			expect(res.splitClosingToNewPage).toBe(true);
+		});
+
+		it('membagi 13 mapel menjadi halaman berisi 6, 6, dan 1 mapel secara berurutan', () => {
+			const mapels = Array.from({ length: 13 }, (_, i) => makeMapel(i + 1, 40));
+			const res = paginateRaporSubjects(mapels, {
+				closingContext: { ekskuls: [], catatan: '-', semester: 1 },
+			});
+
+			expect(res.subjectPages.map((p) => p.items.length)).toEqual([6, 6, 1]);
+			expect(res.subjectPages.map((p) => p.startNumber)).toEqual([1, 7, 13]);
+		});
+
+		it('tetap memecah lebih awal bila 6 mapel memiliki deskripsi ekstrem agar TTD tidak terpotong', () => {
+			const heavyMapels = Array.from({ length: 12 }, (_, i) => makeMapel(i + 1, 520));
+			const res = paginateRaporSubjects(heavyMapels, {
+				closingContext: { ekskuls: [], catatan: '', semester: 1 },
+			});
+
+			expect(res.subjectPages.length).toBeGreaterThanOrEqual(3);
+			res.subjectPages.forEach((p) => {
+				expect(p.items.length).toBeLessThanOrEqual(6);
+			});
+			const flattenedIds = res.subjectPages.flatMap((p) => p.items.map((x) => x.id));
+			expect(flattenedIds).toHaveLength(12);
+		});
+
+		it('menyatukan blok penutup di halaman nilai terakhir bila <= 3 mapel dan ruang cukup', () => {
+			const fewMapels = Array.from({ length: 3 }, (_, i) => makeMapel(i + 1, 40));
+			const res = paginateRaporSubjects(fewMapels, {
+				firstPageBudgetMm: 210,
+				closingContext: {
+					ekskuls: [{ nama_kegiatan: 'Pramuka', keterangan: 'Aktif' }],
+					catatan: '-',
+					semester: 1,
+				},
+			});
+
+			expect(res.subjectPages).toHaveLength(1);
+			expect(res.splitClosingToNewPage).toBe(false);
+		});
+
+		it('menghitung tinggi baris proporsional aman dan menonaktifkannya saat padat atau compact', () => {
+			const sixShort = Array.from({ length: 6 }, (_, i) => makeMapel(i + 1, 40));
+			expect(computeBalancedRowHeightPx(sixShort)).toBe(82);
+			expect(computeBalancedRowHeightPx(sixShort, { compact: true })).toBeNull();
+
+			const sixHeavy = Array.from({ length: 6 }, (_, i) => makeMapel(i + 1, 260));
+			expect(computeBalancedRowHeightPx(sixHeavy)).toBeNull();
+		});
+	});
+
+	describe('resolveRaporCoverMinistry', () => {
+		it('fallback ke Kementerian Pendidikan Dasar dan Menengah bila profil diisi nama yayasan atau kosong', () => {
+			expect(resolveRaporCoverMinistry('YAYASAN AL-ISHLAH KUALA GADING')).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+			expect(resolveRaporCoverMinistry('Dinas Pendidikan Kabupaten Indragiri Hulu')).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+			expect(resolveRaporCoverMinistry('')).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+			expect(resolveRaporCoverMinistry(null)).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+		});
+
+		it('mempertahankan nilai bila memang nama kementerian resmi', () => {
+			expect(resolveRaporCoverMinistry('Kementerian Agama Republik Indonesia')).toBe('KEMENTERIAN AGAMA REPUBLIK INDONESIA');
+			expect(resolveRaporCoverMinistry('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH')).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+		});
+
+		it('menggunakan field terpisah kementerian_rapor dari objek profil sekolah tanpa mencampurnya dengan yayasan', () => {
+			expect(
+				resolveRaporCoverMinistry({
+					kementerian: 'YAYASAN AL-ISHLAH KUALA GADING',
+					kementerian_rapor: 'Kementerian Pendidikan Dasar dan Menengah',
+				})
+			).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+
+			expect(
+				resolveRaporCoverMinistry({
+					kementerian: 'YAYASAN AL-ISHLAH KUALA GADING',
+					kementerian_rapor: 'Kementerian Agama RI',
+				})
+			).toBe('KEMENTERIAN AGAMA RI');
+
+			expect(
+				resolveRaporCoverMinistry({
+					kementerian: 'YAYASAN AL-ISHLAH KUALA GADING',
+					kementerian_rapor: '',
+				})
+			).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+		});
+	});
+});

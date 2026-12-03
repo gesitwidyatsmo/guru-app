@@ -1,58 +1,16 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
 import { normStatus, evaluateDailyAttendance, calculateHariAlfa, isJumatOrLibur } from '@/lib/absensiUtils';
+import { getERaporAuth, getWaliClassesForUser } from '@/lib/eraporAuth';
 
 export async function GET(req) {
 	try {
-		const cookieStore = await cookies();
-		const supabase = await createClient();
 		const { searchParams } = new URL(req.url);
 		const requestedKelasId = searchParams.get('id_kelas');
 
-		// Ambil identitas user dari session
-		const {
-			data: { user: authUser },
-		} = await supabase.auth.getUser();
-
-		// Ambil detail profil user dari header / cookie
-		let userId = req.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-		let userRole = req.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-		let userName = req.headers.get('x-user-name')
-			? decodeURIComponent(req.headers.get('x-user-name'))
-			: cookieStore.get('user_name')?.value
-			? decodeURIComponent(cookieStore.get('user_name').value)
-			: '';
-
-		if (authUser && (!userId || !userRole)) {
-			const { data: profile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role, nama_lengkap')
-				.eq('auth_id', authUser.id)
-				.single();
-
-			if (profile) {
-				userId = profile.id_user;
-				userRole = profile.role;
-				userName = profile.nama_lengkap;
-			}
-		}
-
-		if (!userId && userName) {
-			const { data: profile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role, nama_lengkap')
-				.eq('nama_lengkap', userName)
-				.maybeSingle();
-
-			if (profile) {
-				userId = profile.id_user;
-				userRole = profile.role;
-				userName = profile.nama_lengkap;
-			}
-		}
+		// Ambil identitas user secara aman dari token tertandatangani / Supabase Auth
+		const { userId, role: userRole, userName } = await getERaporAuth(req, supabaseAdmin);
 
 		if (!userId) {
 			return NextResponse.json({ error: 'Belum terautentikasi' }, { status: 401 });
@@ -68,8 +26,8 @@ export async function GET(req) {
 		// Cari kelas binaan
 		let targetKelas = null;
 
-		// Jika Admin atau Kepsek meminta preview kelas tertentu
-		if (requestedKelasId && (userRole === 'Admin' || userRole === 'Kepala Sekolah')) {
+		// Jika Admin, Kurikulum, Kepsek, atau Superadmin meminta preview kelas tertentu
+		if (requestedKelasId && ['Admin', 'Kepala Sekolah', 'Kurikulum', 'Superadmin'].includes(userRole)) {
 			const { data: kls } = await supabaseAdmin
 				.from('kelas')
 				.select('id, nama_kelas, wali_kelas, id_wali_kelas')
@@ -78,34 +36,10 @@ export async function GET(req) {
 			if (kls) targetKelas = kls;
 		}
 
-		// Jika belum ketemu dan user adalah Guru / Admin
+		// Jika belum ketemu, cek daftar kelas wali secara konsisten
 		if (!targetKelas && userId) {
-			// 1. Coba cari di tabel relasi wali_kelas
-			const { data: relasiWali } = await supabaseAdmin
-				.from('wali_kelas')
-				.select('id_kelas, is_active')
-				.eq('user_id', userId)
-				.eq('is_active', true)
-				.maybeSingle();
-
-			if (relasiWali?.id_kelas) {
-				const { data: kls } = await supabaseAdmin
-					.from('kelas')
-					.select('id, nama_kelas, wali_kelas, id_wali_kelas')
-					.eq('id', relasiWali.id_kelas)
-					.maybeSingle();
-				if (kls) targetKelas = kls;
-			}
-
-			// 2. Fallback cek langsung di tabel kelas (id_wali_kelas)
-			if (!targetKelas) {
-				const { data: directKls } = await supabaseAdmin
-					.from('kelas')
-					.select('id, nama_kelas, wali_kelas, id_wali_kelas')
-					.eq('id_wali_kelas', userId)
-					.maybeSingle();
-				if (directKls) targetKelas = directKls;
-			}
+			const waliClasses = await getWaliClassesForUser(supabaseAdmin, { userId, userName });
+			targetKelas = waliClasses[0] || null;
 		}
 
 		// Jika bukan wali kelas aktif

@@ -1,58 +1,23 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
-
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	if (!userId) {
-		const rawName = request.headers.get('x-user-name') || cookieStore.get('user_name')?.value;
-		if (rawName) {
-			const userName = decodeURIComponent(rawName);
-			const { data: u } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('nama_lengkap', userName)
-				.maybeSingle();
-			if (u) {
-				userId = u.id_user;
-				role = role || u.role;
-			}
-		}
-	}
-
-	return { role, userId };
-}
+import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
+import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
+import { extractTingkat } from '@/utils/erapor';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
+		const { role, userId } = auth;
 		const { searchParams } = new URL(request.url);
 		let semester = parseInt(searchParams.get('semester') || '1', 10);
 		let tahunAjaran = searchParams.get('tahun_ajaran');
 
-		// Ambil TA aktif jika tidak dispesifikasikan
 		if (!tahunAjaran) {
 			const { data: taAktif } = await supabase
 				.from('tahun_ajar')
@@ -63,68 +28,160 @@ export async function GET(request) {
 				tahunAjaran = taAktif.nama;
 				semester = taAktif.semester;
 			}
-			// Jika benar-benar tidak ada TA aktif, biarkan null — query rapor tidak akan filter
 		}
 
-		// 1. Cek Wali Kelas Info
+		// 1. Cek Wali Kelas Info (konsisten: id_wali_kelas, tabel wali_kelas, & teks kelas.wali_kelas)
 		let waliKelasInfo = null;
+		let waliKelasList = [];
 		if (userId) {
-			const [{ data: directKls }, { data: relasiKls }] = await Promise.all([
-				supabase.from('kelas').select('id, nama_kelas, wali_kelas').eq('id_wali_kelas', userId).maybeSingle(),
-				supabase.from('wali_kelas').select('id_kelas, kelas:id_kelas(id, nama_kelas, wali_kelas)').eq('user_id', userId).eq('is_active', true).maybeSingle(),
-			]);
-
-			const targetKls = directKls || relasiKls?.kelas;
+			waliKelasList = await getWaliClassesForUser(supabase, {
+				userId,
+				userName: auth.userName,
+			});
+			const targetKls = waliKelasList[0] || null;
 			if (targetKls) {
-				const [sCountRes, presCountRes, eksCountRes, nilaiKuantitatifRes, nilaiKualitatifRes, totalMapelRes] = await Promise.all([
-					supabase.from('siswa').select('id', { count: 'exact', head: true }).eq('kelas', targetKls.nama_kelas).eq('status', 'Aktif'),
-					supabase.from('rapor_ketidakhadiran').select('id', { count: 'exact', head: true }).eq('kelas_id', targetKls.id).eq('semester', semester).eq('tahun_ajaran', tahunAjaran),
-					supabase.from('rapor_ekstrakurikuler').select('siswa_id').eq('kelas_id', targetKls.id).eq('semester', semester).eq('tahun_ajaran', tahunAjaran),
-					supabase.from('rapor_nilai_kuantitatif').select('mapel_id').eq('kelas_id', targetKls.id).eq('semester', semester).eq('tahun_ajaran', tahunAjaran),
-					supabase.from('rapor_nilai_kualitatif').select('mapel_id').eq('kelas_id', targetKls.id).eq('semester', semester).eq('tahun_ajaran', tahunAjaran),
-					supabase.from('mapel').select('id', { count: 'exact', head: true }),
+				const [
+					activeSiswaRes,
+					presCountRes,
+					eksCountRes,
+					nilaiKuantitatifRes,
+					nilaiKualitatifRes,
+					allMapelRes,
+					kbmJadwalRes,
+				] = await Promise.all([
+					fetchStudentsForKelasPeriod(supabase, {
+						kelasId: targetKls.id,
+						kelasNama: targetKls.nama_kelas,
+						tahunAjaran,
+						semester,
+						columns: ['id'],
+					}),
+					supabase
+						.from('rapor_ketidakhadiran')
+						.select('siswa_id')
+						.eq('kelas_id', targetKls.id)
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					supabase
+						.from('rapor_ekstrakurikuler')
+						.select('siswa_id, predikat, keterangan')
+						.eq('kelas_id', targetKls.id)
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					supabase
+						.from('rapor_nilai_kuantitatif')
+						.select('mapel_id, siswa_id')
+						.eq('kelas_id', targetKls.id)
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					supabase
+						.from('rapor_nilai_kualitatif')
+						.select('mapel_id, siswa_id')
+						.eq('kelas_id', targetKls.id)
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					supabase.from('mapel').select('id, mapel, nama_resmi, kelompok'),
+					fetchPeriodKbmAndJadwal(supabase, {
+						tahunAjar: tahunAjaran,
+						semester,
+						kelas: targetKls.nama_kelas,
+						selectFields: 'mapel, tahun_ajar, semester',
+					}),
 				]);
 
-				const uniqueEksSiswa = new Set((eksCountRes.data || []).map((r) => r.siswa_id)).size;
-				const kuantitatifMapelSet = new Set((nilaiKuantitatifRes.data || []).map((r) => r.mapel_id));
-				const kualitatifMapelSet = new Set((nilaiKualitatifRes.data || []).map((r) => r.mapel_id));
-				// Untuk mapel ekskul (Aswaja & Khot), jika kuantitatif terisi otomatis dihitung lengkap
-				const mapelLengkapList = [...kuantitatifMapelSet].filter(
-					(mId) => mId === 'MP-ASW' || mId === 'MP-KHOT' || kualitatifMapelSet.has(mId)
-				);
+				const activeSiswaIds = new Set((activeSiswaRes.data || []).map((s) => String(s.id)));
+				const totalSiswaAktif = activeSiswaIds.size;
+
+				const classMapelNames = new Set([
+					...(kbmJadwalRes.jadwalRows || []).map((j) => j.mapel).filter(Boolean),
+					...(kbmJadwalRes.kbmRows || []).map((k) => k.mapel).filter(Boolean),
+				]);
+
+				const nkActiveByMapel = new Map();
+				(nilaiKuantitatifRes.data || []).forEach((r) => {
+					if (!activeSiswaIds.has(String(r.siswa_id))) return;
+					if (!nkActiveByMapel.has(r.mapel_id)) nkActiveByMapel.set(r.mapel_id, new Set());
+					nkActiveByMapel.get(r.mapel_id).add(String(r.siswa_id));
+				});
+
+				const nklActiveByMapel = new Map();
+				(nilaiKualitatifRes.data || []).forEach((r) => {
+					if (!activeSiswaIds.has(String(r.siswa_id))) return;
+					if (!nklActiveByMapel.has(r.mapel_id)) nklActiveByMapel.set(r.mapel_id, new Set());
+					nklActiveByMapel.get(r.mapel_id).add(String(r.siswa_id));
+				});
+
+				// Hitung hanya mapel intrakurikuler aktif pada rombel ini
+				const intraMapels = (allMapelRes.data || []).filter((m) => {
+					if (m.id === 'MP-ASW' || m.id === 'MP-KHOT' || m.kelompok === 'Ekskul' || isEkskulMapel(m.id, m)) {
+						return false;
+					}
+					if (classMapelNames.size === 0) return true;
+					return (
+						classMapelNames.has(m.mapel) ||
+						classMapelNames.has(m.nama_resmi) ||
+						nkActiveByMapel.has(m.id) ||
+						nklActiveByMapel.has(m.id)
+					);
+				});
+
+				let mapelKuantitatifDone = 0;
+				let mapelKualitatifDone = 0;
+				let mapelLengkapDone = 0;
+
+				intraMapels.forEach((m) => {
+					const qDone = totalSiswaAktif > 0 && (nkActiveByMapel.get(m.id)?.size || 0) >= totalSiswaAktif;
+					const klDone = totalSiswaAktif > 0 && (nklActiveByMapel.get(m.id)?.size || 0) >= totalSiswaAktif;
+					if (qDone) mapelKuantitatifDone += 1;
+					if (klDone) mapelKualitatifDone += 1;
+					if (qDone && klDone) mapelLengkapDone += 1;
+				});
+
+				const uniquePresSiswa = new Set(
+					(presCountRes.data || []).map((r) => String(r.siswa_id)).filter((sid) => activeSiswaIds.has(sid))
+				).size;
+				const uniqueEksSiswa = new Set(
+					(eksCountRes.data || [])
+						.filter((r) => Boolean(String(r.predikat || '').trim() || String(r.keterangan || '').trim()))
+						.map((r) => String(r.siswa_id))
+						.filter((sid) => activeSiswaIds.has(sid))
+				).size;
 
 				waliKelasInfo = {
 					is_wali: true,
 					id: targetKls.id,
 					kelas_id: targetKls.id,
 					nama_kelas: targetKls.nama_kelas,
-					total_siswa: sCountRes.count || 0,
-					presensi_count: presCountRes.count || 0,
+					total_siswa: totalSiswaAktif,
+					presensi_count: uniquePresSiswa,
 					ekskul_count: uniqueEksSiswa,
-					mapel_masuk_count: kuantitatifMapelSet.size,
-					mapel_kuantitatif_count: kuantitatifMapelSet.size,
-					mapel_kualitatif_count: kualitatifMapelSet.size,
-					mapel_lengkap_count: mapelLengkapList.length,
-					total_mapel: totalMapelRes.count || 13,
+					mapel_masuk_count: mapelKuantitatifDone,
+					mapel_kuantitatif_count: mapelKuantitatifDone,
+					mapel_kualitatif_count: mapelKualitatifDone,
+					mapel_lengkap_count: mapelLengkapDone,
+					total_mapel: intraMapels.length,
 				};
 			}
 		}
 
-		// 2. Progres Guru Mapel (Kelas yang diajar oleh guru)
+		// 2. Progres Guru Mapel
 		let guruKbmProgress = [];
 		let totalSiswaGuru = 0;
 		let totalMapelGuru = 0;
 		let totalKelasGuru = 0;
 		let totalKuantitatifGuru = 0;
 		let totalKualitatifGuru = 0;
+		const taughtTpPairKeys = new Set();
 
 		if (userId) {
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase.from('guru_kbm').select('kelas, mapel').eq('id_user', userId),
-				supabase.from('jadwal').select('kelas, mapel').eq('id_user', userId),
-			]);
+			const { kbmRows: periodKbmRows, jadwalRows: periodJdwRows } = await fetchPeriodKbmAndJadwal(supabase, {
+				tahunAjar: tahunAjaran,
+				semester,
+				userId,
+				selectFields: 'kelas, mapel, tahun_ajar, semester',
+			});
 
-			const combinedRaw = [...(kbmRes.data || []), ...(jdwRes.data || [])];
+			const combinedRaw = [...periodKbmRows, ...periodJdwRows];
 			const seenKey = new Set();
 			const kbmRows = [];
 			for (const r of combinedRaw) {
@@ -143,82 +200,89 @@ export async function GET(request) {
 				totalKelasGuru = uniqueClasses.length;
 				totalMapelGuru = uniqueMapelNames.length;
 
-				// Map nama_kelas -> id kelas & nama_mapel -> id mapel
-				const [{ data: klsList }, { data: mplList }] = await Promise.all([
+				const [{ data: klsList }, { data: mplList }, { data: siswaData }] = await Promise.all([
 					supabase.from('kelas').select('id, nama_kelas').in('nama_kelas', uniqueClasses),
-					supabase.from('mapel').select('id, mapel, nama_resmi'),
+					supabase.from('mapel').select('id, mapel, nama_resmi, kelompok'),
+					supabase.from('siswa').select('id, kelas').in('kelas', uniqueClasses).eq('status', 'Aktif'),
 				]);
 
 				const kelasMap = Object.fromEntries((klsList || []).map((k) => [k.nama_kelas, k.id]));
+				const activeIdsByKelasId = {};
+				const countByKelas = {};
+				(siswaData || []).forEach((s) => {
+					countByKelas[s.kelas] = (countByKelas[s.kelas] || 0) + 1;
+					const kId = kelasMap[s.kelas];
+					if (kId) {
+						if (!activeIdsByKelasId[kId]) activeIdsByKelasId[kId] = new Set();
+						activeIdsByKelasId[kId].add(String(s.id));
+					}
+				});
+				totalSiswaGuru = (siswaData || []).length;
+
 				const mapelMap = {};
 				(mplList || []).forEach((m) => {
 					mapelMap[m.mapel] = m;
 					if (m.nama_resmi) mapelMap[m.nama_resmi] = m;
 				});
 
-				// Hitung siswa per kelas
-				const { data: siswaData } = await supabase
-					.from('siswa')
-					.select('id, kelas')
-					.in('kelas', uniqueClasses)
-					.eq('status', 'Aktif');
-
-				const countByKelas = {};
-				(siswaData || []).forEach((s) => {
-					countByKelas[s.kelas] = (countByKelas[s.kelas] || 0) + 1;
-				});
-
-				totalSiswaGuru = (siswaData || []).length;
-
-				// Ambil progres pengisian nilai kuantitatif & kualitatif untuk guru ini
 				const classIds = Object.values(kelasMap);
 				const mapelIds = (mplList || []).map((m) => m.id);
 
 				const [nkRes, nklRes] = await Promise.all([
-					supabase
-						.from('rapor_nilai_kuantitatif')
-						.select('kelas_id, mapel_id, siswa_id')
-						.in('kelas_id', classIds)
-						.in('mapel_id', mapelIds)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
-					supabase
-						.from('rapor_nilai_kualitatif')
-						.select('kelas_id, mapel_id, siswa_id')
-						.in('kelas_id', classIds)
-						.in('mapel_id', mapelIds)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
+					classIds.length > 0 && mapelIds.length > 0
+						? supabase
+								.from('rapor_nilai_kuantitatif')
+								.select('kelas_id, mapel_id, siswa_id')
+								.in('kelas_id', classIds)
+								.in('mapel_id', mapelIds)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						: { data: [] },
+					classIds.length > 0 && mapelIds.length > 0
+						? supabase
+								.from('rapor_nilai_kualitatif')
+								.select('kelas_id, mapel_id, siswa_id')
+								.in('kelas_id', classIds)
+								.in('mapel_id', mapelIds)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						: { data: [] },
 				]);
 
-				// Buat map: `${kelas_id}_${mapel_id}` -> count
-				const nkMap = {};
+				const nkSetMap = {};
 				(nkRes.data || []).forEach((row) => {
+					if (!activeIdsByKelasId[row.kelas_id]?.has(String(row.siswa_id))) return;
 					const k = `${row.kelas_id}_${row.mapel_id}`;
-					nkMap[k] = (nkMap[k] || 0) + 1;
+					if (!nkSetMap[k]) nkSetMap[k] = new Set();
+					nkSetMap[k].add(String(row.siswa_id));
 				});
 
-				const nklMap = {};
+				const nklSetMap = {};
 				(nklRes.data || []).forEach((row) => {
+					if (!activeIdsByKelasId[row.kelas_id]?.has(String(row.siswa_id))) return;
 					const k = `${row.kelas_id}_${row.mapel_id}`;
-					nklMap[k] = (nklMap[k] || 0) + 1;
+					if (!nklSetMap[k]) nklSetMap[k] = new Set();
+					nklSetMap[k].add(String(row.siswa_id));
 				});
 
 				guruKbmProgress = kbmRows.map((row) => {
 					const kId = kelasMap[row.kelas];
 					const mplObj = mapelMap[row.mapel];
 					const mId = mplObj?.id;
+					const tingkatNum = extractTingkat(row.kelas);
+					if (mId && tingkatNum) {
+						taughtTpPairKeys.add(`${mId}::${tingkatNum}`);
+					}
 					const sTotal = countByKelas[row.kelas] || 0;
 					const key = `${kId}_${mId}`;
-					const nkCount = nkMap[key] || 0;
-					const nklCount = nklMap[key] || 0;
+					const nkCount = nkSetMap[key]?.size || 0;
+					const nklCount = nklSetMap[key]?.size || 0;
 
 					totalKuantitatifGuru += nkCount;
 					totalKualitatifGuru += nklCount;
 
-					const isEkskulSubject = mId === 'MP-ASW' || mId === 'MP-KHOT' || isEkskulMapel(row.mapel);
+					const isEkskulSubject = mId === 'MP-ASW' || mId === 'MP-KHOT' || isEkskulMapel(mId || row.mapel, mplObj);
 					const isKuantitatifDone = sTotal > 0 && nkCount >= sTotal;
-					// Untuk mapel ekskul (Aswaja & Khot), kualitatif otomatis dianggap lengkap jika nilai angka sudah diisi
 					const isKualitatifDone = isEkskulSubject
 						? isKuantitatifDone
 						: sTotal > 0 && nklCount >= sTotal;
@@ -242,9 +306,20 @@ export async function GET(request) {
 			}
 		}
 
-		// Total TP yang sudah dibuat oleh guru ini
 		let tpCount = 0;
-		if (userId) {
+		if (PRIVILEGED_ROLES.has(role)) {
+			const { count } = await supabase
+				.from('rapor_tp')
+				.select('id', { count: 'exact', head: true });
+			tpCount = count || 0;
+		} else if (taughtTpPairKeys.size > 0) {
+			const taughtMapelIds = [...new Set([...taughtTpPairKeys].map((k) => k.split('::')[0]))];
+			const { data: tpRows } = await supabase
+				.from('rapor_tp')
+				.select('id, mapel_id, tingkat')
+				.in('mapel_id', taughtMapelIds);
+			tpCount = (tpRows || []).filter((tp) => taughtTpPairKeys.has(`${tp.mapel_id}::${tp.tingkat}`)).length;
+		} else if (userId) {
 			const { count } = await supabase
 				.from('rapor_tp')
 				.select('id', { count: 'exact', head: true })
@@ -254,9 +329,10 @@ export async function GET(request) {
 
 		return NextResponse.json({
 			role: role || 'Guru',
-			is_guru: role === 'Guru',
+			is_guru: role === 'Guru' || role === 'Wali Kelas',
 			is_wali_kelas: Boolean(waliKelasInfo?.is_wali),
 			wali_kelas_info: waliKelasInfo,
+			wali_kelas_list: waliKelasList.map((k) => ({ id: k.id, nama_kelas: k.nama_kelas })),
 			guru_kbm_progress: guruKbmProgress,
 			tp_count: tpCount,
 			total_siswa: totalSiswaGuru,

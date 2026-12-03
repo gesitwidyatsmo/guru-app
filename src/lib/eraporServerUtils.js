@@ -1,0 +1,549 @@
+import { normStatus, parseJamPelajaran, calculateHariAlfa, evaluateDailyAttendance, isJumatOrLibur } from '@/lib/absensiUtils';
+import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
+import { fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
+
+/**
+ * Menentukan rentang tanggal mulai & selesai untuk semester tertentu.
+ * Memprioritaskan `tanggal_mulai` & `tanggal_selesai` dari baris `tahun_ajar`;
+ * fallback ke konvensi tahun ajaran Indonesia (Sem 1: Jul-Des tahun_awal, Sem 2: Jan-Jun tahun_akhir).
+ */
+export function resolveSemesterDateRange(tahunAjaran = '', semester = 1, taRow = null) {
+	const startRaw = taRow?.tanggal_mulai ? String(taRow.tanggal_mulai).slice(0, 10) : '';
+	const endRaw = taRow?.tanggal_selesai ? String(taRow.tanggal_selesai).slice(0, 10) : '';
+	if (startRaw && endRaw) {
+		return { startDate: startRaw, endDate: endRaw };
+	}
+
+	const sem = parseInt(semester || '1', 10) === 2 ? 2 : 1;
+	const parts = String(tahunAjaran || '')
+		.split('/')
+		.map((s) => parseInt(s.trim(), 10))
+		.filter((n) => !Number.isNaN(n) && n >= 2000 && n <= 2100);
+
+	if (parts.length > 0) {
+		const year1 = parts[0];
+		const year2 = parts[1] || year1 + 1;
+		return sem === 2
+			? { startDate: `${year2}-01-01`, endDate: `${year2}-06-30` }
+			: { startDate: `${year1}-07-01`, endDate: `${year1}-12-31` };
+	}
+
+	return { startDate: startRaw || null, endDate: endRaw || null };
+}
+
+/**
+ * Menghitung rekap Sakit, Izin, dan Alfa per siswa pada semester tertentu.
+ * Memastikan hari yang diputuskan "Hadir" oleh `evaluateDailyAttendance` (minimal hadir 1 JP)
+ * tidak menambah akumulasi `totalJpAlfa` palsu.
+ */
+export function computeSemesterAttendanceCounts({ siswaList = [], mapelSessions = [], harianSessions = [] }) {
+	const tanggalSet = new Set();
+
+	(mapelSessions || []).forEach((s) => {
+		if (s.tanggal) {
+			const tStr = String(s.tanggal).slice(0, 10);
+			if (!isJumatOrLibur(tStr)) tanggalSet.add(tStr);
+		}
+	});
+	(harianSessions || []).forEach((s) => {
+		if (s.tanggal) {
+			const tStr = String(s.tanggal).slice(0, 10);
+			if (!isJumatOrLibur(tStr)) tanggalSet.add(tStr);
+		}
+	});
+
+	const tanggalList = Array.from(tanggalSet);
+	const mapelByDateAndStudent = {};
+
+	(mapelSessions || []).forEach((m) => {
+		const tStr = m.tanggal ? String(m.tanggal).slice(0, 10) : '';
+		if (!tStr || isJumatOrLibur(tStr)) return;
+		if (!mapelByDateAndStudent[tStr]) mapelByDateAndStudent[tStr] = {};
+
+		const jpList = parseJamPelajaran(m.jam_ke);
+		const jp = jpList.length > 0 ? jpList.length : 1;
+
+		(m.absensi_mapel_siswa || []).forEach((rec) => {
+			const sid = String(rec.siswa_id);
+			if (!mapelByDateAndStudent[tStr][sid]) mapelByDateAndStudent[tStr][sid] = [];
+			mapelByDateAndStudent[tStr][sid].push({
+				jam_ke: m.jam_ke,
+				mapel: m.mapel,
+				jp,
+				status: rec.status,
+				keterangan: rec.keterangan || '',
+			});
+		});
+	});
+
+	const harianByDateAndStudent = {};
+	(harianSessions || []).forEach((h) => {
+		const tStr = h.tanggal ? String(h.tanggal).slice(0, 10) : '';
+		if (!tStr || isJumatOrLibur(tStr)) return;
+		if (!harianByDateAndStudent[tStr]) harianByDateAndStudent[tStr] = {};
+
+		(h.absensi_harian_siswa || []).forEach((rec) => {
+			const sid = String(rec.siswa_id);
+			harianByDateAndStudent[tStr][sid] = {
+				status: rec.status,
+				keterangan: rec.keterangan || '',
+			};
+		});
+	});
+
+	const countMap = {};
+	(siswaList || []).forEach((sw) => {
+		const sid = sw.id;
+		const sidStr = String(sid);
+		countMap[sid] = { sakit: 0, izin: 0, alfa: 0, tanpa_keterangan: 0 };
+		let totalJpAlfaOnAbsentDays = 0;
+		let fullAlfaDays = 0;
+
+		tanggalList.forEach((tanggal) => {
+			const studentSessions = mapelByDateAndStudent[tanggal]?.[sidStr];
+			let statusHarian = '';
+			let dayJpAlfa = 0;
+
+			if (studentSessions && studentSessions.length > 0) {
+				const evalRes = evaluateDailyAttendance(studentSessions);
+				statusHarian = evalRes.recommendedStatus;
+				if (normStatus(statusHarian) !== 'hadir') {
+					studentSessions.forEach((ss) => {
+						if (normStatus(ss.status) === 'alfa') dayJpAlfa += ss.jp;
+					});
+				}
+			} else if (harianByDateAndStudent[tanggal]?.[sidStr]) {
+				statusHarian = harianByDateAndStudent[tanggal][sidStr].status;
+				if (normStatus(statusHarian) === 'alfa') dayJpAlfa += 7;
+			}
+
+			const st = normStatus(statusHarian);
+			if (st === 'sakit') {
+				countMap[sid].sakit += 1;
+			} else if (st === 'izin') {
+				countMap[sid].izin += 1;
+			} else if (st === 'alfa') {
+				fullAlfaDays += 1;
+				totalJpAlfaOnAbsentDays += dayJpAlfa;
+			}
+		});
+
+		const alfaCalc = calculateHariAlfa(totalJpAlfaOnAbsentDays);
+		const finalAlfa = Math.max(fullAlfaDays, alfaCalc.totalHari);
+		countMap[sid].alfa = finalAlfa;
+		countMap[sid].tanpa_keterangan = finalAlfa;
+	});
+
+	return countMap;
+}
+
+/**
+ * Menghasilkan kode TP berikutnya (TP N) berbasis nomor maksimum eksisting,
+ * sehingga tidak duplikat jika ada TP lama yang dihapus.
+ */
+export function computeNextTpCode(existingTps = []) {
+	let maxNum = 0;
+	(existingTps || []).forEach((tp) => {
+		const match = String(tp?.kode_tp || '').match(/TP[\s-]*(\d+)/i);
+		if (match) {
+			const n = parseInt(match[1], 10);
+			if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+		}
+	});
+	const nextNum = Math.max(maxNum, (existingTps || []).length) + 1;
+	return `TP ${nextNum}`;
+}
+
+/**
+ * Menghitung total & rata-rata rapor secara seragam (2 desimal) untuk Leger & Juara.
+ */
+export function computeTotalAndAverage(values = []) {
+	let total = 0;
+	let count = 0;
+	(values || []).forEach((val) => {
+		if (val !== undefined && val !== null && val !== '' && !Number.isNaN(Number(val))) {
+			total += Number(val);
+			count += 1;
+		}
+	});
+	const totalNilai = Math.round(total * 100) / 100;
+	const rataRata = count > 0 ? parseFloat((total / count).toFixed(2)) : 0;
+	return { totalNilai, rataRata, count };
+}
+
+/**
+ * Menghitung agregat nilai lengkap beserta indikator kelengkapan mapel dan rata-rata pemeringkatan.
+ * Mencegah siswa dengan nilai mapel bolong/parsial menang peringkat dari siswa yang nilainya lengkap.
+ */
+export function computeStudentAggregate(values = [], { expectedCount = 0 } = {}) {
+	const { totalNilai, rataRata, count } = computeTotalAndAverage(values);
+	const denominator = expectedCount > 0 ? Math.max(count, expectedCount) : count;
+	const isNilaiLengkap = expectedCount > 0 ? count >= expectedCount : count > 0;
+	const rataRataRanking = denominator > 0 ? parseFloat((totalNilai / denominator).toFixed(2)) : 0;
+	return {
+		totalNilai,
+		rataRata,
+		rataRataRanking,
+		count,
+		expectedCount,
+		isNilaiLengkap,
+	};
+}
+
+/**
+ * Pembanding peringkat siswa adil: siswa dengan kelengkapan nilai penuh diprioritaskan
+ * di atas siswa yang nilainya belum lengkap, lalu dibandingkan rata-rata efektifnya.
+ */
+export function compareStudentRankingFair(a, b) {
+	if (typeof a?.is_nilai_lengkap === 'boolean' && typeof b?.is_nilai_lengkap === 'boolean') {
+		if (a.is_nilai_lengkap !== b.is_nilai_lengkap) {
+			return a.is_nilai_lengkap ? -1 : 1;
+		}
+	}
+	const rankAvgDiff = (b?.rata_rata_ranking ?? b?.rata_rata ?? 0) - (a?.rata_rata_ranking ?? a?.rata_rata ?? 0);
+	if (Math.abs(rankAvgDiff) > 0.0001) return rankAvgDiff;
+	const avgDiff = (b?.rata_rata || 0) - (a?.rata_rata || 0);
+	if (Math.abs(avgDiff) > 0.0001) return avgDiff;
+	const totalDiff = (b?.total_nilai || 0) - (a?.total_nilai || 0);
+	if (totalDiff !== 0) return totalDiff;
+	return String(a?.nama_lengkap || '').localeCompare(String(b?.nama_lengkap || ''), 'id');
+}
+
+/**
+ * Menyimpan/menghapus nilai kuantitatif rapor secara seragam (Nilai Kuantitatif & Rekap Nilai),
+ * membersihkan deskripsi ekskul yang dikosongkan, dan menyinkronkan ke rapor_ekstrakurikuler.
+ */
+export async function persistKuantitatifGrades(
+	supabase,
+	{ kelasId, mapelId, semester, tahunAjaran, grades = [] }
+) {
+	const semNum = parseInt(semester, 10) || 1;
+	const { data: mapelInfo } = await supabase
+		.from('mapel')
+		.select('id, mapel, nama_resmi, kelompok')
+		.eq('id', mapelId)
+		.maybeSingle();
+
+	const isEks = Boolean(mapelInfo?.kelompok === 'Ekskul' || isEkskulMapel(mapelId, mapelInfo));
+
+	const emptySiswaIds = grades
+		.filter((g) => g?.siswa_id && (g.nilai_akhir === '' || g.nilai_akhir === null || isNaN(g.nilai_akhir)))
+		.map((g) => g.siswa_id);
+
+	if (emptySiswaIds.length > 0) {
+		await supabase
+			.from('rapor_nilai_kuantitatif')
+			.delete()
+			.eq('kelas_id', kelasId)
+			.eq('mapel_id', mapelId)
+			.eq('semester', semNum)
+			.eq('tahun_ajaran', tahunAjaran)
+			.in('siswa_id', emptySiswaIds);
+
+		if (isEks) {
+			await supabase
+				.from('rapor_nilai_kualitatif')
+				.delete()
+				.eq('kelas_id', kelasId)
+				.eq('mapel_id', mapelId)
+				.eq('semester', semNum)
+				.eq('tahun_ajaran', tahunAjaran)
+				.in('siswa_id', emptySiswaIds);
+		}
+	}
+
+	const validGrades = grades.filter(
+		(g) => g?.siswa_id && g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir)
+	);
+
+	const rowsToUpsert = validGrades.map((g) => ({
+		siswa_id: g.siswa_id,
+		kelas_id: kelasId,
+		mapel_id: mapelId,
+		semester: semNum,
+		tahun_ajaran: tahunAjaran,
+		nilai_akhir: Math.min(100, Math.max(0, parseFloat(g.nilai_akhir))),
+		updated_at: new Date().toISOString(),
+	}));
+
+	if (rowsToUpsert.length > 0) {
+		const { error } = await supabase.from('rapor_nilai_kuantitatif').upsert(rowsToUpsert, {
+			onConflict: 'siswa_id,mapel_id,kelas_id,semester,tahun_ajaran',
+		});
+		if (error) throw error;
+	}
+
+	// Sinkronkan narasi bila disediakan (non-empty upsert, empty on ekskul clears stale narasi)
+	const kualRows = [];
+	const clearDescSiswaIds = [];
+	validGrades.forEach((g) => {
+		if (g.deskripsi === undefined) return;
+		const cleanDesc = String(g.deskripsi || '').trim();
+		if (cleanDesc) {
+			kualRows.push({
+				siswa_id: g.siswa_id,
+				kelas_id: kelasId,
+				mapel_id: mapelId,
+				semester: semNum,
+				tahun_ajaran: tahunAjaran,
+				deskripsi_tertinggi: cleanDesc,
+				deskripsi_terendah: '',
+				updated_at: new Date().toISOString(),
+			});
+		} else if (isEks) {
+			clearDescSiswaIds.push(g.siswa_id);
+		}
+	});
+
+	if (kualRows.length > 0) {
+		await supabase.from('rapor_nilai_kualitatif').upsert(kualRows, {
+			onConflict: 'siswa_id,mapel_id,kelas_id,semester,tahun_ajaran',
+		});
+	}
+
+	if (clearDescSiswaIds.length > 0) {
+		await supabase
+			.from('rapor_nilai_kualitatif')
+			.delete()
+			.eq('kelas_id', kelasId)
+			.eq('mapel_id', mapelId)
+			.eq('semester', semNum)
+			.eq('tahun_ajaran', tahunAjaran)
+			.in('siswa_id', clearDescSiswaIds);
+	}
+
+	await syncEkskulFromKuantitatif(supabase, {
+		kelasId,
+		mapelId,
+		semester: semNum,
+		tahunAjaran,
+		grades,
+	});
+
+	return {
+		upsertedCount: rowsToUpsert.length,
+		deletedCount: emptySiswaIds.length,
+	};
+}
+
+/**
+ * Mengecek apakah ID berupa bilangan bulat positif yang aman untuk tipe SERIAL PostgreSQL.
+ */
+export function isValidSerialId(id) {
+	return typeof id === 'number' && Number.isInteger(id) && id > 0 && id <= 2147483647;
+}
+
+/**
+ * Mengecek apakah error Supabase berasal dari tabel/relasi yang belum dibuat (SQLSTATE 42P01).
+ */
+export function isMissingRelationError(err) {
+	const msg = String(err?.message || '');
+	return err?.code === '42P01' || /does not exist|relation .* does not exist/i.test(msg);
+}
+
+/**
+ * Mengecek apakah error Supabase berasal dari kolom opsional yang belum dimigrasi (SQLSTATE 42703).
+ */
+export function isMissingColumnError(err, columnName = '') {
+	const msg = String(err?.message || '');
+	const isColErr =
+		err?.code === '42703' ||
+		/does not exist|could not find the .* column/i.test(msg);
+	if (!isColErr) return false;
+	return columnName ? msg.includes(columnName) : true;
+}
+
+/**
+ * Mengambil tahun ajar & semester aktif dari tabel `tahun_ajar` (fallback aman ke 2026/2027 sem 1).
+ */
+export async function resolveActiveAcademicPeriod(db) {
+	try {
+		const { data: activeRow } = await db
+			.from('tahun_ajar')
+			.select('nama, semester')
+			.eq('is_aktif', true)
+			.maybeSingle();
+		if (activeRow?.nama) {
+			return {
+				tahunAjar: String(activeRow.nama).trim(),
+				semester: parseInt(activeRow.semester || '1', 10) || 1,
+			};
+		}
+	} catch {
+		// fallback default
+	}
+	return { tahunAjar: '2026/2027', semester: 1 };
+}
+
+/**
+ * Mengambil penugasan KBM & Jadwal secara aman untuk periode (tahunAjar, semester) tertentu.
+ * Jika semester 2 pada tahun ajar berjalan belum memiliki data KBM/jadwal di seluruh sekolah,
+ * otomatis fallback ke semester 1 pada tahun ajar yang sama (tanpa pernah membocorkan tahun ajar lain).
+ */
+export async function fetchPeriodKbmAndJadwal(
+	db,
+	{
+		tahunAjar = '',
+		semester = null,
+		semesters = null,
+		userId = '',
+		kelas = '',
+		kelasList = null,
+		mapel = '',
+		selectFields = 'kelas, mapel, tahun_ajar, semester',
+	} = {}
+) {
+	let targetTa = String(tahunAjar || '').trim();
+	let targetSem = semester ? parseInt(semester, 10) : null;
+	if (!targetTa || (!targetSem && !Array.isArray(semesters))) {
+		const active = await resolveActiveAcademicPeriod(db);
+		if (!targetTa) targetTa = active.tahunAjar;
+		if (!targetSem && !Array.isArray(semesters)) targetSem = active.semester;
+	}
+
+	const semList = Array.isArray(semesters) && semesters.length > 0 ? semesters : [targetSem || 1];
+
+	const runFilteredQueries = async (taFilter, sFilterList, usePeriodFilter = true) => {
+		const applyFilters = (q) => {
+			if (usePeriodFilter && taFilter) {
+				q = q.eq('tahun_ajar', taFilter);
+			}
+			if (usePeriodFilter && sFilterList.length === 1) {
+				q = q.eq('semester', sFilterList[0]);
+			} else if (usePeriodFilter && sFilterList.length > 1) {
+				q = q.in('semester', sFilterList);
+			}
+			if (userId) q = q.eq('id_user', userId);
+			if (kelas) q = q.eq('kelas', kelas);
+			if (Array.isArray(kelasList) && kelasList.length > 0) q = q.in('kelas', kelasList);
+			if (mapel) q = q.eq('mapel', mapel);
+			return q;
+		};
+
+		const [kbmRes, jdwRes] = await Promise.all([
+			applyFilters(db.from('guru_kbm').select(selectFields)),
+			applyFilters(db.from('jadwal').select(selectFields)),
+		]);
+		return { kbmRes, jdwRes };
+	};
+
+	let { kbmRes, jdwRes } = await runFilteredQueries(targetTa, semList, true);
+
+	if (isMissingColumnError(kbmRes.error) || isMissingColumnError(jdwRes.error)) {
+		const minimalFields = selectFields
+			.split(',')
+			.map((s) => s.trim())
+			.filter((s) => s !== 'tahun_ajar' && s !== 'semester')
+			.join(', ');
+		const applyBasic = (q) => {
+			if (userId) q = q.eq('id_user', userId);
+			if (kelas) q = q.eq('kelas', kelas);
+			if (Array.isArray(kelasList) && kelasList.length > 0) q = q.in('kelas', kelasList);
+			if (mapel) q = q.eq('mapel', mapel);
+			return q;
+		};
+		[kbmRes, jdwRes] = await Promise.all([
+			applyBasic(db.from('guru_kbm').select(minimalFields || 'kelas, mapel')),
+			applyBasic(db.from('jadwal').select(minimalFields || 'kelas, mapel')),
+		]);
+		return {
+			kbmRows: kbmRes.data || [],
+			jadwalRows: jdwRes.data || [],
+			tahunAjar: targetTa,
+			semester: semList[0],
+		};
+	}
+
+	let kbmRows = kbmRes.data || [];
+	let jadwalRows = jdwRes.data || [];
+
+	// Fallback aman hanya jika Sem 2 pada tahun ajar yang sama belum punya entri sama sekali di sekolah
+	if (
+		kbmRows.length === 0 &&
+		jadwalRows.length === 0 &&
+		semList.length === 1 &&
+		semList[0] === 2
+	) {
+		const [hasAnyKbmSem2, hasAnyJdwSem2] = await Promise.all([
+			db.from('guru_kbm').select('id_kbm').eq('tahun_ajar', targetTa).eq('semester', 2).limit(1),
+			db.from('jadwal').select('id').eq('tahun_ajar', targetTa).eq('semester', 2).limit(1),
+		]);
+		const sem2SeededAnywhere =
+			(hasAnyKbmSem2.data?.length || 0) > 0 || (hasAnyJdwSem2.data?.length || 0) > 0;
+
+		if (!sem2SeededAnywhere) {
+			const sem1Res = await runFilteredQueries(targetTa, [1], true);
+			kbmRows = sem1Res.kbmRes.data || [];
+			jadwalRows = sem1Res.jdwRes.data || [];
+		}
+	}
+
+	return {
+		kbmRows,
+		jadwalRows,
+		tahunAjar: targetTa,
+		semester: semList[0],
+	};
+}
+
+/**
+ * Mengambil daftar siswa untuk satu rombel & periode tertentu.
+ * Pada periode tahun ajaran aktif, memakai daftar siswa aktif kelas saat ini.
+ * Pada periode arsip (tahun ajaran berbeda, misal setelah promosi kelas atau kelulusan),
+ * merekonstruksi daftar siswa dari ID yang tercatat pada tabel rapor kelas tersebut.
+ */
+export async function fetchStudentsForKelasPeriod(
+	db,
+	{
+		kelasId,
+		kelasNama,
+		tahunAjaran,
+		semester = 1,
+		extraSemesters = [],
+		columns = ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin'],
+		optionalColumns = ['nisn', 'nomor_absen'],
+		orderByAbsen = false,
+	} = {}
+) {
+	const active = await resolveActiveAcademicPeriod(db);
+	const isSameAcademicYear = !tahunAjaran || active.tahunAjar === String(tahunAjaran).trim();
+	const semList = [...new Set([parseInt(semester, 10) || 1, ...extraSemesters].map((s) => parseInt(s, 10) || 1))];
+
+	if (!isSameAcademicYear && kelasId && tahunAjaran) {
+		const [nkRes, nklRes, absRes, eksRes, catRes] = await Promise.all([
+			db.from('rapor_nilai_kuantitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+			db.from('rapor_nilai_kualitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+			db.from('rapor_ketidakhadiran').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+			db.from('rapor_ekstrakurikuler').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+			db.from('rapor_catatan_wali').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+		]);
+
+		const recordedIds = new Set();
+		[nkRes.data, nklRes.data, absRes.data, eksRes.data, catRes.data].forEach((rows) => {
+			(rows || []).forEach((r) => {
+				if (r?.siswa_id) recordedIds.add(r.siswa_id);
+			});
+		});
+
+		if (recordedIds.size > 0) {
+			const res = await fetchSiswaSafe(db, {
+				kelasNama: null,
+				status: null,
+				siswaIds: [...recordedIds],
+				columns,
+				optionalColumns,
+				orderByAbsen,
+			});
+			return { ...res, isArchive: true };
+		}
+	}
+
+	const res = await fetchSiswaSafe(db, {
+		kelasNama,
+		status: 'Aktif',
+		columns,
+		optionalColumns,
+		orderByAbsen,
+	});
+	return { ...res, isArchive: !isSameAcademicYear };
+}

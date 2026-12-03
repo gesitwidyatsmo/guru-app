@@ -4,6 +4,48 @@ import { useState, useEffect } from 'react';
 import Swal from 'sweetalert2';
 import { X, Edit3, UserPlus, Check } from 'lucide-react';
 
+const EMPTY_BIODATA_FORM = {
+	id: '',
+	nis: '',
+	nisn: '',
+	nik: '',
+	nama_lengkap: '',
+	kelas: '',
+	jenis_kelamin: 'Laki-laki',
+	status: 'Aktif',
+	tempat_lahir: '',
+	tanggal_lahir: '',
+	agama: 'Islam',
+	status_dalam_keluarga: 'Anak Kandung',
+	anak_ke: '',
+	jumlah_saudara: '',
+	sekolah_asal: '',
+	diterima_di_kelas: '',
+	diterima_pada_tanggal: '',
+	alamat: '',
+	rt: '',
+	rw: '',
+	dusun: '',
+	kelurahan: '',
+	kecamatan: '',
+	kode_pos: '',
+	jenis_tinggal: 'Bersama orang tua',
+	no_hp: '',
+	nama_ayah: '',
+	pendidikan_ayah: '',
+	pekerjaan_ayah: '',
+	nama_ibu: '',
+	pendidikan_ibu: '',
+	pekerjaan_ibu: 'Ibu Rumah Tangga',
+	alamat_orang_tua: '',
+	telepon_orang_tua: '',
+	nama_wali: '',
+	pendidikan_wali: '',
+	pekerjaan_wali: '',
+	alamat_wali: '',
+	telepon_wali: '',
+};
+
 export default function ModalEditBiodataSiswa({
 	isOpen,
 	onClose,
@@ -16,42 +58,10 @@ export default function ModalEditBiodataSiswa({
 	const [activeTab, setActiveTab] = useState('akademik');
 	const [loading, setLoading] = useState(false);
 
-	const emptyForm = {
-		id: '',
-		nis: '',
-		nisn: '',
-		nik: '',
-		nama_lengkap: '',
+	const [formData, setFormData] = useState(() => ({
+		...EMPTY_BIODATA_FORM,
 		kelas: defaultKelas || '',
-		jenis_kelamin: 'Laki-laki',
-		status: 'Aktif',
-		tempat_lahir: '',
-		tanggal_lahir: '',
-		agama: 'Islam',
-		anak_ke: '',
-		jumlah_saudara: '',
-		sekolah_asal: '',
-		alamat: '',
-		rt: '',
-		rw: '',
-		dusun: '',
-		kelurahan: '',
-		kecamatan: '',
-		kode_pos: '',
-		jenis_tinggal: 'Bersama orang tua',
-		no_hp: '',
-		nama_ayah: '',
-		pendidikan_ayah: '',
-		pekerjaan_ayah: '',
-		nama_ibu: '',
-		pendidikan_ibu: '',
-		pekerjaan_ibu: 'Ibu Rumah Tangga',
-		nama_wali: '',
-		pendidikan_wali: '',
-		pekerjaan_wali: '',
-	};
-
-	const [formData, setFormData] = useState(emptyForm);
+	}));
 
 	useEffect(() => {
 		if (isOpen) {
@@ -68,9 +78,12 @@ export default function ModalEditBiodataSiswa({
 					tempat_lahir: initialData.tempat_lahir || '',
 					tanggal_lahir: initialData.tanggal_lahir ? String(initialData.tanggal_lahir).substring(0, 10) : '',
 					agama: initialData.agama || 'Islam',
+					status_dalam_keluarga: initialData.status_dalam_keluarga || 'Anak Kandung',
 					anak_ke: initialData.anak_ke !== null && initialData.anak_ke !== undefined ? String(initialData.anak_ke) : '',
 					jumlah_saudara: initialData.jumlah_saudara !== null && initialData.jumlah_saudara !== undefined ? String(initialData.jumlah_saudara) : '',
 					sekolah_asal: initialData.sekolah_asal || '',
+					diterima_di_kelas: initialData.diterima_di_kelas || '',
+					diterima_pada_tanggal: initialData.diterima_pada_tanggal ? String(initialData.diterima_pada_tanggal).substring(0, 10) : '',
 					alamat: initialData.alamat || '',
 					rt: initialData.rt || '',
 					rw: initialData.rw || '',
@@ -86,14 +99,20 @@ export default function ModalEditBiodataSiswa({
 					nama_ibu: initialData.nama_ibu || '',
 					pendidikan_ibu: initialData.pendidikan_ibu || '',
 					pekerjaan_ibu: initialData.pekerjaan_ibu || 'Ibu Rumah Tangga',
+					alamat_orang_tua: initialData.alamat_orang_tua || '',
+					telepon_orang_tua: initialData.telepon_orang_tua || '',
 					nama_wali: initialData.nama_wali || '',
 					pendidikan_wali: initialData.pendidikan_wali || '',
 					pekerjaan_wali: initialData.pekerjaan_wali || '',
+					alamat_wali: initialData.alamat_wali || '',
+					telepon_wali: initialData.telepon_wali || '',
 				});
 			} else {
+				const initKelas = defaultKelas || (kelasList[0]?.kelas || kelasList[0]?.nama_kelas || '');
 				setFormData({
-					...emptyForm,
-					kelas: defaultKelas || (kelasList[0]?.kelas || kelasList[0]?.nama_kelas || ''),
+					...EMPTY_BIODATA_FORM,
+					kelas: initKelas,
+					diterima_di_kelas: initKelas,
 				});
 			}
 			setActiveTab('akademik');
@@ -310,7 +329,19 @@ export default function ModalEditBiodataSiswa({
 								</div>
 							</div>
 
-							<div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+							<div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
+								<div>
+									<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1'>
+										Status dlm Keluarga
+									</label>
+									<input
+										type='text'
+										placeholder='Anak Kandung / Anak Tiri / Anak Angkat'
+										className='w-full px-3 py-2 bg-white border-[2.5px] border-[#0D0D0D]'
+										value={formData.status_dalam_keluarga}
+										onChange={(e) => setFormData({ ...formData, status_dalam_keluarga: e.target.value })}
+									/>
+								</div>
 								<div>
 									<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1'>
 										Anak Ke-berapa
@@ -350,6 +381,43 @@ export default function ModalEditBiodataSiswa({
 									value={formData.sekolah_asal}
 									onChange={(e) => setFormData({ ...formData, sekolah_asal: e.target.value })}
 								/>
+							</div>
+
+							<div className='p-3.5 bg-emerald-50 border-[2.5px] border-[#0D0D0D] space-y-2.5'>
+								<p className='text-xs font-black uppercase text-[#0D0D0D] tracking-wider'>
+									Diterima di Sekolah Ini (Lembar Biodata Rapor)
+								</p>
+								<div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+									<div>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase tracking-wider mb-1'>
+											Diterima di Kelas
+										</label>
+										<input
+											type='text'
+											placeholder='Contoh: VII.A atau VIII.B'
+											className='w-full px-3 py-2 bg-white border-[2.5px] border-[#0D0D0D]'
+											value={formData.diterima_di_kelas}
+											onChange={(e) => setFormData({ ...formData, diterima_di_kelas: e.target.value })}
+										/>
+										<p className='text-[10px] text-gray-600 mt-1'>
+											Isi kelas awal masuk (untuk siswa pindahan isi kelas masuknya).
+										</p>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase tracking-wider mb-1'>
+											Tanggal Diterima
+										</label>
+										<input
+											type='date'
+											className='w-full px-3 py-2 bg-white border-[2.5px] border-[#0D0D0D]'
+											value={formData.diterima_pada_tanggal}
+											onChange={(e) => setFormData({ ...formData, diterima_pada_tanggal: e.target.value })}
+										/>
+										<p className='text-[10px] text-gray-600 mt-1'>
+											Dipakai juga pada tanggal TTD Kepala Sekolah di lembar biodata rapor.
+										</p>
+									</div>
+								</div>
 							</div>
 						</div>
 					)}
@@ -539,6 +607,35 @@ export default function ModalEditBiodataSiswa({
 								</div>
 							</div>
 
+							{/* Alamat & Kontak Orang Tua */}
+							<div className='p-3.5 bg-amber-50 border-[2.5px] border-[#0D0D0D] space-y-2.5'>
+								<h3 className='font-black text-xs sm:text-sm text-[#0D0D0D] uppercase tracking-wider flex items-center gap-1.5'>
+									🏠 Alamat &amp; Telepon Orang Tua (Lembar Biodata Rapor)
+								</h3>
+								<div className='grid grid-cols-1 sm:grid-cols-3 gap-2.5'>
+									<div className='sm:col-span-2'>
+										<label className='block text-[11px] font-black text-gray-700 uppercase mb-1'>Alamat Orang Tua</label>
+										<input
+											type='text'
+											placeholder='Kosongkan jika sama dengan alamat siswa'
+											className='w-full px-3 py-1.5 bg-white border-[2px] border-[#0D0D0D] text-xs'
+											value={formData.alamat_orang_tua}
+											onChange={(e) => setFormData({ ...formData, alamat_orang_tua: e.target.value })}
+										/>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black text-gray-700 uppercase mb-1'>No. Telepon Rumah / HP</label>
+										<input
+											type='text'
+											placeholder='08xxxxxxxxxx'
+											className='w-full px-3 py-1.5 bg-white border-[2px] border-[#0D0D0D] text-xs'
+											value={formData.telepon_orang_tua}
+											onChange={(e) => setFormData({ ...formData, telepon_orang_tua: e.target.value })}
+										/>
+									</div>
+								</div>
+							</div>
+
 							{/* Wali */}
 							<div className='p-3.5 bg-emerald-50 border-[2.5px] border-[#0D0D0D] space-y-2.5'>
 								<h3 className='font-black text-xs sm:text-sm text-[#0D0D0D] uppercase tracking-wider flex items-center gap-1.5'>
@@ -570,6 +667,28 @@ export default function ModalEditBiodataSiswa({
 											className='w-full px-3 py-1.5 bg-white border-[2px] border-[#0D0D0D] text-xs'
 											value={formData.pekerjaan_wali}
 											onChange={(e) => setFormData({ ...formData, pekerjaan_wali: e.target.value })}
+										/>
+									</div>
+								</div>
+								<div className='grid grid-cols-1 sm:grid-cols-3 gap-2.5'>
+									<div className='sm:col-span-2'>
+										<label className='block text-[11px] font-black text-gray-700 uppercase mb-1'>Alamat Wali</label>
+										<input
+											type='text'
+											placeholder='Alamat lengkap wali siswa'
+											className='w-full px-3 py-1.5 bg-white border-[2px] border-[#0D0D0D] text-xs'
+											value={formData.alamat_wali}
+											onChange={(e) => setFormData({ ...formData, alamat_wali: e.target.value })}
+										/>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black text-gray-700 uppercase mb-1'>No. Telepon Wali</label>
+										<input
+											type='text'
+											placeholder='08xxxxxxxxxx'
+											className='w-full px-3 py-1.5 bg-white border-[2px] border-[#0D0D0D] text-xs'
+											value={formData.telepon_wali}
+											onChange={(e) => setFormData({ ...formData, telepon_wali: e.target.value })}
 										/>
 									</div>
 								</div>

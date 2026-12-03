@@ -19,6 +19,8 @@ import {
 	BookOpen,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
+import { useAcademic } from '@/context/AcademicContext';
+import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import {
 	isEkskulMapel,
 	getOfficialEkskulName,
@@ -28,6 +30,13 @@ import {
 } from '@/lib/eraporEkskulUtils';
 
 export default function NilaiKuantitatifPage() {
+	const { userRole } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	const [allKelasList, setAllKelasList] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
@@ -55,10 +64,6 @@ export default function NilaiKuantitatifPage() {
 	const [kkm, setKkm] = useState(75);
 	const [kkmSource, setKkmSource] = useState('Kurikulum');
 
-	// Active academic period
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
-
 	const [students, setStudents] = useState([]);
 	const [grades, setGrades] = useState({});
 	const [loading, setLoading] = useState(true);
@@ -66,15 +71,15 @@ export default function NilaiKuantitatifPage() {
 	const [saving, setSaving] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
+	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 
-	// Fetch initial master mapel, kelas & tahun ajar
+	// Fetch initial master mapel & kelas
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resMapel, resKelas, resTahun] = await Promise.all([
+				const [resMapel, resKelas] = await Promise.all([
 					fetch('/api/mapel?only_kbm=true'),
 					fetch('/api/kelas?only_kbm=true'),
-					fetch('/api/tahun-ajar'),
 				]);
 
 				let initialMapel = [];
@@ -87,15 +92,6 @@ export default function NilaiKuantitatifPage() {
 				if (resKelas.ok) {
 					initialKelas = (await resKelas.json()) || [];
 					setAllKelasList(initialKelas);
-				}
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
 				}
 
 				// Check URL search params for deep linking from dashboard
@@ -184,6 +180,33 @@ export default function NilaiKuantitatifPage() {
 		});
 	}, []);
 
+	const applyTemplatesToAllStudents = useCallback(() => {
+		if (!isEkskulMode || isWriteLocked) return;
+		setCustomDescriptions((prev) => {
+			const next = { ...prev };
+			students.forEach((s) => {
+				const raw = grades[s.siswa_id];
+				if (raw !== '' && raw !== null && raw !== undefined && !isNaN(raw)) {
+					const pred = getPredikatFromNilai(Number(raw));
+					const key = pred === 'Sangat Baik' ? 'A' : pred === 'Baik' ? 'B' : pred === 'Cukup' ? 'C' : 'D';
+					if (ekskulTemplates[key]) {
+						next[s.siswa_id] = ekskulTemplates[key];
+					} else {
+						delete next[s.siswa_id];
+					}
+				}
+			});
+			return next;
+		});
+		Swal.fire({
+			icon: 'success',
+			title: 'Template Diterapkan',
+			text: 'Narasi template A–D diterapkan ke semua siswa yang memiliki nilai. Klik "Simpan Nilai" untuk menyimpan.',
+			timer: 1800,
+			showConfirmButton: false,
+		});
+	}, [isEkskulMode, isWriteLocked, students, grades, ekskulTemplates]);
+
 	// Fetch student list & existing grades when filter changes
 	const fetchStudentsAndGrades = useCallback(async () => {
 		if (!selectedKelasId || !selectedMapelId) {
@@ -202,7 +225,7 @@ export default function NilaiKuantitatifPage() {
 		}
 		try {
 			setLoading(true);
-			const url = `/api/erapor/nilai-kuantitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${tahunAjaran}`;
+			const url = `/api/erapor/nilai-kuantitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
 			const res = await fetch(url);
 			if (res.ok) {
 				const json = await res.json();
@@ -264,6 +287,32 @@ export default function NilaiKuantitatifPage() {
 			num = num.replace(/^0+/, '');
 		}
 		if (parseFloat(num) > 100) num = '100';
+
+		if (isEkskulMode) {
+			const prevRaw = grades[siswaId];
+			const prevNum = prevRaw !== '' && prevRaw !== undefined ? parseFloat(prevRaw) : NaN;
+			const nextNum = num !== '' ? parseFloat(num) : NaN;
+			if (!isNaN(prevNum) && !isNaN(nextNum)) {
+				const prevPred = getPredikatFromNilai(prevNum);
+				const nextPred = getPredikatFromNilai(nextNum);
+				if (prevPred !== nextPred) {
+					const prevKey =
+						prevPred === 'Sangat Baik' ? 'A' : prevPred === 'Baik' ? 'B' : prevPred === 'Cukup' ? 'C' : 'D';
+					const prevDefault = (getDefaultNarasiEkskul(selectedMapelId, prevPred) || '').trim();
+					const prevTpl = (ekskulTemplates[prevKey] || '').trim();
+					setCustomDescriptions((prevDesc) => {
+						const cur = (prevDesc[siswaId] || '').trim();
+						if (!cur || cur === prevDefault || (prevTpl && cur === prevTpl)) {
+							const copy = { ...prevDesc };
+							delete copy[siswaId];
+							return copy;
+						}
+						return prevDesc;
+					});
+				}
+			}
+		}
+
 		setGrades((prev) => ({
 			...prev,
 			[siswaId]: num,
@@ -390,6 +439,10 @@ export default function NilaiKuantitatifPage() {
 				tuntas: 0,
 				belumTuntas: 0,
 				pctTuntas: 0,
+				countA: 0,
+				countB: 0,
+				countC: 0,
+				countD: 0,
 			};
 		}
 
@@ -399,6 +452,10 @@ export default function NilaiKuantitatifPage() {
 		const tuntas = validValues.filter((v) => v >= kkm).length;
 		const belumTuntas = validValues.length - tuntas;
 		const pctTuntas = Math.round((tuntas / validValues.length) * 100);
+		const countA = validValues.filter((v) => v >= 85).length;
+		const countB = validValues.filter((v) => v >= 75 && v < 85).length;
+		const countC = validValues.filter((v) => v >= 60 && v < 75).length;
+		const countD = validValues.filter((v) => v < 60).length;
 
 		return {
 			max,
@@ -408,6 +465,10 @@ export default function NilaiKuantitatifPage() {
 			tuntas,
 			belumTuntas,
 			pctTuntas,
+			countA,
+			countB,
+			countC,
+			countD,
 		};
 	}, [grades, kkm]);
 
@@ -434,9 +495,9 @@ export default function NilaiKuantitatifPage() {
 					<button
 						type='button'
 						onClick={handleResetGrades}
-						disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+						disabled={saving || loading || students.length === 0 || isWriteLocked}
 						className='flex-1 sm:flex-initial px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5 cursor-pointer'
-						title={lockStatus.isLocked ? 'Rombel terkunci (Read-Only)' : 'Kosongkan seluruh nilai siswa di kelas ini'}>
+						title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : isWriteLocked ? 'Rombel terkunci (Read-Only)' : 'Kosongkan seluruh nilai siswa di kelas ini'}>
 						<RotateCcw className='w-4 h-4 text-rose-700' />
 						<span>Kosongkan Nilai</span>
 					</button>
@@ -444,14 +505,28 @@ export default function NilaiKuantitatifPage() {
 					<button
 						type='button'
 						onClick={handleSave}
-						disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+						disabled={saving || loading || students.length === 0 || isWriteLocked}
 						className='flex-1 sm:flex-initial px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:translate-x-0 disabled:hover:translate-y-0 transition-all flex items-center justify-center gap-2 cursor-pointer'
-						title={lockStatus.isLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan nilai ke database'}>
+						title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : isWriteLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan nilai ke database'}>
 						{saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
 						<span>{saving ? 'Menyimpan...' : 'Simpan Nilai'}</span>
 					</button>
 				</div>
 			</div>
+
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah dapat memantau nilai kuantitatif seluruh kelas, namun tidak dapat mengubah atau menghapus nilai.
+						</p>
+					</div>
+				</div>
+			)}
 
 			{/* Banner Proteksi Terkunci (Read-Only) */}
 			{lockStatus.isLocked && (
@@ -462,14 +537,17 @@ export default function NilaiKuantitatifPage() {
 						</div>
 						<div>
 							<div className='font-black text-rose-950 flex items-center gap-2'>
-								<span>STATUS ROMBEL: TERKUNCI (READ-ONLY)</span>
+								<span>STATUS ROMBEL: {isAdminOrKurikulum ? 'TERKUNCI (AKSES ADMIN/KURIKULUM AKTIF)' : 'TERKUNCI (READ-ONLY)'}</span>
 								<span className='px-2 py-0.5 text-[10px] font-black uppercase rounded bg-rose-200 text-rose-800 border border-rose-400'>
 									{lockStatus.isGlobal ? 'Kunci Global Kurikulum' : 'Kunci Wali Kelas'}
 								</span>
 							</div>
 							<p className='text-xs text-rose-800 font-medium mt-0.5'>
-								Nilai rapor untuk rombel ini telah difinalisasi dan dikunci oleh{' '}
-								<strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong>. Form pengisian beralih ke mode hanya-baca (read-only). Hubungi Wali Kelas atau Kurikulum jika ada perbaikan nilai yang mendesak.
+								{isAdminOrKurikulum ? (
+									<>Rombel ini sedang dikunci oleh <strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong> untuk Guru Mapel, namun peran Anda tetap diizinkan melakukan koreksi nilai.</>
+								) : (
+									<>Nilai rapor untuk rombel ini telah difinalisasi dan dikunci oleh <strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong>. Form pengisian beralih ke mode hanya-baca (read-only). Hubungi Wali Kelas atau Kurikulum jika ada perbaikan nilai yang mendesak.</>
+								)}
 							</p>
 						</div>
 					</div>
@@ -578,19 +656,29 @@ export default function NilaiKuantitatifPage() {
 									<Sparkles className='w-5 h-5 text-amber-600 shrink-0' />
 									<div>
 										<h3 className='text-xs sm:text-sm font-black text-black flex items-center gap-1.5'>
-											<span>Pengaturan Template Narasi Rapor — {getOfficialEkskulName(selectedMapelId)}</span>
+											<span>Pengaturan Template Narasi Rapor — {selectedMapelObj?.nama_resmi || selectedMapelObj?.mapel || getOfficialEkskulName(selectedMapelId, selectedMapelObj)}</span>
 										</h3>
 										<p className='text-[11px] text-gray-600 font-medium'>
 											Contoh kalimat di bawah ini adalah placeholder panduan. Anda dapat mengisi narasi template sendiri atau membiarkannya kosong:
 										</p>
 									</div>
 								</div>
-								<button
-									type='button'
-									onClick={resetEkskulTemplates}
-									className='px-3 py-1 bg-white hover:bg-yellow-200 text-black border border-black rounded-lg text-xs font-bold transition-all shadow-[1px_1px_0px_#000] self-start sm:self-auto cursor-pointer'>
-									Kosongkan Template
-								</button>
+								<div className='flex items-center gap-2 flex-wrap self-start sm:self-auto'>
+									<button
+										type='button'
+										onClick={applyTemplatesToAllStudents}
+										disabled={isWriteLocked || students.length === 0}
+										className='px-3 py-1 bg-yellow-300 hover:bg-yellow-400 text-black border border-black rounded-lg text-xs font-black transition-all shadow-[1px_1px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										Terapkan Template ke Semua
+									</button>
+									<button
+										type='button'
+										onClick={resetEkskulTemplates}
+										disabled={isWriteLocked}
+										className='px-3 py-1 bg-white hover:bg-yellow-200 text-black border border-black rounded-lg text-xs font-bold transition-all shadow-[1px_1px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										Kosongkan Template
+									</button>
+								</div>
 							</div>
 
 							<div className='grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1'>
@@ -601,9 +689,10 @@ export default function NilaiKuantitatifPage() {
 									<textarea
 										rows={2}
 										value={ekskulTemplates.A}
+										disabled={isWriteLocked}
 										onChange={(e) => setEkskulTemplates((prev) => ({ ...prev, A: e.target.value }))}
-										placeholder={getPlaceholderNarasiEkskul(selectedMapelId, 'Sangat Baik')}
-										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400'
+										placeholder={getPlaceholderNarasiEkskul(selectedMapelObj || selectedMapelId, 'Sangat Baik')}
+										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400 disabled:opacity-60 disabled:cursor-not-allowed'
 									/>
 								</div>
 
@@ -614,9 +703,10 @@ export default function NilaiKuantitatifPage() {
 									<textarea
 										rows={2}
 										value={ekskulTemplates.B}
+										disabled={isWriteLocked}
 										onChange={(e) => setEkskulTemplates((prev) => ({ ...prev, B: e.target.value }))}
-										placeholder={getPlaceholderNarasiEkskul(selectedMapelId, 'Baik')}
-										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400'
+										placeholder={getPlaceholderNarasiEkskul(selectedMapelObj || selectedMapelId, 'Baik')}
+										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400 disabled:opacity-60 disabled:cursor-not-allowed'
 									/>
 								</div>
 
@@ -627,9 +717,10 @@ export default function NilaiKuantitatifPage() {
 									<textarea
 										rows={2}
 										value={ekskulTemplates.C}
+										disabled={isWriteLocked}
 										onChange={(e) => setEkskulTemplates((prev) => ({ ...prev, C: e.target.value }))}
-										placeholder={getPlaceholderNarasiEkskul(selectedMapelId, 'Cukup')}
-										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400'
+										placeholder={getPlaceholderNarasiEkskul(selectedMapelObj || selectedMapelId, 'Cukup')}
+										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400 disabled:opacity-60 disabled:cursor-not-allowed'
 									/>
 								</div>
 
@@ -640,9 +731,10 @@ export default function NilaiKuantitatifPage() {
 									<textarea
 										rows={2}
 										value={ekskulTemplates.D}
+										disabled={isWriteLocked}
 										onChange={(e) => setEkskulTemplates((prev) => ({ ...prev, D: e.target.value }))}
-										placeholder={getPlaceholderNarasiEkskul(selectedMapelId, 'Kurang')}
-										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400'
+										placeholder={getPlaceholderNarasiEkskul(selectedMapelObj || selectedMapelId, 'Kurang')}
+										className='w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-xs font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-black placeholder-gray-400 disabled:opacity-60 disabled:cursor-not-allowed'
 									/>
 								</div>
 							</div>
@@ -877,12 +969,12 @@ export default function NilaiKuantitatifPage() {
 														inputMode='decimal'
 														placeholder='0–100'
 														value={val}
-														disabled={lockStatus.isLocked}
+														disabled={isWriteLocked}
 														onChange={(e) => handleGradeChange(s.siswa_id, e.target.value)}
 														onFocus={(e) => e.target.select()}
 														onKeyDown={(e) => handleKeyDown(e, idx)}
 														className={`w-20 sm:w-28 px-2 sm:px-3 py-1.5 text-center font-black text-xs sm:text-sm rounded-xl transition-all ${
-															lockStatus.isLocked
+															isWriteLocked
 																? 'bg-gray-100 border-2 border-gray-400 text-gray-700 cursor-not-allowed shadow-none'
 																: !isFilled
 																? 'bg-white border-2 border-black text-gray-400 shadow-[2px_2px_0px_0px_#000] focus:bg-yellow-100'
@@ -949,7 +1041,7 @@ export default function NilaiKuantitatifPage() {
 															<textarea
 																rows={2}
 																value={customDescriptions[s.siswa_id] !== undefined ? customDescriptions[s.siswa_id] : (ekskulTemplates[predKey] || '')}
-																disabled={lockStatus.isLocked}
+																disabled={isWriteLocked}
 																onChange={(e) =>
 																	setCustomDescriptions((prev) => ({
 																		...prev,

@@ -1,61 +1,43 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-	let userName = '';
-
-	const rawName = request.headers.get('x-user-name') || cookieStore.get('user_name')?.value;
-	if (rawName) userName = decodeURIComponent(rawName);
-
-	if (!role || !userId || !userName) {
-		const {
-			data: { user },
-		} = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role, nama_lengkap')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-				userName = userName || userProfile.nama_lengkap;
-			}
-		}
-	}
-
-	return { role, userId, userName };
-}
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	requireERaporRole,
+	requireERaporWriteAccess,
+	verifyWaliKelasAccess,
+} from '@/lib/eraporAuth';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
+
 		const { searchParams } = new URL(request.url);
 
 		const tahunAjaran = searchParams.get('tahun_ajaran') || '2026/2027';
 		const semester = parseInt(searchParams.get('semester') || '1', 10);
 		const kelasId = searchParams.get('kelas_id');
 
-		// 1. Ambil status global lock dari app_settings / rapor_pengaturan
+		// 1. Ambil status global lock secara authoritative dari rapor_pengaturan
 		let isLockedGlobal = false;
 		let lockedAtGlobal = null;
+		let resolvedGlobal = false;
 		try {
-			const { data: setRapor } = await supabase.from('rapor_pengaturan').select('*').limit(1).maybeSingle();
-			if (setRapor?.is_locked_global) {
-				isLockedGlobal = true;
+			const { data: setRapor, error: setErr } = await supabase.from('rapor_pengaturan').select('*').limit(1).maybeSingle();
+			if (!setErr && setRapor) {
+				resolvedGlobal = true;
+				isLockedGlobal = Boolean(setRapor.is_locked_global);
 				lockedAtGlobal = setRapor.locked_at_global;
 			}
-		} catch (e) {
+		} catch {
 			// fallback
 		}
 
-		if (!isLockedGlobal) {
+		if (!resolvedGlobal) {
 			const { data: appSet } = await supabase.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle();
 			if (appSet?.value?.is_locked_global) {
 				isLockedGlobal = true;
@@ -66,7 +48,6 @@ export async function GET(request) {
 		// 2. Ambil status kunci rombel
 		let lockStatusMap = {};
 
-		// Coba dari tabel rapor_status_kelas
 		try {
 			let query = supabase
 				.from('rapor_status_kelas')
@@ -87,11 +68,11 @@ export async function GET(request) {
 					};
 				});
 			}
-		} catch (err) {
+		} catch {
 			// fallback ke app_settings
 		}
 
-		// Fallback sinkronisasi dari app_settings
+		// Fallback hanya untuk kelas yang belum punya entri di rapor_status_kelas
 		try {
 			const { data: backupSet } = await supabase
 				.from('app_settings')
@@ -102,7 +83,7 @@ export async function GET(request) {
 			if (backupSet?.value) {
 				lockStatusMap = { ...backupSet.value, ...lockStatusMap };
 			}
-		} catch (bErr) {
+		} catch {
 			// ignore
 		}
 
@@ -120,7 +101,9 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId, userName } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
 
 		const body = await request.json();
 		const { kelas_id, tahun_ajaran, semester, lock, catatan } = body;
@@ -129,36 +112,31 @@ export async function POST(request) {
 			return NextResponse.json({ error: 'kelas_id, tahun_ajaran, dan semester wajib diisi' }, { status: 400 });
 		}
 
-		// Cek hak akses: Kurikulum, Admin, Kepsek, atau Wali Kelas dari kelas bersangkutan
-		const isPrivileged =
-			role === 'Admin' || role === 'Kurikulum' || role === 'Kepala Sekolah' || role === 'Superadmin';
+		const isWaliOrEditor = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId: kelas_id,
+			forWrite: true,
+		});
 
-		if (!isPrivileged) {
-			// Validasi apakah user adalah Wali Kelas kelas ini
-			const { data: kls } = await supabase
-				.from('kelas')
-				.select('id, id_wali_kelas, wali_kelas')
-				.eq('id', kelas_id)
+		if (!isWaliOrEditor) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Anda bukan Wali Kelas dari rombel ini atau Administrator.' },
+				{ status: 403 }
+			);
+		}
+
+		// Cegah perubahan lock jika global lock aktif untuk non-admin/kurikulum
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			const { data: setRapor } = await supabase
+				.from('rapor_pengaturan')
+				.select('is_locked_global')
+				.limit(1)
 				.maybeSingle();
-
-			let isWali = kls?.id_wali_kelas === userId;
-			if (!isWali) {
-				const { data: relasi } = await supabase
-					.from('wali_kelas')
-					.select('id')
-					.eq('user_id', userId)
-					.eq('id_kelas', kelas_id)
-					.eq('is_active', true)
-					.maybeSingle();
-				if (relasi) isWali = true;
-			}
-			if (!isWali && kls?.wali_kelas && userName && kls.wali_kelas.includes(userName)) {
-				isWali = true;
-			}
-
-			if (!isWali) {
+			if (setRapor?.is_locked_global) {
 				return NextResponse.json(
-					{ error: 'Akses Ditolak: Anda bukan Wali Kelas dari rombel ini atau Administrator.' },
+					{ error: 'Akses Ditolak: Kunci Global Kurikulum sedang aktif.' },
 					{ status: 403 }
 				);
 			}
@@ -166,9 +144,8 @@ export async function POST(request) {
 
 		const isLock = Boolean(lock);
 		const lockTimestamp = isLock ? new Date().toISOString() : null;
-		const lockUser = isLock ? userId : null;
+		const lockUser = isLock ? auth.userId : null;
 
-		// 1. Simpan ke database tabel rapor_status_kelas
 		try {
 			await supabase.from('rapor_status_kelas').upsert(
 				{
@@ -187,7 +164,6 @@ export async function POST(request) {
 			console.warn('Note: rapor_status_kelas table upsert warning:', dbErr.message);
 		}
 
-		// 2. Simpan juga backup di app_settings agar selalu konsisten
 		const key = `rapor_locks_${tahun_ajaran}_${semester}`;
 		try {
 			const { data: existingApp } = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle();
@@ -195,15 +171,18 @@ export async function POST(request) {
 			currentMap[kelas_id] = {
 				is_locked_wali: isLock,
 				locked_at_wali: lockTimestamp,
-				locked_by_name: userName || 'Wali Kelas',
+				locked_by_name: auth.userName || 'Wali Kelas',
 				catatan_kunci: catatan || '',
 			};
 
-			await supabase.from('app_settings').upsert({
-				key,
-				value: currentMap,
-				updated_at: new Date().toISOString(),
-			}, { onConflict: 'key' });
+			await supabase.from('app_settings').upsert(
+				{
+					key,
+					value: currentMap,
+					updated_at: new Date().toISOString(),
+				},
+				{ onConflict: 'key' }
+			);
 		} catch (appErr) {
 			console.warn('Backup lock app_settings warning:', appErr.message);
 		}
@@ -213,7 +192,7 @@ export async function POST(request) {
 			kelas_id,
 			is_locked_wali: isLock,
 			locked_at_wali: lockTimestamp,
-			locked_by_name: userName || 'Wali Kelas',
+			locked_by_name: auth.userName || 'Wali Kelas',
 		});
 	} catch (error) {
 		console.error('Error POST lock-kelas:', error);

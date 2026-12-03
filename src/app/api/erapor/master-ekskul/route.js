@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { isEkskulMapel, isEkskulApplicableForTingkat, normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
+import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess } from '@/lib/eraporAuth';
+import { isMissingColumnError, isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils';
 
 const DEFAULT_EKSKUL = [
 	{ id: 1, nama_ekskul: 'Praja Muda Karana (Pramuka)', kategori: 'Wajib', deskripsi_standar: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan.', urutan: 1, is_aktif: true, tingkat: [7, 8, 9] },
@@ -13,84 +14,65 @@ const DEFAULT_EKSKUL = [
 	{ id: 6, nama_ekskul: 'Seni Baca Al-Qur\'an (Tilawah)', kategori: 'Pilihan', deskripsi_standar: 'Mampu melantunkan ayat suci Al-Qur\'an dengan kaidah tajwid dan nagham yang indah.', urutan: 6, is_aktif: true, tingkat: [7, 8, 9] },
 ];
 
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	return { role, userId };
-}
-
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
+
 		const { searchParams } = new URL(request.url);
 		const tingkatParam = searchParams.get('tingkat');
 
+		// 1. Baca tabel master_ekstrakurikuler sebagai sumber primer dan app_settings sebagai pelengkap/fallback
+		const [dbRes, appRes] = await Promise.allSettled([
+			supabase.from('master_ekstrakurikuler').select('*').order('urutan', { ascending: true }),
+			supabase.from('app_settings').select('value').eq('key', 'master_ekstrakurikuler').maybeSingle(),
+		]);
+
+		const dbData = dbRes.status === 'fulfilled' ? dbRes.value : null;
+		const appData = appRes.status === 'fulfilled' ? appRes.value : null;
+		const appList = Array.isArray(appData?.data?.value) ? appData.data.value : null;
+
+		const appTingkatById = new Map();
+		const appTingkatByName = new Map();
+		(appList || []).forEach((item) => {
+			if (item?.id != null && Array.isArray(item.tingkat)) appTingkatById.set(String(item.id), item.tingkat);
+			if (item?.nama_ekskul && Array.isArray(item.tingkat)) {
+				appTingkatByName.set(String(item.nama_ekskul).trim().toLowerCase(), item.tingkat);
+			}
+		});
+
 		let rawList = null;
-
-		// 1. Coba dari app_settings terlebih dahulu (penyimpanan utama seragam & berjenjang)
-		try {
-			const { data: appSet } = await supabase
-				.from('app_settings')
-				.select('value')
-				.eq('key', 'master_ekstrakurikuler')
-				.maybeSingle();
-
-			if (appSet?.value && Array.isArray(appSet.value) && appSet.value.length > 0) {
-				rawList = appSet.value;
+		if (dbData && !dbData.error && Array.isArray(dbData.data)) {
+			if (dbData.data.length > 0) {
+				rawList = dbData.data.map((row) => ({
+					...row,
+					tingkat:
+						row.tingkat ??
+						appTingkatById.get(String(row.id)) ??
+						appTingkatByName.get(String(row.nama_ekskul || '').trim().toLowerCase()),
+				}));
+			} else if (appList) {
+				rawList = appList;
 			}
-		} catch (aErr) {
-			// fallback
-		}
-
-		// 2. Coba dari tabel master_ekstrakurikuler jika app_settings belum ada
-		if (!rawList) {
-			try {
-				const { data: ekskuls, error: dbErr } = await supabase
-					.from('master_ekstrakurikuler')
-					.select('*')
-					.order('urutan', { ascending: true });
-
-				if (!dbErr && ekskuls && ekskuls.length > 0) {
-					rawList = ekskuls;
-				}
-			} catch (err) {
-				// fallback
-			}
+		} else if (dbData?.error && !isMissingRelationError(dbData.error)) {
+			throw dbData.error;
+		} else if (appList) {
+			rawList = appList;
 		}
 
 		if (!rawList) {
 			rawList = DEFAULT_EKSKUL;
 		}
 
-		// Pastikan setiap item memiliki properti tingkat yang dinormalisasi sebagai array [7, 8, 9]
-		// dan menyaring mapel pesantren (Aswaja & Khot) agar murni memuat ekskul wajib Pramuka & pilihan
 		const normalized = (rawList || [])
 			.filter((e) => !isEkskulMapel(e.nama_ekskul))
-			.map((e) => {
-				return {
-					...e,
-					tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
-				};
-			});
+			.map((e) => ({
+				...e,
+				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
+			}));
 
-		// Jika ada filter tingkat kelas (misal: tingkat=7)
 		if (tingkatParam) {
 			const filtered = normalized.filter((e) =>
 				isEkskulApplicableForTingkat(e.nama_ekskul, tingkatParam, e.tingkat)
@@ -108,60 +90,119 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role } = await getAuthInfo(request, supabase);
-
-		const isPrivileged =
-			role === 'Admin' || role === 'Kurikulum' || role === 'Kepala Sekolah' || role === 'Superadmin';
-		if (!isPrivileged) {
-			return NextResponse.json({ error: 'Akses Ditolak: Hanya Kurikulum atau Admin.' }, { status: 403 });
-		}
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth, EDIT_PRIVILEGED_ROLES);
+		if (authError) return authError;
 
 		const body = await request.json();
 		const rawList = Array.isArray(body) ? body : body.list || [];
-		const list = rawList.map((e) => ({
-			...e,
-			tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
-		}));
+		const list = rawList
+			.filter((e) => Boolean(e?.nama_ekskul && String(e.nama_ekskul).trim()))
+			.map((e, idx) => ({
+				...e,
+				nama_ekskul: String(e.nama_ekskul).trim(),
+				kategori: e.kategori || 'Pilihan',
+				deskripsi_standar: e.deskripsi_standar || '',
+				urutan: e.urutan || idx + 1,
+				is_aktif: e.is_aktif ?? true,
+				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
+			}));
 
-		// 1. Simpan ke app_settings secara instan (1 query terpadu)
-		await supabase.from('app_settings').upsert({
-			key: 'master_ekstrakurikuler',
-			value: list,
-			updated_at: new Date().toISOString(),
-		}, { onConflict: 'key' });
+		const tingkatByName = new Map();
+		list.forEach((e) => {
+			tingkatByName.set(e.nama_ekskul.toLowerCase(), e.tingkat);
+		});
 
-		// 2. Sinkronkan ke master_ekstrakurikuler secara batch (cepat tanpa sequential loop)
-		(async () => {
-			try {
-				const batchRows = list
-					.filter((item) => Boolean(item.nama_ekskul))
-					.map((item) => ({
-						id: item.id && typeof item.id === 'number' && item.id < 1000000000000 ? item.id : undefined,
-						nama_ekskul: item.nama_ekskul,
-						kategori: item.kategori || 'Pilihan',
-						deskripsi_standar: item.deskripsi_standar || '',
-						urutan: item.urutan || 1,
-						is_aktif: item.is_aktif ?? true,
-					}));
+		let syncedList = list;
 
-				if (batchRows.length > 0) {
-					await supabase.from('master_ekstrakurikuler').upsert(batchRows);
-				}
-
-				// Hapus baris yang sudah dihapus dari list
-				const validDbIds = batchRows.map((r) => r.id).filter(Boolean);
-				if (validDbIds.length > 0) {
-					await supabase
-						.from('master_ekstrakurikuler')
-						.delete()
-						.not('id', 'in', `(${validDbIds.join(',')})`);
-				}
-			} catch (e) {
-				// ignore
+		// 1. Sinkronkan tabel master_ekstrakurikuler secara sinkron (awaited)
+		try {
+			const validDbIds = list.map((item) => item.id).filter(isValidSerialId);
+			if (validDbIds.length > 0) {
+				await supabase
+					.from('master_ekstrakurikuler')
+					.delete()
+					.not('id', 'in', `(${validDbIds.join(',')})`);
+			} else {
+				await supabase.from('master_ekstrakurikuler').delete().gte('id', 0);
 			}
-		})();
 
-		return NextResponse.json({ success: true, count: list.length });
+			const toUpdate = list.filter((item) => isValidSerialId(item.id));
+			const toInsert = list.filter((item) => !isValidSerialId(item.id));
+
+			if (toUpdate.length > 0) {
+				const updateRows = toUpdate.map((item) => ({
+					id: item.id,
+					nama_ekskul: item.nama_ekskul,
+					kategori: item.kategori,
+					deskripsi_standar: item.deskripsi_standar,
+					urutan: item.urutan,
+					is_aktif: item.is_aktif,
+					tingkat: item.tingkat,
+				}));
+				let { error: updErr } = await supabase.from('master_ekstrakurikuler').upsert(updateRows);
+				if (updErr && isMissingColumnError(updErr, 'tingkat')) {
+					const fallbackUpdateRows = updateRows.map(({ tingkat: _t, ...rest }) => rest);
+					const retry = await supabase.from('master_ekstrakurikuler').upsert(fallbackUpdateRows);
+					updErr = retry.error;
+				}
+				if (updErr) throw updErr;
+			}
+
+			if (toInsert.length > 0) {
+				const insertRows = toInsert.map((item) => ({
+					nama_ekskul: item.nama_ekskul,
+					kategori: item.kategori,
+					deskripsi_standar: item.deskripsi_standar,
+					urutan: item.urutan,
+					is_aktif: item.is_aktif,
+					tingkat: item.tingkat,
+				}));
+				let { error: insErr } = await supabase.from('master_ekstrakurikuler').insert(insertRows);
+				if (insErr && isMissingColumnError(insErr, 'tingkat')) {
+					const fallbackInsertRows = insertRows.map(({ tingkat: _t, ...rest }) => rest);
+					const retry = await supabase.from('master_ekstrakurikuler').insert(fallbackInsertRows);
+					insErr = retry.error;
+				}
+				if (insErr) throw insErr;
+			}
+
+			const { data: freshRows, error: freshErr } = await supabase
+				.from('master_ekstrakurikuler')
+				.select('*')
+				.order('urutan', { ascending: true });
+			if (freshErr) throw freshErr;
+			if (Array.isArray(freshRows)) {
+				syncedList = freshRows.map((row) => ({
+					...row,
+					tingkat: normalizeTingkatArray(
+						row.tingkat ?? tingkatByName.get(String(row.nama_ekskul || '').toLowerCase()),
+						row.nama_ekskul
+					),
+				}));
+			}
+		} catch (dbErr) {
+			if (!isMissingRelationError(dbErr)) {
+				throw dbErr;
+			}
+			console.warn('Tabel master_ekstrakurikuler belum tersedia, memakai fallback app_settings:', dbErr.message);
+		}
+
+		// 2. Simpan ke app_settings setelah ID sinkron
+		await supabase.from('app_settings').upsert(
+			{
+				key: 'master_ekstrakurikuler',
+				value: syncedList,
+				updated_at: new Date().toISOString(),
+			},
+			{ onConflict: 'key' }
+		);
+
+		return NextResponse.json({
+			success: true,
+			count: syncedList.length,
+			list: syncedList,
+		});
 	} catch (error) {
 		console.error('Error POST master-ekskul:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });

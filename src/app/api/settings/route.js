@@ -2,6 +2,51 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { clearSchoolBrandingCache } from '@/lib/schoolBranding';
+import { getERaporAuth } from '@/lib/eraporAuth';
+
+const PUBLIC_READABLE_SETTINGS_KEYS = new Set(['profil_sekolah', 'maintenance_mode']);
+const PRIVILEGED_SETTINGS_LIST_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Kurikulum', 'Bendahara']);
+const BISAROH_SETTINGS_READ_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Bendahara']);
+
+async function syncProfilAlamatToRaporSettings(client, alamatBaru) {
+	const cleanAlamat = String(alamatBaru || '').trim();
+	try {
+		const [{ data: existingRapor }, { data: existingApp }] = await Promise.all([
+			client.from('rapor_pengaturan').select('id').limit(1).maybeSingle(),
+			client.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle(),
+		]);
+
+		const tasks = [];
+		const nowIso = new Date().toISOString();
+		if (existingRapor?.id) {
+			tasks.push(
+				client
+					.from('rapor_pengaturan')
+					.update({ alamat_sekolah: cleanAlamat, updated_at: nowIso })
+					.eq('id', existingRapor.id)
+			);
+		}
+		if (existingApp?.value && typeof existingApp.value === 'object') {
+			tasks.push(
+				client.from('app_settings').upsert(
+					{
+						key: 'rapor_settings',
+						value: {
+							...existingApp.value,
+							alamat_sekolah: cleanAlamat,
+							updated_at: nowIso,
+						},
+						updated_at: nowIso,
+					},
+					{ onConflict: 'key' }
+				)
+			);
+		}
+		if (tasks.length > 0) await Promise.all(tasks);
+	} catch (syncErr) {
+		console.warn('⚠️ Gagal menyinkronkan alamat ke pengaturan rapor:', syncErr?.message || syncErr);
+	}
+}
 
 const DEFAULT_GEOFENCE = {
 	enabled: false,
@@ -41,15 +86,17 @@ export async function GET(req) {
 		const { searchParams } = new URL(req.url);
 		const key = searchParams.get('key');
 
-		// Key 'profil_sekolah', 'wa_admin_jurnal', dan 'maintenance_mode' bersifat publik/dapat diakses tanpa blokir
-		if (key !== 'profil_sekolah' && key !== 'wa_admin_jurnal' && key !== 'maintenance_mode') {
-			let role = req.headers.get('x-user-role') || req.cookies.get('user_role')?.value;
-			if (!role) {
-				const authClient = await createClient();
-				const { data: { user } } = await authClient.auth.getUser();
-				if (!user) {
-					return NextResponse.json({ error: 'Unauthorized: Harap login terlebih dahulu' }, { status: 401 });
-				}
+		// Hanya 'profil_sekolah' dan 'maintenance_mode' yang boleh dibaca tanpa sesi login
+		if (!key || !PUBLIC_READABLE_SETTINGS_KEYS.has(key)) {
+			const auth = await getERaporAuth(req, supabaseAdmin);
+			if (!auth?.userId || !auth?.role) {
+				return NextResponse.json({ error: 'Unauthorized: Harap login terlebih dahulu' }, { status: 401 });
+			}
+			if (!key && !PRIVILEGED_SETTINGS_LIST_ROLES.has(auth.role)) {
+				return NextResponse.json({ error: 'Akses ditolak: Anda tidak berwenang melihat seluruh pengaturan.' }, { status: 403 });
+			}
+			if ((key === 'bisaroh_settings' || key === 'bisaroh_submissions') && !BISAROH_SETTINGS_READ_ROLES.has(auth.role)) {
+				return NextResponse.json({ error: 'Akses ditolak: Pengaturan bisaroh hanya untuk Bendahara/Pimpinan.' }, { status: 403 });
 			}
 		}
 
@@ -131,25 +178,16 @@ export async function GET(req) {
 	}
 }
 
-// PUT — Perbarui pengaturan aplikasi (Khusus Admin)
+// PUT — Perbarui pengaturan aplikasi (Hanya melalui sesi terverifikasi)
 export async function PUT(req) {
 	try {
-		// Gunakan supabaseAdmin agar tidak terblokir RLS saat membaca profil sekolah / kop surat
+		// Gunakan supabaseAdmin agar tidak terblokir RLS saat membaca/menulis pengaturan
 		const supabase = supabaseAdmin || (await createClient());
-		let role = req.headers.get('x-user-role') || req.cookies.get('user_role')?.value;
-		if (role) role = decodeURIComponent(role).trim();
-
-		if (!role) {
-			const { data: { user } } = await supabase.auth.getUser();
-			if (user) {
-				const { data: userProfile } = await supabase
-					.from('users')
-					.select('role')
-					.eq('auth_id', user.id)
-					.maybeSingle();
-				role = userProfile?.role;
-			}
+		const auth = await getERaporAuth(req, supabase);
+		if (!auth?.userId || !auth?.role) {
+			return NextResponse.json({ error: 'Unauthorized: Sesi login tidak valid atau telah berakhir.' }, { status: 401 });
 		}
+		const role = auth.role;
 
 		const body = await req.json();
 		const { key, value } = body;
@@ -160,14 +198,21 @@ export async function PUT(req) {
 
 		// Izin khusus pengaturan:
 		// - Bendahara boleh mengubah 'bisaroh_settings' dan 'bisaroh_submissions'
-		// - Kepala Sekolah boleh mengubah 'bisaroh_submissions' (approval / revisi)
+		// - Kepala Sekolah boleh mengubah 'bisaroh_submissions' (approval) dan 'profil_sekolah' (Cover Rapor & Identitas Sekolah)
 		// - Kurikulum & Admin boleh mengubah 'wa_admin_jurnal'
-		// - Admin boleh mengubah semua
+		// - Admin & Superadmin boleh mengubah semua
 		const isBendaharaAllowed = role === 'Bendahara' && (key === 'bisaroh_settings' || key === 'bisaroh_submissions');
-		const isKepsekAllowed = role === 'Kepala Sekolah' && key === 'bisaroh_submissions';
+		const isKepsekAllowed =
+			role === 'Kepala Sekolah' && (key === 'bisaroh_submissions' || key === 'profil_sekolah');
 		const isKurikulumAllowed = (role === 'Kurikulum' || role === 'Admin') && key === 'wa_admin_jurnal';
 
-		if (role !== 'Admin' && !isBendaharaAllowed && !isKepsekAllowed && !isKurikulumAllowed) {
+		if (
+			role !== 'Admin' &&
+			role !== 'Superadmin' &&
+			!isBendaharaAllowed &&
+			!isKepsekAllowed &&
+			!isKurikulumAllowed
+		) {
 			return NextResponse.json({ error: 'Akses ditolak: Anda tidak memiliki izin mengubah pengaturan ini.' }, { status: 403 });
 		}
 
@@ -202,6 +247,9 @@ export async function PUT(req) {
 
 		if (key === 'profil_sekolah') {
 			clearSchoolBrandingCache();
+			if (value && typeof value === 'object' && value.alamat !== undefined) {
+				await syncProfilAlamatToRaporSettings(client, value.alamat);
+			}
 		}
 
 		return NextResponse.json({ success: true, setting: data }, { status: 200 });

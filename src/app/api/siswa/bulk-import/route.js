@@ -1,52 +1,46 @@
 import { NextResponse } from 'next/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
 import { createClient } from '@/utils/supabase/server';
-import * as XLSX from 'xlsx';
+import { getERaporAuth, requireERaporRole, READ_ONLY_ERAPOR_ROLES, requireSiswaClassWriteAccess, SISWA_WRITE_PRIVILEGED_ROLES } from '@/lib/eraporAuth';
+import { parseBulkSiswaImportFormData } from '@/lib/siswaImportUtils';
+
+const ALLOWED_BULK_IMPORT_ROLES = new Set([...SISWA_WRITE_PRIVILEGED_ROLES, 'Guru', 'Wali Kelas']);
 
 // --- METHOD POST (Tambah Data Bulk) ---
 export async function POST(request) {
 	try {
-		const supabase = await createClient();
+		const db = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(request, db);
+		const authErr = requireERaporRole(auth, ALLOWED_BULK_IMPORT_ROLES);
+		if (authErr) return authErr;
+
+		if (READ_ONLY_ERAPOR_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Kepala Sekolah bersifat hanya-baca.' },
+				{ status: 403 }
+			);
+		}
 
 		const formData = await request.formData();
-		const file = formData.get('file');
-		const kelasTarget = formData.get('kelas_target');
-
-		if (!file) return NextResponse.json({ error: 'Tidak ada file yang diunggah' }, { status: 400 });
-		if (!kelasTarget) return NextResponse.json({ error: 'Data kelas tujuan hilang' }, { status: 400 });
-
-		const arrayBuffer = await file.arrayBuffer();
-		const workbook = XLSX.read(Buffer.from(arrayBuffer), { type: 'buffer' });
-		const sheetName = workbook.SheetNames[0];
-		
-		let jsonData = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { range: 3 });
-		if (jsonData.length === 0) {
-			jsonData = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+		const parsed = await parseBulkSiswaImportFormData(formData);
+		if (parsed.error) {
+			return NextResponse.json({ error: parsed.error }, { status: parsed.status || 400 });
 		}
 
-		if (jsonData.length === 0) return NextResponse.json({ error: 'File Excel kosong' }, { status: 400 });
+		const classWriteErr = await requireSiswaClassWriteAccess(db, auth, parsed.kelasTarget, {
+			allowKesiswaan: true,
+			forbiddenMessage:
+				'Akses Ditolak: Impor massal siswa hanya untuk Admin, Kurikulum, Kesiswaan, atau Wali Kelas rombel tujuan.',
+		});
+		if (classWriteErr) return classWriteErr;
 
-		const studentsToInsert = jsonData
-			.map((row) => ({
-				id: 'SIS-' + Date.now() + Math.floor(Math.random() * 10000) + Math.random().toString(36).substring(7),
-				nis: String(row['NIS'] || row['nis'] || ''),
-				nama_lengkap: row['Nama Lengkap'] || row['nama_lengkap'] || row['Nama'] || '',
-				kelas: kelasTarget,
-				jenis_kelamin: row['Jenis Kelamin'] || row['jenis_kelamin'] || 'Laki-laki',
-				status: 'Aktif',
-			}))
-			.filter((s) => s.nama_lengkap);
-
-		if (studentsToInsert.length === 0) {
-			return NextResponse.json({ error: 'Data tidak valid. Pastikan kolom "Nama Lengkap" terisi.' }, { status: 400 });
-		}
-
-		const { error } = await supabase.from('siswa').insert(studentsToInsert);
+		const { error } = await db.from('siswa').insert(parsed.studentsToInsert);
 		if (error) throw error;
 
 		return NextResponse.json({
 			success: true,
 			message: 'Berhasil import data',
-			total_uploaded: studentsToInsert.length,
+			total_uploaded: parsed.studentsToInsert.length,
 		});
 	} catch (error) {
 		console.error('API Error:', error);

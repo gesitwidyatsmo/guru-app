@@ -9,8 +9,6 @@ import {
 	Unlock,
 	ShieldCheck,
 	Calendar,
-	MapPin,
-	School,
 	UserCheck,
 	Award,
 	BookOpen,
@@ -22,7 +20,6 @@ import {
 	RefreshCw,
 	Plus,
 	Trash2,
-	Edit2,
 	Check,
 	X,
 	Sparkles,
@@ -34,35 +31,59 @@ import {
 	Filter,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
+import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
+import { useAcademic } from '@/context/AcademicContext';
 import { normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
+import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
+import TitimangsaRaporSection from '@/components/erapor/TitimangsaRaporSection';
+import { useTitimangsaSettings } from '@/hooks/useTitimangsaSettings';
 import * as XLSX from 'xlsx';
 
 export default function KurikulumRaporManagementPage() {
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+
 	const [activeTab, setActiveTab] = useState('titimangsa'); // 'titimangsa' | 'locking' | 'ekskul_catatan' | 'pleno' | 'juara_piagam'
 	const [loading, setLoading] = useState(true);
-	const [saving, setSaving] = useState(false);
 	const [notification, setNotification] = useState(null);
+	const [currentUserRole, setCurrentUserRole] = useState('');
+	const isReadOnlyKepsek = currentUserRole === 'Kepala Sekolah';
 
-	// 1. Data Titimangsa & Profil Sekolah
-	const [settings, setSettings] = useState({
-		tempat_rapor: 'Kuala Gading',
-		tanggal_rapor_ganjil: '20 Desember 2026',
-		tanggal_rapor_genap: '26 Juni 2027',
-		alamat_sekolah: 'Sekretariat Jl. Perintis Desa Kuala Gading, Batang Cenaku, Indragiri Hulu, Riau Kode Pos 29355',
-		nama_sekolah: 'SMP IT TEBUIRENG 4 AL-ISHLAH',
-		nama_kepsek: 'Mujib Kodar, S.Pd,I',
-		nip_kepsek: '-',
-		is_locked_global: false,
+	const showToast = useCallback((msg, type = 'success') => {
+		setNotification({ msg, type });
+		setTimeout(() => setNotification(null), 4000);
+	}, []);
+
+	// 1. Data Titimangsa & Profil Sekolah (Hook bersama dengan /kepsek/titimangsa)
+	const {
+		settings,
+		setSettings,
+		isLockedGlobal,
+		setIsLockedGlobal,
+		periodeList,
+		tahunAjarOptions,
+		editingPeriodeKey,
+		saving,
+		setSaving,
+		unifiedForm,
+		setUnifiedForm,
+		refreshSettings,
+		handleSelectPeriode,
+		handleSaveUnified,
+		handleDeletePeriode,
+	} = useTitimangsaSettings({
+		tahunAjaran,
+		semester,
+		showToast,
 	});
 
-	// 2. Data Monitoring & Kunci Rombel
+	// 2. Data Monitoring & Kunci Rombel + Profil Sekolah
+	const [profilSekolah, setProfilSekolah] = useState(DEFAULT_PROFIL_SEKOLAH);
 	const [kelasList, setKelasList] = useState([]);
 	const [lockMap, setLockMap] = useState({});
-	const [isLockedGlobal, setIsLockedGlobal] = useState(false);
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
 
 	// 3. Master Ekskul & Template Catatan
 	const [ekskulList, setEkskulList] = useState([]);
@@ -95,9 +116,13 @@ export default function KurikulumRaporManagementPage() {
 				if (jData?.kelas_list?.length > 0 && !selectedJuaraKelas) {
 					setSelectedJuaraKelas(jData.kelas_list[0].nama_kelas);
 				}
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal memuat data juara kelas & umum.', 'error');
 			}
 		} catch (err) {
 			console.error('Error load data juara kurikulum:', err);
+			showToast('Gagal memuat data juara kelas & umum.', 'error');
 		} finally {
 			setLoadingJuara(false);
 		}
@@ -108,6 +133,28 @@ export default function KurikulumRaporManagementPage() {
 			fetchJuaraData();
 		}
 	}, [activeTab, fetchJuaraData]);
+
+	const resolvedPiagamMeta = useMemo(() => {
+		return resolveTitimangsaForPeriod({
+			tahunAjaran,
+			semester,
+			periodeMap: settings?.periode_map || {},
+			setRapor: settings || {},
+			profil: profilSekolah || {},
+		});
+	}, [tahunAjaran, semester, settings, profilSekolah]);
+
+	const piagamSchoolProfile = useMemo(
+		() => ({
+			...DEFAULT_PROFIL_SEKOLAH,
+			...profilSekolah,
+			...settings,
+			tempat_rapor: resolvedPiagamMeta.tempatRapor || settings?.tempat_rapor || 'Kuala Gading',
+			nama_kepsek: resolvedPiagamMeta.namaKepsek || settings?.nama_kepsek || profilSekolah?.nama_kepsek || '',
+			nip_kepsek: resolvedPiagamMeta.nipKepsek || settings?.nip_kepsek || profilSekolah?.nip_kepsek || '-',
+		}),
+		[profilSekolah, settings, resolvedPiagamMeta]
+	);
 
 	// Cetak Piagam Single
 	const handleCetakPiagamSingle = (siswa, defaultLabel) => {
@@ -120,14 +167,12 @@ export default function KurikulumRaporManagementPage() {
 				kelas: siswa.kelas,
 				tahunAjaran,
 				semester,
-				schoolProfile: {
-					...DEFAULT_PROFIL_SEKOLAH,
-					...settings,
-				},
-				tanggalPiagam: semester === 1 ? settings.tanggal_rapor_ganjil : settings.tanggal_rapor_genap,
+				schoolProfile: piagamSchoolProfile,
+				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				waliKelasName: siswa.wali_kelas,
 				waliKelasNip: siswa.nip_wali,
-				wakaKurikulumName: 'Waka Kurikulum',
+				wakaKurikulumName: settings.nama_waka_kurikulum || '',
+				wakaKurikulumNip: settings.nip_waka_kurikulum || '',
 				rataRata: siswa.rata_rata,
 				totalNilai: siswa.total_nilai,
 			});
@@ -139,6 +184,12 @@ export default function KurikulumRaporManagementPage() {
 
 	// Cetak Piagam Top 3 Kelas Terpilih
 	const handleCetakPiagamTop3Kelas = () => {
+		if (!selectedJuaraKelas || selectedJuaraKelas === 'ALL') {
+			if (showToast) {
+				showToast('Pilih satu rombel kelas terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)".', 'error');
+			}
+			return;
+		}
 		const classStudents = (juaraData?.juara_kelas_map?.[selectedJuaraKelas] || []).slice(0, 3);
 		if (classStudents.length === 0) {
 			if (showToast) showToast('Belum ada data nilai di kelas ini', 'error');
@@ -157,10 +208,10 @@ export default function KurikulumRaporManagementPage() {
 			}));
 
 			generateBatchPiagamPDF(items, {
-				schoolProfile: { ...DEFAULT_PROFIL_SEKOLAH, ...settings },
+				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: semester === 1 ? settings.tanggal_rapor_ganjil : settings.tanggal_rapor_genap,
+				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				batchTitle: `Piagam_Juara_Top3_Kelas_${selectedJuaraKelas}`,
 			});
 			if (showToast) showToast(`Piagam Juara Top 3 Kelas ${selectedJuaraKelas} berhasil dibuat!`);
@@ -195,10 +246,10 @@ export default function KurikulumRaporManagementPage() {
 
 		try {
 			generateBatchPiagamPDF(allTopItems, {
-				schoolProfile: { ...DEFAULT_PROFIL_SEKOLAH, ...settings },
+				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: semester === 1 ? settings.tanggal_rapor_ganjil : settings.tanggal_rapor_genap,
+				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				batchTitle: `Piagam_Semua_Juara_Kelas_${tahunAjaran.replace('/', '-')}`,
 			});
 			if (showToast) showToast(`Sebanyak ${allTopItems.length} piagam juara kelas berhasil digenerate!`);
@@ -228,15 +279,18 @@ export default function KurikulumRaporManagementPage() {
 				juaraLabel: s.juara_label || `JUARA UMUM ${labelKategori}`,
 				kelas: s.kelas,
 				waliKelasName: s.wali_kelas,
+				waliKelasNip: s.nip_wali,
+				wakaKurikulumName: settings.nama_waka_kurikulum || '',
+				wakaKurikulumNip: settings.nip_waka_kurikulum || '',
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
 
 			generateBatchPiagamPDF(items, {
-				schoolProfile: { ...DEFAULT_PROFIL_SEKOLAH, ...settings },
+				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
-				tanggalPiagam: semester === 1 ? settings.tanggal_rapor_ganjil : settings.tanggal_rapor_genap,
+				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				batchTitle: `Piagam_Juara_Umum_${labelKategori.replace(/\s+/g, '_')}`,
 			});
 			if (showToast) showToast(`Piagam Juara Umum (${labelKategori}) berhasil dibuat!`);
@@ -274,11 +328,7 @@ export default function KurikulumRaporManagementPage() {
 	}, [selectedJuaraKelas, juaraKelasMap, juaraSearchQuery]);
 
 	const top3JuaraKelas = useMemo(() => {
-		if (selectedJuaraKelas === 'ALL') {
-			const firstK = Object.keys(juaraKelasMap)[0];
-			return (juaraKelasMap[firstK] || []).slice(0, 3);
-		}
-		if (!selectedJuaraKelas || !juaraKelasMap[selectedJuaraKelas]) return [];
+		if (!selectedJuaraKelas || selectedJuaraKelas === 'ALL' || !juaraKelasMap[selectedJuaraKelas]) return [];
 		return (juaraKelasMap[selectedJuaraKelas] || []).slice(0, 3);
 	}, [selectedJuaraKelas, juaraKelasMap]);
 
@@ -351,47 +401,35 @@ export default function KurikulumRaporManagementPage() {
 		}
 	};
 
-	const showToast = (msg, type = 'success') => {
-		setNotification({ msg, type });
-		setTimeout(() => setNotification(null), 4000);
-	};
-
 	// Fetch Master Awal
 	const fetchInitialData = useCallback(async () => {
 		try {
 			setLoading(true);
-			const [resSettings, resKelas, resTahun, resEkskul, resTemplate] = await Promise.all([
-				fetch('/api/erapor/settings'),
+			const [resKelas, resEkskul, resTemplate, resAuth, pProfile] = await Promise.all([
 				fetch('/api/kelas'),
-				fetch('/api/tahun-ajar'),
 				fetch('/api/erapor/master-ekskul'),
 				fetch('/api/erapor/template-catatan'),
+				fetch('/api/auth/me').catch(() => null),
+				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
-
-			if (resSettings.ok) {
-				const sData = await resSettings.json();
-				setSettings((prev) => ({ ...prev, ...sData }));
-				setIsLockedGlobal(Boolean(sData.is_locked_global));
+			if (pProfile) {
+				setProfilSekolah(pProfile);
 			}
+
+			if (resAuth && resAuth.ok) {
+				const authData = await resAuth.json().catch(() => null);
+				if (authData?.user?.role) {
+					setCurrentUserRole(authData.user.role);
+				}
+			}
+
+			await refreshSettings();
 
 			let kList = [];
 			if (resKelas.ok) {
 				kList = (await resKelas.json()) || [];
 				setKelasList(kList);
-				if (kList.length > 0) setSelectedPlenoKelasId(kList[0].id);
-			}
-
-			let activeYear = '2026/2027';
-			let activeSem = 1;
-			if (resTahun.ok) {
-				const tList = await resTahun.json();
-				const aktif = tList.find((t) => t.is_aktif) || tList[0];
-				if (aktif) {
-					activeYear = aktif.nama || '2026/2027';
-					activeSem = aktif.semester || 1;
-					setTahunAjaran(activeYear);
-					setSemester(activeSem);
-				}
+				if (kList.length > 0) setSelectedPlenoKelasId((prev) => prev || kList[0].id);
 			}
 
 			if (resEkskul.ok) {
@@ -401,54 +439,40 @@ export default function KurikulumRaporManagementPage() {
 			if (resTemplate.ok) {
 				setTemplateList(await resTemplate.json());
 			}
-
-			// Ambil status kunci kelas
-			const resLocks = await fetch(`/api/erapor/lock-kelas?tahun_ajaran=${activeYear}&semester=${activeSem}`);
-			if (resLocks.ok) {
-				const lJson = await resLocks.json();
-				setLockMap(lJson.locks || {});
-				if (lJson.is_locked_global !== undefined) {
-					setIsLockedGlobal(Boolean(lJson.is_locked_global));
-				}
-			}
 		} catch (err) {
 			console.error('Error fetching kurikulum rapor data:', err);
 			showToast('Gagal memuat pengaturan rapor', 'error');
 		} finally {
 			setLoading(false);
 		}
-	}, []);
+	}, [refreshSettings, showToast]);
+
+	const fetchLocksByPeriode = useCallback(async () => {
+		try {
+			const resLocks = await fetch(`/api/erapor/lock-kelas?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`);
+			if (resLocks.ok) {
+				const lJson = await resLocks.json();
+				setLockMap(lJson.locks || {});
+				if (lJson.is_locked_global !== undefined) {
+					setIsLockedGlobal(Boolean(lJson.is_locked_global));
+				}
+			} else {
+				const errJson = await resLocks.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal memuat status kunci rombel.', 'error');
+			}
+		} catch (err) {
+			console.error('Error fetching lock status:', err);
+			showToast('Gagal memuat status kunci rombel.', 'error');
+		}
+	}, [tahunAjaran, semester, setIsLockedGlobal, showToast]);
+
+	useEffect(() => {
+		fetchLocksByPeriode();
+	}, [fetchLocksByPeriode]);
 
 	useEffect(() => {
 		fetchInitialData();
 	}, [fetchInitialData]);
-
-	// Simpan Titimangsa & Profil Sekolah
-	const handleSaveSettings = async (e) => {
-		if (e) e.preventDefault();
-		try {
-			setSaving(true);
-			const res = await fetch('/api/erapor/settings', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					...settings,
-					is_locked_global: isLockedGlobal,
-				}),
-			});
-
-			if (res.ok) {
-				showToast('Pengaturan titimangsa & profil sekolah berhasil disimpan!');
-			} else {
-				const err = await res.json();
-				showToast(err.error || 'Gagal menyimpan pengaturan', 'error');
-			}
-		} catch (err) {
-			showToast('Terjadi kesalahan jaringan', 'error');
-		} finally {
-			setSaving(false);
-		}
-	};
 
 	// Toggle Global Master Lock
 	const handleToggleGlobalLock = async () => {
@@ -457,7 +481,16 @@ export default function KurikulumRaporManagementPage() {
 			? 'KUNCI SELURUH E-RAPOR: Semua guru mapel dan wali kelas tidak akan bisa lagi mengubah nilai / catatan rapor. Lanjutkan?'
 			: 'BUKA KUNCI GLOBAL: Mengizinkan kembali wali kelas untuk mengelola kunci kelas binaannya. Lanjutkan?';
 
-		if (!window.confirm(confirmMsg)) return;
+		const confirmRes = await Swal.fire({
+			title: nextState ? 'Kunci Seluruh E-Rapor?' : 'Buka Kunci Global?',
+			text: confirmMsg,
+			icon: nextState ? 'warning' : 'question',
+			showCancelButton: true,
+			confirmButtonText: nextState ? 'Ya, Kunci Global' : 'Ya, Buka Kunci',
+			cancelButtonText: 'Batal',
+			confirmButtonColor: nextState ? '#e11d48' : '#10b981',
+		});
+		if (!confirmRes.isConfirmed) return;
 
 		try {
 			setSaving(true);
@@ -474,6 +507,9 @@ export default function KurikulumRaporManagementPage() {
 				setIsLockedGlobal(nextState);
 				setSettings((prev) => ({ ...prev, is_locked_global: nextState }));
 				showToast(nextState ? 'E-Rapor berhasil dikunci secara global!' : 'Kunci global berhasil dibuka!');
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal memperbarui status kunci global', 'error');
 			}
 		} catch (err) {
 			showToast('Gagal memperbarui status kunci global', 'error');
@@ -509,6 +545,9 @@ export default function KurikulumRaporManagementPage() {
 					},
 				}));
 				showToast(nextState ? 'Nilai rombel berhasil dikunci!' : 'Kunci rombel berhasil dibuka!');
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal mengubah status kunci kelas', 'error');
 			}
 		} catch (err) {
 			showToast('Gagal mengubah status kunci kelas', 'error');
@@ -548,9 +587,13 @@ export default function KurikulumRaporManagementPage() {
 			});
 
 			if (res.ok) {
-				setEkskulList(updated);
+				const json = await res.json();
+				setEkskulList(Array.isArray(json?.list) ? json.list : updated);
 				setNewEkskul({ nama_ekskul: '', kategori: 'Pilihan', deskripsi_standar: '', tingkat: [7, 8, 9] });
 				showToast('Ekstrakurikuler berhasil ditambahkan!');
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal menyimpan ekskul baru', 'error');
 			}
 		} catch (err) {
 			showToast('Gagal menyimpan ekskul baru', 'error');
@@ -585,6 +628,8 @@ export default function KurikulumRaporManagementPage() {
 				body: JSON.stringify(updated),
 			});
 			if (!res.ok) throw new Error('Gagal menyimpan');
+			const json = await res.json().catch(() => ({}));
+			if (Array.isArray(json?.list)) setEkskulList(json.list);
 			showToast('Kombinasi jenjang kelas berhasil disimpan!');
 		} catch (err) {
 			setEkskulList(previousList);
@@ -626,7 +671,8 @@ export default function KurikulumRaporManagementPage() {
 				body: JSON.stringify(updated),
 			});
 			if (res.ok) {
-				setEkskulList(updated);
+				const json = await res.json().catch(() => ({}));
+				setEkskulList(Array.isArray(json?.list) ? json.list : updated);
 				Swal.fire({
 					icon: 'success',
 					title: 'Terhapus',
@@ -635,7 +681,8 @@ export default function KurikulumRaporManagementPage() {
 					showConfirmButton: false,
 				});
 			} else {
-				throw new Error('Gagal menghapus');
+				const errJson = await res.json().catch(() => ({}));
+				throw new Error(errJson.error || 'Gagal menghapus');
 			}
 		} catch (err) {
 			Swal.fire({
@@ -672,9 +719,13 @@ export default function KurikulumRaporManagementPage() {
 				body: JSON.stringify(updated),
 			});
 			if (res.ok) {
-				setTemplateList(updated);
+				const json = await res.json().catch(() => ({}));
+				setTemplateList(Array.isArray(json?.list) ? json.list : updated);
 				setNewTemplate({ kategori: 'Motivasi', judul: '', isi_catatan: '' });
 				showToast('Template catatan berhasil ditambahkan!');
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal menyimpan template catatan', 'error');
 			}
 		} catch (err) {
 			showToast('Gagal menyimpan template catatan', 'error');
@@ -715,7 +766,8 @@ export default function KurikulumRaporManagementPage() {
 				body: JSON.stringify(updated),
 			});
 			if (res.ok) {
-				setTemplateList(updated);
+				const json = await res.json().catch(() => ({}));
+				setTemplateList(Array.isArray(json?.list) ? json.list : updated);
 				Swal.fire({
 					icon: 'success',
 					title: 'Terhapus',
@@ -724,7 +776,8 @@ export default function KurikulumRaporManagementPage() {
 					showConfirmButton: false,
 				});
 			} else {
-				throw new Error('Gagal menghapus');
+				const errJson = await res.json().catch(() => ({}));
+				throw new Error(errJson.error || 'Gagal menghapus');
 			}
 		} catch (err) {
 			Swal.fire({
@@ -740,7 +793,7 @@ export default function KurikulumRaporManagementPage() {
 		if (!selectedPlenoKelasId) return;
 		try {
 			setLoadingPleno(true);
-			const res = await fetch(`/api/erapor/pleno?kelas_id=${selectedPlenoKelasId}&tahun_ajaran=${tahunAjaran}`);
+			const res = await fetch(`/api/erapor/pleno?kelas_id=${selectedPlenoKelasId}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`);
 			if (res.ok) {
 				const json = await res.json();
 				setPlenoData(json);
@@ -752,6 +805,9 @@ export default function KurikulumRaporManagementPage() {
 					};
 				});
 				setPlenoDecisions(initialDecisions);
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal memuat data pleno kelas', 'error');
 			}
 		} catch (err) {
 			console.error('Error fetching pleno data:', err);
@@ -770,6 +826,10 @@ export default function KurikulumRaporManagementPage() {
 	const handleSavePlenoDecisions = async () => {
 		try {
 			setSaving(true);
+			const evaluations = {};
+			(plenoData?.evaluasi || []).forEach((e) => {
+				evaluations[e.siswa_id] = e;
+			});
 			const res = await fetch('/api/erapor/pleno', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -777,6 +837,7 @@ export default function KurikulumRaporManagementPage() {
 					kelas_id: selectedPlenoKelasId,
 					tahun_ajaran: tahunAjaran,
 					decisions: plenoDecisions,
+					evaluations,
 				}),
 			});
 
@@ -784,7 +845,8 @@ export default function KurikulumRaporManagementPage() {
 				showToast('Keputusan pleno kenaikan kelas berhasil disimpan!');
 				await fetchPlenoData();
 			} else {
-				showToast('Gagal menyimpan keputusan pleno', 'error');
+				const errJson = await res.json().catch(() => ({}));
+				showToast(errJson.error || 'Gagal menyimpan keputusan pleno', 'error');
 			}
 		} catch (err) {
 			showToast('Terjadi kesalahan jaringan', 'error');
@@ -804,6 +866,22 @@ export default function KurikulumRaporManagementPage() {
 
 	return (
 		<div className='space-y-6'>
+			<ArchiveBanner />
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<ShieldCheck className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>
+							MODE KEPALA SEKOLAH: KELOLA TITIMANGSA &amp; SUPERVISI E-RAPOR
+						</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Anda memiliki hak kelola penuh pada <strong>Tab Titimangsa &amp; Pejabat</strong> (termasuk jadwal multi-Tahun Ajaran). Untuk Tab Kunci Nilai, Master Ekskul &amp; Catatan, serta Pleno Kenaikan Kelas tetap bersifat <strong>Hanya Baca (Supervisi)</strong>.
+						</p>
+					</div>
+				</div>
+			)}
 			{/* Toast Notifikasi */}
 			{notification && (
 				<div
@@ -838,9 +916,7 @@ export default function KurikulumRaporManagementPage() {
 						<Printer className='w-4 h-4' />
 						<span>Pratinjau / Cetak Rapor Rombel</span>
 					</Link>
-					<span className='px-3.5 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000]'>
-						{tahunAjaran} • Semester {semester}
-					</span>
+					<AcademicPeriodChip />
 				</div>
 			</div>
 
@@ -917,134 +993,23 @@ export default function KurikulumRaporManagementPage() {
 			{/* TAB 1: TITIMANGSA & PEJABAT PENANDATANGAN                                  */}
 			{/* ========================================================================= */}
 			{activeTab === 'titimangsa' && (
-				<div className='bg-white p-6 sm:p-8 border-3 border-black rounded-3xl shadow-[4px_4px_0px_0px_#000] space-y-6'>
-					<div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-black pb-4'>
-						<div className='space-y-1'>
-							<h2 className='text-lg sm:text-xl font-black text-black flex items-center gap-2'>
-								<MapPin className='w-5 h-5 text-black' />
-								<span>Identitas & Titimangsa Pencetakan Rapor</span>
-							</h2>
-							<p className='text-xs text-gray-600'>
-								Nilai di bawah ini otomatis tampil seragam pada seluruh lembar cetak rapor santri di semua rombel.
-							</p>
-						</div>
-						<Link
-							href='/kurikulum/rapor/cetak'
-							className='px-3.5 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-2 shrink-0 cursor-pointer'
-							title='Buka Pratinjau & Cetak Lembar Rapor Digital'>
-							<Printer className='w-4 h-4' />
-							<span>Buka Cetak Rapor →</span>
-						</Link>
-					</div>
-
-					<form onSubmit={handleSaveSettings} className='space-y-5 max-w-4xl'>
-						<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									Nama Resmi Satuan Pendidikan
-								</label>
-								<input
-									type='text'
-									value={settings.nama_sekolah}
-									onChange={(e) => setSettings({ ...settings, nama_sekolah: e.target.value })}
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none'
-								/>
-							</div>
-
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									Tempat Titimangsa Rapor (Kota / Desa)
-								</label>
-								<input
-									type='text'
-									value={settings.tempat_rapor}
-									onChange={(e) => setSettings({ ...settings, tempat_rapor: e.target.value })}
-									placeholder='Contoh: Kuala Gading'
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none'
-								/>
-							</div>
-						</div>
-
-						<div>
-							<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-								Alamat Lengkap Sekolah (Tampil di Kiri Atas Rapor)
-							</label>
-							<textarea
-								rows='2'
-								value={settings.alamat_sekolah}
-								onChange={(e) => setSettings({ ...settings, alamat_sekolah: e.target.value })}
-								placeholder='Alamat lengkap, jalan, desa, kecamatan, kabupaten, dan kode pos...'
-								className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none leading-relaxed'
-							/>
-						</div>
-
-						<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									Tanggal Pembagian Rapor (Semester 1 / Ganjil)
-								</label>
-								<input
-									type='text'
-									value={settings.tanggal_rapor_ganjil}
-									onChange={(e) => setSettings({ ...settings, tanggal_rapor_ganjil: e.target.value })}
-									placeholder='Contoh: 20 Desember 2026'
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none'
-								/>
-							</div>
-
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									Tanggal Pembagian Rapor (Semester 2 / Genap)
-								</label>
-								<input
-									type='text'
-									value={settings.tanggal_rapor_genap}
-									onChange={(e) => setSettings({ ...settings, tanggal_rapor_genap: e.target.value })}
-									placeholder='Contoh: 26 Juni 2027'
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none'
-								/>
-							</div>
-						</div>
-
-						<div className='grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2'>
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									Nama Kepala Sekolah & Gelar
-								</label>
-								<input
-									type='text'
-									value={settings.nama_kepsek}
-									onChange={(e) => setSettings({ ...settings, nama_kepsek: e.target.value })}
-									placeholder='Contoh: Mujib Kodar, S.Pd,I'
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none'
-								/>
-							</div>
-
-							<div>
-								<label className='block text-xs font-black uppercase text-gray-700 mb-1.5'>
-									NIP / NPY Kepala Sekolah
-								</label>
-								<input
-									type='text'
-									value={settings.nip_kepsek}
-									onChange={(e) => setSettings({ ...settings, nip_kepsek: e.target.value })}
-									placeholder='Contoh: - atau 1985xxxx xxxx'
-									className='w-full px-4 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-sm font-bold focus:bg-white focus:outline-none font-mono'
-								/>
-							</div>
-						</div>
-
-						<div className='pt-4'>
-							<button
-								type='submit'
-								disabled={saving}
-								className='px-6 py-3 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50'>
-								<Save className='w-4 h-4' />
-								<span>{saving ? 'Menyimpan...' : 'Simpan Pengaturan Titimangsa'}</span>
-							</button>
-						</div>
-					</form>
-				</div>
+				<TitimangsaRaporSection
+					settings={settings}
+					tahunAjaran={tahunAjaran}
+					semester={semester}
+					isKepsek={isReadOnlyKepsek}
+					saving={saving}
+					periodeList={periodeList}
+					tahunAjarOptions={tahunAjarOptions}
+					editingPeriodeKey={editingPeriodeKey}
+					unifiedForm={unifiedForm}
+					setUnifiedForm={setUnifiedForm}
+					onSelectPeriode={handleSelectPeriode}
+					onSaveUnified={handleSaveUnified}
+					onDeletePeriode={handleDeletePeriode}
+					sekolahHref={isReadOnlyKepsek ? '/kepsek/sekolah' : '/admin/sekolah'}
+					cetakHref={isReadOnlyKepsek ? '/kepsek/rapor/cetak' : '/kurikulum/rapor/cetak'}
+				/>
 			)}
 
 			{/* ========================================================================= */}
@@ -1083,8 +1048,9 @@ export default function KurikulumRaporManagementPage() {
 
 						<button
 							onClick={handleToggleGlobalLock}
-							disabled={saving}
-							className={`px-5 py-2.5 rounded-xl border-2 border-black shadow-[3px_3px_0px_#000] font-black text-xs sm:text-sm cursor-pointer transition-all flex items-center gap-2 ${
+							disabled={saving || isReadOnlyKepsek}
+							title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
+							className={`px-5 py-2.5 rounded-xl border-2 border-black shadow-[3px_3px_0px_#000] font-black text-xs sm:text-sm cursor-pointer transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
 								isLockedGlobal
 									? 'bg-emerald-300 hover:bg-emerald-400 text-black'
 									: 'bg-rose-400 hover:bg-rose-500 text-white'
@@ -1127,7 +1093,11 @@ export default function KurikulumRaporManagementPage() {
 								<tbody>
 									{kelasList.map((k, idx) => {
 										const lockInfo = lockMap[k.id];
-										const isLocked = Boolean(lockInfo?.is_locked_wali || isLockedGlobal);
+										const isWaliLocked = Boolean(lockInfo?.is_locked_wali);
+										const isLocked = Boolean(isWaliLocked || isLockedGlobal);
+										const lockedByLabel = isWaliLocked
+											? lockInfo?.locked_by_name || 'Wali Kelas'
+											: 'Kurikulum (Global)';
 
 										return (
 											<tr key={k.id} className='border-b border-gray-200 hover:bg-gray-50'>
@@ -1140,7 +1110,7 @@ export default function KurikulumRaporManagementPage() {
 													{isLocked ? (
 														<span className='inline-flex items-center gap-1.5 px-3 py-1 bg-amber-100 text-amber-900 border-2 border-amber-400 rounded-xl text-xs font-black shadow-[1px_1px_0px_#000]'>
 															<Lock className='w-3 h-3 text-amber-700' />
-															<span>Terkunci ({lockInfo?.locked_by_name || 'Wali Kelas'})</span>
+															<span>Terkunci ({lockedByLabel})</span>
 														</span>
 													) : (
 														<span className='inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-900 border-2 border-emerald-400 rounded-xl text-xs font-black'>
@@ -1151,13 +1121,15 @@ export default function KurikulumRaporManagementPage() {
 												</td>
 												<td className='p-3 text-center'>
 													<button
-														onClick={() => handleToggleClassLock(k.id, Boolean(lockInfo?.is_locked_wali))}
-														className={`px-3 py-1.5 rounded-lg border-2 border-black text-xs font-bold shadow-[2px_2px_0px_#000] cursor-pointer transition-all ${
-															lockInfo?.is_locked_wali
+														onClick={() => handleToggleClassLock(k.id, isWaliLocked)}
+														disabled={isReadOnlyKepsek}
+														title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
+														className={`px-3 py-1.5 rounded-lg border-2 border-black text-xs font-bold shadow-[2px_2px_0px_#000] cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+															isWaliLocked
 																? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
 																: 'bg-yellow-200 hover:bg-yellow-300 text-black'
 														}`}>
-														{lockInfo?.is_locked_wali ? 'Buka Kunci' : 'Kunci Rombel'}
+														{isWaliLocked ? 'Buka Kunci' : 'Kunci Rombel'}
 													</button>
 												</td>
 											</tr>
@@ -1304,7 +1276,9 @@ export default function KurikulumRaporManagementPage() {
 
 								<button
 									onClick={handleAddEkskul}
-									className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+									disabled={isReadOnlyKepsek}
+									title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
+									className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 									<Plus className='w-4 h-4' />
 									<span>Tambah</span>
 								</button>
@@ -1350,7 +1324,8 @@ export default function KurikulumRaporManagementPage() {
 																	key={t}
 																	type='button'
 																	onClick={() => handleToggleEkskulTingkat(e.id, t)}
-																	className={`px-2 py-1 rounded-lg text-[11px] font-black border-2 border-black transition-all flex items-center gap-1 cursor-pointer select-none ${
+																	disabled={isReadOnlyKepsek}
+																	className={`px-2 py-1 rounded-lg text-[11px] font-black border-2 border-black transition-all flex items-center gap-1 cursor-pointer select-none disabled:opacity-50 disabled:cursor-not-allowed ${
 																		isChecked
 																			? t === 9
 																				? 'bg-indigo-300 text-indigo-950 shadow-[1px_1px_0px_#000]'
@@ -1381,8 +1356,9 @@ export default function KurikulumRaporManagementPage() {
 												<td className='p-3 text-center'>
 													<button
 														onClick={() => handleDeleteEkskul(e.id, e.nama_ekskul)}
-														className='p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer'
-														title='Hapus Ekstrakurikuler'>
+														disabled={isReadOnlyKepsek}
+														className='p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'
+														title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : 'Hapus Ekstrakurikuler'}>
 														<Trash2 className='w-4 h-4' />
 													</button>
 												</td>
@@ -1443,7 +1419,9 @@ export default function KurikulumRaporManagementPage() {
 								<div className='flex justify-end'>
 									<button
 										onClick={handleAddTemplate}
-										className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+										disabled={isReadOnlyKepsek}
+										title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
+										className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 										<Plus className='w-4 h-4' />
 										<span>Tambah Preset Catatan</span>
 									</button>
@@ -1471,13 +1449,14 @@ export default function KurikulumRaporManagementPage() {
 											</span>
 											<button
 												onClick={() => handleDeleteTemplate(t.id, t.judul)}
-												className='text-gray-400 hover:text-rose-600 cursor-pointer'
-												title='Hapus Template Catatan'>
+												disabled={isReadOnlyKepsek}
+												className='text-gray-400 hover:text-rose-600 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'
+												title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : 'Hapus Template Catatan'}>
 												<Trash2 className='w-3.5 h-3.5' />
 											</button>
 										</div>
 										<h4 className='text-xs font-black text-black'>{t.judul}</h4>
-										<p className='text-xs text-gray-700 leading-relaxed italic'>"{t.isi_catatan}"</p>
+										<p className='text-xs text-gray-700 leading-relaxed italic'>&ldquo;{t.isi_catatan}&rdquo;</p>
 									</div>
 								))}
 							</div>
@@ -1517,6 +1496,16 @@ export default function KurikulumRaporManagementPage() {
 							</select>
 						</div>
 					</div>
+
+					{Number(semester) !== 2 && (
+						<div className='p-4 bg-amber-100 border-2 border-black rounded-2xl flex items-start gap-3 shadow-[2px_2px_0px_#000]'>
+							<AlertTriangle className='w-5 h-5 text-amber-800 shrink-0 mt-0.5' />
+							<div className='text-xs text-amber-950 leading-relaxed'>
+								<strong className='block font-black'>Saat Ini Periode Aktif Adalah Semester 1 (Ganjil)</strong>
+								Penetapan kelulusan dan kenaikan kelas resmi berlaku pada <strong>Semester 2 (Genap)</strong>. Keputusan pleno yang disimpan sekarang tetap dapat ditinjau ulang saat rapat pleno akhir tahun ajaran.
+							</div>
+						</div>
+					)}
 
 					{/* 4 Panduan Kriteria Resmi */}
 					<div className='grid grid-cols-1 sm:grid-cols-4 gap-3 bg-gray-50 p-4 border-2 border-black rounded-2xl text-xs'>
@@ -1560,8 +1549,9 @@ export default function KurikulumRaporManagementPage() {
 
 							<button
 								onClick={handleSavePlenoDecisions}
-								disabled={saving}
-								className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl font-black text-xs shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
+								disabled={saving || isReadOnlyKepsek}
+								title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
+								className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl font-black text-xs shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 								<Save className='w-4 h-4' />
 								<span>{saving ? 'Menyimpan...' : 'Simpan Seluruh Keputusan Pleno'}</span>
 							</button>
@@ -1653,7 +1643,7 @@ export default function KurikulumRaporManagementPage() {
 															title={item.alasan_sistem?.join('; ')}
 															className='inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-800 border border-amber-400 rounded-lg text-[10px] font-black cursor-help'>
 															<AlertTriangle className='w-3 h-3 text-amber-700' />
-															<span>Bahasp Pleno</span>
+															<span>Bahas Pleno</span>
 														</span>
 													)}
 												</td>
@@ -1661,6 +1651,7 @@ export default function KurikulumRaporManagementPage() {
 												<td className='p-2.5 text-center'>
 													<select
 														value={currentDecision}
+														disabled={isReadOnlyKepsek}
 														onChange={(e) => {
 															setPlenoDecisions({
 																...plenoDecisions,
@@ -1670,12 +1661,26 @@ export default function KurikulumRaporManagementPage() {
 																},
 															});
 														}}
-														className='px-2.5 py-1 bg-white border-2 border-black rounded-lg text-xs font-bold cursor-pointer'>
-														<option value={item.default_next_class}>{item.default_next_class}</option>
-														<option value={`Tinggal di Kelas ${plenoData.kelas.nama_kelas}`}>
-															Tinggal di Kelas {plenoData.kelas.nama_kelas}
-														</option>
-														<option value='Lulus dari Satuan Pendidikan'>Lulus dari Satuan Pendidikan</option>
+														className='px-2.5 py-1 bg-white border-2 border-black rounded-lg text-xs font-bold cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed'>
+														{(() => {
+															const rawTingkat = String(plenoData?.kelas?.tingkat || plenoData?.kelas?.nama_kelas || '').trim();
+															const isKelas9 = rawTingkat === '9' || /^ix(?:\b|\s|\.|_|-|$)/i.test(rawTingkat);
+															const tinggalOption = `Tinggal di Kelas ${plenoData.kelas.nama_kelas}`;
+															const plenoOptions = [];
+															if (item.default_next_class) plenoOptions.push(item.default_next_class);
+															if (!plenoOptions.includes(tinggalOption)) plenoOptions.push(tinggalOption);
+															if (isKelas9 && !plenoOptions.includes('Lulus dari Satuan Pendidikan')) {
+																plenoOptions.push('Lulus dari Satuan Pendidikan');
+															}
+															if (currentDecision && !plenoOptions.includes(currentDecision)) {
+																plenoOptions.push(currentDecision);
+															}
+															return plenoOptions.map((opt) => (
+																<option key={opt} value={opt}>
+																	{opt}
+																</option>
+															));
+														})()}
 													</select>
 												</td>
 											</tr>
@@ -1763,9 +1768,19 @@ export default function KurikulumRaporManagementPage() {
 								<>
 									<button
 										onClick={handleCetakPiagamTop3Kelas}
-										className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+										disabled={!selectedJuaraKelas || selectedJuaraKelas === 'ALL' || top3JuaraKelas.length === 0}
+										title={
+											selectedJuaraKelas === 'ALL'
+												? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)"'
+												: 'Cetak Piagam Top 3 kelas terpilih'
+										}
+										className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 										<Printer className='w-3.5 h-3.5' />
-										<span>Cetak Piagam Juara 1-3 ({selectedJuaraKelas})</span>
+										<span>
+											{selectedJuaraKelas === 'ALL' || !selectedJuaraKelas
+												? 'Cetak Top 3 (Pilih 1 Rombel)'
+												: `Cetak Piagam Juara 1-3 (${selectedJuaraKelas})`}
+										</span>
 									</button>
 									<button
 										onClick={handleCetakSemuaJuaraKelas}

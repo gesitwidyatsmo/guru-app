@@ -2,6 +2,38 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	getWaliClassesForUser,
+	PRIVILEGED_ROLES,
+	READ_ONLY_ERAPOR_ROLES,
+} from '@/lib/eraporAuth';
+import { fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
+
+async function requireMapelWriteAuth(request) {
+	const db = supabaseAdmin || (await createClient());
+	const auth = await getERaporAuth(request, db);
+	if (!auth?.userId || !auth?.role) {
+		return {
+			error: NextResponse.json({ error: 'Unauthorized: Sesi login tidak valid.' }, { status: 401 }),
+		};
+	}
+	if (READ_ONLY_ERAPOR_ROLES.has(auth.role)) {
+		return {
+			error: NextResponse.json(
+				{ error: 'Akses Ditolak: Akun Kepala Sekolah bersifat hanya-baca dan tidak dapat mengubah mata pelajaran.' },
+				{ status: 403 }
+			),
+		};
+	}
+	if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+		return {
+			error: NextResponse.json({ error: 'Akses Ditolak (Khusus Admin & Kurikulum)' }, { status: 403 }),
+		};
+	}
+	return { auth, db };
+}
 
 const generateId = (name = '') => {
 	const clean = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6);
@@ -27,74 +59,67 @@ async function saveTingkatToAppSettings(supabase, mapelId, tingkatArray) {
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		let role = request.headers.get('x-user-role');
-		let userId = request.headers.get('x-user-id');
+		const auth = await getERaporAuth(request, supabase);
+		if (!auth?.userId || !auth?.role) {
+			return NextResponse.json({ error: 'Unauthorized: Harap login terlebih dahulu' }, { status: 401 });
+		}
+		const role = auth.role;
+		const userId = auth.userId;
 		const { searchParams } = new URL(request.url);
 		const showAll = searchParams.get('all') === 'true';
 		const onlyKbm = searchParams.get('only_kbm') === 'true';
 		const kelasParam = searchParams.get('kelas');
-
-		if (!role || !userId) {
-			const { data: { user } } = await supabase.auth.getUser();
-			if (user) {
-				const { data: userProfile } = await supabaseAdmin
-					.from('users')
-					.select('id_user, role')
-					.eq('auth_id', user.id)
-					.maybeSingle();
-				if (userProfile) {
-					role = role || userProfile.role;
-					userId = userId || userProfile.id_user;
-				}
-			}
-		}
+		const tahunAjarParam = searchParams.get('tahun_ajaran') || searchParams.get('tahun_ajar') || '';
+		const semesterParam = searchParams.get('semester') ? parseInt(searchParams.get('semester'), 10) : null;
 
 		let allowedMapels = null;
 
-		const isPrivileged = showAll || role === 'Admin' || role === 'Kepala Sekolah' || role === 'Kurikulum';
+		const isPrivileged = showAll || PRIVILEGED_ROLES.has(role);
 
 		let mapelKelasMap = {};
 
 		if (kelasParam) {
 			if (isPrivileged) {
-				const [kbmRes, jadRes] = await Promise.all([
-					supabase.from('guru_kbm').select('mapel').eq('kelas', kelasParam),
-					supabase.from('jadwal').select('mapel').eq('kelas', kelasParam),
-				]);
-				const combined = [...(kbmRes.data || []), ...(jadRes.data || [])];
+				const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+					tahunAjar: tahunAjarParam,
+					semester: semesterParam,
+					kelas: kelasParam,
+					selectFields: 'mapel, tahun_ajar, semester',
+				});
+				const combined = [...kbmRows, ...jadwalRows];
 				if (combined.length > 0) {
 					allowedMapels = [...new Set(combined.map((r) => r.mapel).filter(Boolean))];
 				} else {
 					allowedMapels = null; // fallback jika belum ada data KBM spesifik
 				}
-			} else if (role === 'Guru' && userId) {
+			} else if ((role === 'Guru' || role === 'Wali Kelas') && userId) {
 				// Jika only_kbm=true, abaikan hak wali kelas agar murni mapel ajar guru itu sendiri
-				let waliClass = null;
+				let isWaliHere = false;
 				if (!onlyKbm) {
-					const { data } = await supabase
-						.from('kelas')
-						.select('id')
-						.eq('nama_kelas', kelasParam)
-						.eq('id_wali_kelas', userId)
-						.maybeSingle();
-					waliClass = data;
+					const waliClasses = await getWaliClassesForUser(supabase, { userId, userName: auth.userName });
+					isWaliHere = waliClasses.some((k) => k.nama_kelas === kelasParam);
 				}
 
-				if (waliClass) {
-					// Wali Kelas dapat melihat semua mapel di kelas binaannya
-					const [kbmRes, jadRes] = await Promise.all([
-						supabase.from('guru_kbm').select('mapel').eq('kelas', kelasParam),
-						supabase.from('jadwal').select('mapel').eq('kelas', kelasParam),
-					]);
-					const combined = [...(kbmRes.data || []), ...(jadRes.data || [])];
+				if (isWaliHere) {
+					// Wali Kelas dapat melihat semua mapel di kelas binaannya pada periode aktif/diminta
+					const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+						tahunAjar: tahunAjarParam,
+						semester: semesterParam,
+						kelas: kelasParam,
+						selectFields: 'mapel, tahun_ajar, semester',
+					});
+					const combined = [...kbmRows, ...jadwalRows];
 					allowedMapels = [...new Set(combined.map((r) => r.mapel).filter(Boolean))];
 				} else {
-					// Guru mapel hanya dapat melihat mapel yang diajarkannya di kelas ini
-					const [kbmRes, jadRes] = await Promise.all([
-						supabase.from('guru_kbm').select('mapel').eq('kelas', kelasParam).eq('id_user', userId),
-						supabase.from('jadwal').select('mapel').eq('kelas', kelasParam).eq('id_user', userId),
-					]);
-					const combined = [...(kbmRes.data || []), ...(jadRes.data || [])];
+					// Guru mapel hanya dapat melihat mapel yang diajarkannya di kelas ini sesuai periode
+					const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+						tahunAjar: tahunAjarParam,
+						semester: semesterParam,
+						userId,
+						kelas: kelasParam,
+						selectFields: 'mapel, tahun_ajar, semester',
+					});
+					const combined = [...kbmRows, ...jadwalRows];
 					allowedMapels = [...new Set(combined.map((r) => r.mapel).filter(Boolean))];
 				}
 			} else {
@@ -103,12 +128,14 @@ export async function GET(request) {
 		} else {
 			if (isPrivileged) {
 				allowedMapels = null; // Semua mapel
-			} else if (role === 'Guru' && userId) {
-				const [kbmRes, jadRes] = await Promise.all([
-					supabase.from('guru_kbm').select('mapel, kelas').eq('id_user', userId),
-					supabase.from('jadwal').select('mapel, kelas').eq('id_user', userId),
-				]);
-				const combined = [...(kbmRes.data || []), ...(jadRes.data || [])];
+			} else if ((role === 'Guru' || role === 'Wali Kelas') && userId) {
+				const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
+					tahunAjar: tahunAjarParam,
+					semester: semesterParam,
+					userId,
+					selectFields: 'mapel, kelas, tahun_ajar, semester',
+				});
+				const combined = [...kbmRows, ...jadwalRows];
 				allowedMapels = [...new Set(combined.map((r) => r.mapel).filter(Boolean))];
 
 				combined.forEach((row) => {
@@ -171,19 +198,28 @@ export async function GET(request) {
 		} else if (allowedMapels.length === 0) {
 			return NextResponse.json([]);
 		} else {
-			const allowedSet = new Set(allowedMapels);
+			const allowedSet = new Set(allowedMapels.map((s) => String(s).trim().toLowerCase()));
 			result = (allMapelRows || []).filter(
-				(m) => allowedSet.has(m.mapel) || allowedSet.has(m.nama_resmi)
+				(m) =>
+					allowedSet.has(String(m.mapel || '').trim().toLowerCase()) ||
+					(m.nama_resmi && allowedSet.has(String(m.nama_resmi).trim().toLowerCase()))
 			);
 
-			// Fallback: jika ada mapel dari KBM/jadwal yang belum ada di tabel mapel
-			const existingNames = new Set(result.map((r) => r.mapel));
+			// Cek baik kolom `mapel` maupun `nama_resmi` agar tidak membuat ID sintetis palsu `MP-...`
+			const existingNames = new Set(
+				result
+					.flatMap((r) => [r.mapel, r.nama_resmi])
+					.filter(Boolean)
+					.map((s) => String(s).trim().toLowerCase())
+			);
 			for (const m of allowedMapels) {
-				if (!existingNames.has(m)) {
+				const cleanM = String(m || '').trim();
+				if (cleanM && !existingNames.has(cleanM.toLowerCase())) {
+					existingNames.add(cleanM.toLowerCase());
 					result.push({
-						id: `MP-${m.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`,
-						mapel: m,
-						nama_resmi: m,
+						id: `MP-${cleanM.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`,
+						mapel: cleanM,
+						nama_resmi: cleanM,
 						kelompok: 'A',
 					});
 				}
@@ -210,10 +246,8 @@ export async function GET(request) {
 }
 
 export async function POST(request) {
-	const role = request.headers.get('x-user-role');
-	if (role && role !== 'Admin' && role !== 'Kurikulum' && role !== 'Kepala Sekolah') {
-		return NextResponse.json({ error: 'Akses Ditolak (Khusus Admin & Kurikulum)' }, { status: 403 });
-	}
+	const { error: authErr, db: supabase } = await requireMapelWriteAuth(request);
+	if (authErr) return authErr;
 	try {
 		const body = await request.json();
 		const { id, mapel, nama_resmi, kelompok, urutan, tingkat } = body;
@@ -221,8 +255,6 @@ export async function POST(request) {
 		if (!mapel || !mapel.trim()) {
 			return NextResponse.json({ error: 'Nama mata pelajaran wajib diisi' }, { status: 400 });
 		}
-
-		const supabase = supabaseAdmin || (await createClient());
 
 		// Tentukan ID yang unik
 		let newId = id?.trim() || generateId(mapel.trim());
@@ -280,13 +312,10 @@ export async function POST(request) {
 }
 
 export async function PUT(request) {
-	const role = request.headers.get('x-user-role');
-	if (role && role !== 'Admin' && role !== 'Kurikulum' && role !== 'Kepala Sekolah') {
-		return NextResponse.json({ error: 'Akses Ditolak (Khusus Admin & Kurikulum)' }, { status: 403 });
-	}
+	const { error: authErr, db: supabase } = await requireMapelWriteAuth(request);
+	if (authErr) return authErr;
 	try {
 		const body = await request.json();
-		const supabase = supabaseAdmin || (await createClient());
 
 		// 1. Dukungan Batch Reorder Urutan Mapel
 		if (body.reorder && Array.isArray(body.items)) {
@@ -375,17 +404,13 @@ export async function PUT(request) {
 }
 
 export async function DELETE(request) {
-	const role = request.headers.get('x-user-role');
-	if (role && role !== 'Admin' && role !== 'Kurikulum' && role !== 'Kepala Sekolah') {
-		return NextResponse.json({ error: 'Akses Ditolak (Khusus Admin & Kurikulum)' }, { status: 403 });
-	}
+	const { error: authErr, db: supabase } = await requireMapelWriteAuth(request);
+	if (authErr) return authErr;
 	try {
 		const { id } = await request.json();
 		if (!id) {
 			return NextResponse.json({ error: 'ID mata pelajaran wajib diisi.' }, { status: 400 });
 		}
-
-		const supabase = supabaseAdmin || (await createClient());
 
 		// 1. Ambil data mapel yang akan dihapus
 		const { data: mapelItem, error: findErr } = await supabase

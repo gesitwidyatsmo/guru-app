@@ -1,9 +1,16 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/utils/supabase/admin';
 import { createClient } from '@/utils/supabase/server';
-import { fetchSiswaSafe, compareStudentRanking } from '@/utils/erapor';
+import { supabaseAdmin } from '@/utils/supabase/admin';
+import { fetchSiswaSafe } from '@/utils/erapor';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { buildCategorizedAssignments, calculateStudentGradesList, isNonAcademicTask } from '@/lib/penilaianUtils';
+import { getERaporAuth, requireERaporRole } from '@/lib/eraporAuth';
+import {
+	compareStudentRankingFair,
+	computeStudentAggregate,
+	fetchPeriodKbmAndJadwal,
+	resolveActiveAcademicPeriod,
+} from '@/lib/eraporServerUtils';
 
 function detectTingkat(namaKelas = '') {
 	const raw = String(namaKelas || '').toUpperCase();
@@ -16,13 +23,14 @@ function detectTingkat(namaKelas = '') {
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { searchParams } = new URL(request.url);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
+		const { searchParams } = new URL(request.url);
 		let tahunAjaran = searchParams.get('tahun_ajaran');
 		let semester = parseInt(searchParams.get('semester') || '0', 10);
-		const requestedKelasId = searchParams.get('kelas_id');
 
-		// 1. Ambil tahun ajar & semester aktif jika tidak dispesifikasikan
 		if (!tahunAjaran || !semester) {
 			const { data: taAktif } = await supabase
 				.from('tahun_ajar')
@@ -39,13 +47,13 @@ export async function GET(request) {
 			}
 		}
 
-		// 2. Ambil daftar kelas dengan data wali kelas
 		const { data: kelasListRaw, error: klsErr } = await supabase
 			.from('kelas')
 			.select(`
 				id,
 				nama_kelas,
 				id_wali_kelas,
+				wali_kelas,
 				users!kelas_id_wali_kelas_fkey(id_user, nama_lengkap, nip)
 			`)
 			.order('nama_kelas', { ascending: true });
@@ -55,22 +63,51 @@ export async function GET(request) {
 			id: k.id,
 			nama_kelas: k.nama_kelas,
 			tingkat: detectTingkat(k.nama_kelas),
-			wali_kelas: k.users?.nama_lengkap || '',
+			wali_kelas: k.users?.nama_lengkap || k.wali_kelas || '',
 			nip_wali: k.users?.nip || '',
 		}));
 
-		// 3. Ambil seluruh siswa aktif
-		const { data: siswaListRaw, error: sErr } = await fetchSiswaSafe(supabase, {
-			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'jenis_kelamin'],
-		});
+		const [{ data: mapelList }, activePeriod, { data: rGrades, error: gErr }] = await Promise.all([
+			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok'),
+			resolveActiveAcademicPeriod(supabase),
+			supabase
+				.from('rapor_nilai_kuantitatif')
+				.select('siswa_id, mapel_id, kelas_id, nilai_akhir')
+				.eq('semester', semester)
+				.eq('tahun_ajaran', tahunAjaran),
+		]);
 
-		if (sErr) throw sErr;
-		const siswaList = siswaListRaw || [];
+		const grades = !gErr && rGrades && rGrades.length > 0 ? rGrades : [];
+		const kelasIdToName = new Map(kelasList.map((k) => [k.id, k.nama_kelas]));
+		const isSameAcademicYear = !tahunAjaran || activePeriod.tahunAjar === String(tahunAjaran).trim();
 
-		// Ambil master mapel untuk mengecualikan mapel kategori ekskul (Aswaja & Khot) dari perhitungan Juara Kelas
-		const { data: mapelList } = await supabase
-			.from('mapel')
-			.select('id, mapel, nama_resmi, kelompok');
+		let siswaList = [];
+		if (!isSameAcademicYear && grades.length > 0) {
+			const historicalClassBySiswa = new Map();
+			grades.forEach((g) => {
+				const kName = kelasIdToName.get(g.kelas_id);
+				if (g.siswa_id && kName && !historicalClassBySiswa.has(g.siswa_id)) {
+					historicalClassBySiswa.set(g.siswa_id, kName);
+				}
+			});
+			const { data: archSiswa, error: archErr } = await fetchSiswaSafe(supabase, {
+				kelasNama: null,
+				status: null,
+				siswaIds: [...historicalClassBySiswa.keys()],
+				columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'jenis_kelamin'],
+			});
+			if (archErr) throw archErr;
+			siswaList = (archSiswa || []).map((s) => ({
+				...s,
+				kelas: historicalClassBySiswa.get(s.id) || s.kelas,
+			}));
+		} else {
+			const { data: siswaListRaw, error: sErr } = await fetchSiswaSafe(supabase, {
+				columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'kelas', 'jenis_kelamin'],
+			});
+			if (sErr) throw sErr;
+			siswaList = siswaListRaw || [];
+		}
 
 		const excludedMapelIds = new Set(
 			(mapelList || [])
@@ -83,30 +120,26 @@ export async function GET(request) {
 				.map((m) => (m.mapel || '').toLowerCase())
 		);
 
-		// 4. Ambil nilai resmi dari rapor_nilai_kuantitatif
-		let grades = [];
-		const { data: rGrades, error: gErr } = await supabase
-			.from('rapor_nilai_kuantitatif')
-			.select('siswa_id, mapel_id, kelas_id, nilai_akhir')
-			.eq('semester', semester)
-			.eq('tahun_ajaran', tahunAjaran);
+		// Prioritaskan nilai dari kelas saat ini bila siswa pernah mutasi di semester yang sama
+		const studentCurrentClassMap = new Map(siswaList.map((s) => [s.id, s.kelas]));
+		const prioritizedGrades = [...grades].sort((a, b) => {
+			const aMatch = kelasIdToName.get(a.kelas_id) === studentCurrentClassMap.get(a.siswa_id) ? 1 : 0;
+			const bMatch = kelasIdToName.get(b.kelas_id) === studentCurrentClassMap.get(b.siswa_id) ? 1 : 0;
+			return aMatch - bMatch;
+		});
 
-		if (!gErr && rGrades && rGrades.length > 0) {
-			grades = rGrades;
-		}
-
-		// Map nilai: { [siswa_id]: { [mapel_id]: nilai_akhir } }
+		const officialStudentMapelKeys = new Set();
 		const gradeMap = {};
-		grades.forEach((g) => {
+		prioritizedGrades.forEach((g) => {
 			if (!gradeMap[g.siswa_id]) gradeMap[g.siswa_id] = {};
 			const val = parseFloat(g.nilai_akhir);
 			if (!isNaN(val)) {
 				gradeMap[g.siswa_id][g.mapel_id] = val;
+				officialStudentMapelKeys.add(`${g.siswa_id}::${g.mapel_id}`);
 			}
 		});
 
-		// 5. Fallback per-(kelas, mapel) jika rapor_nilai_kuantitatif belum terisi untuk mapel/kelas tersebut:
-		// gunakan seluruh header nilai_tugas periode aktif dengan Aturan Dua Tingkat terpusat.
+		// Fallback hanya untuk pasangan (kelas, mapel) yang belum punya satu pun nilai resmi di rapor_nilai_kuantitatif
 		const mapelNameToId = new Map();
 		(mapelList || []).forEach((m) => {
 			if (m.mapel) mapelNameToId.set(String(m.mapel).trim().toLowerCase(), m.id);
@@ -128,6 +161,8 @@ export async function GET(request) {
 			return Boolean(t.kelas && t.mapel);
 		});
 
+		let usedFallbackCalculation = false;
+
 		if (academicTasks.length > 0 && siswaList.length > 0) {
 			const studentsByKelas = new Map();
 			siswaList.forEach((s) => {
@@ -136,15 +171,20 @@ export async function GET(request) {
 				studentsByKelas.get(s.kelas).push(s);
 			});
 
-			// Identifikasi grup (kelas, mapel) yang memang membutuhkan fallback
 			const groupsMap = new Map();
 			academicTasks.forEach((t) => {
 				const mKey = mapelNameToId.get(String(t.mapel).trim().toLowerCase()) || String(t.mapel).trim();
-				const kelasStudents = studentsByKelas.get(t.kelas) || [];
-				const needsFallback = kelasStudents.some((s) => gradeMap[s.id]?.[mKey] === undefined);
-				if (!needsFallback) return;
-
 				const groupKey = `${t.kelas}::${mKey}`;
+
+				const kelasStudents = studentsByKelas.get(t.kelas) || [];
+				if (kelasStudents.length === 0) return;
+
+				// Lewati fallback hanya jika seluruh siswa di kelas ini sudah memiliki nilai resmi di rapor_nilai_kuantitatif
+				const allStudentsGradedOfficially = kelasStudents.every((s) =>
+					officialStudentMapelKeys.has(`${s.id}::${mKey}`)
+				);
+				if (allStudentsGradedOfficially) return;
+
 				if (!groupsMap.has(groupKey)) {
 					groupsMap.set(groupKey, { kelas: t.kelas, mapelKey: mKey, tasks: [] });
 				}
@@ -157,6 +197,7 @@ export async function GET(request) {
 			});
 
 			if (neededTugasIds.length > 0) {
+				usedFallbackCalculation = true;
 				const { data: rawKbmScores } = await supabase
 					.from('nilai_siswa')
 					.select('tugas_id, siswa_id, nilai')
@@ -189,6 +230,7 @@ export async function GET(request) {
 					});
 
 					computed.forEach((res) => {
+						if (!res.hasAnyScore) return;
 						if (!gradeMap[res.siswa_id]) gradeMap[res.siswa_id] = {};
 						if (gradeMap[res.siswa_id][grp.mapelKey] === undefined) {
 							gradeMap[res.siswa_id][grp.mapelKey] = Math.round(res.finalOrig);
@@ -198,34 +240,63 @@ export async function GET(request) {
 			}
 		}
 
-		// 6. Hitung Total & Rata-Rata Nilai untuk Tiap Siswa (Mengecualikan Mapel Ekstrakurikuler)
+		// 6. Hitung kelengkapan mapel per kelas sesuai periode & Hitung Total + Rata-Rata secara adil
+		const { jadwalRows: jadwalAllRows, kbmRows: kbmAllRows } = await fetchPeriodKbmAndJadwal(supabase, {
+			tahunAjar: tahunAjaran,
+			semester,
+			selectFields: 'kelas, mapel, tahun_ajar, semester',
+		});
+
+		const isExcludedMapelKey = (mKey) => {
+			const mStr = String(mKey || '').trim().toLowerCase();
+			return (
+				!mStr ||
+				excludedMapelIds.has(mKey) ||
+				mKey === 'MP-ASW' ||
+				mKey === 'MP-KHOT' ||
+				excludedMapelNames.has(mStr) ||
+				isEkskulMapel(mKey)
+			);
+		};
+
+		const gradedMapelsByClass = new Map();
+		siswaList.forEach((s) => {
+			const kName = s.kelas;
+			if (!kName) return;
+			if (!gradedMapelsByClass.has(kName)) gradedMapelsByClass.set(kName, new Set());
+			const set = gradedMapelsByClass.get(kName);
+			Object.keys(gradeMap[s.id] || {}).forEach((mKey) => {
+				if (!isExcludedMapelKey(mKey)) set.add(mKey);
+			});
+		});
+
+		const expectedMapelsByClass = new Map();
+		[...jadwalAllRows, ...kbmAllRows].forEach((row) => {
+			const kName = row?.kelas;
+			const mName = String(row?.mapel || '').trim();
+			if (!kName || !mName) return;
+			const canonicalKey = mapelNameToId.get(mName.toLowerCase()) || mName;
+			if (isExcludedMapelKey(canonicalKey)) return;
+			if (!expectedMapelsByClass.has(kName)) expectedMapelsByClass.set(kName, new Set());
+			expectedMapelsByClass.get(kName).add(canonicalKey);
+		});
+
+		gradedMapelsByClass.forEach((gradedSet, kName) => {
+			if (!expectedMapelsByClass.has(kName)) expectedMapelsByClass.set(kName, new Set());
+			const targetSet = expectedMapelsByClass.get(kName);
+			gradedSet.forEach((k) => targetSet.add(k));
+		});
+
 		const studentScores = siswaList.map((s) => {
 			const sGrades = gradeMap[s.id] || {};
-			const mapelKeys = Object.keys(sGrades);
-			let total = 0;
-			let count = 0;
+			const validValues = Object.entries(sGrades)
+				.filter(([mKey]) => !isExcludedMapelKey(mKey))
+				.map(([, val]) => val);
 
-			mapelKeys.forEach((mKey) => {
-				const mStr = String(mKey).toLowerCase();
-				// Jangan ikutkan nilai mapel ekstrakurikuler (Aswaja, Khot, dsb) ke dalam total & rata-rata ranking juara
-				if (
-					excludedMapelIds.has(mKey) ||
-					mKey === 'MP-ASW' ||
-					mKey === 'MP-KHOT' ||
-					excludedMapelNames.has(mStr) ||
-					isEkskulMapel(mKey)
-				) {
-					return;
-				}
-
-				const val = sGrades[mKey];
-				if (val !== undefined && val !== null && !isNaN(val)) {
-					total += val;
-					count += 1;
-				}
-			});
-
-			const rataRata = count > 0 ? parseFloat((total / count).toFixed(2)) : 0;
+			const gradedInClassCount = gradedMapelsByClass.get(s.kelas)?.size || 0;
+			const expectedInClassCount = expectedMapelsByClass.get(s.kelas)?.size || gradedInClassCount;
+			const agg = computeStudentAggregate(validValues, { expectedCount: expectedInClassCount });
+			const isNilaiLengkapKelas = gradedInClassCount > 0 && agg.count >= gradedInClassCount;
 			const targetKls = kelasList.find((k) => k.nama_kelas === s.kelas);
 
 			return {
@@ -239,23 +310,26 @@ export async function GET(request) {
 				wali_kelas: targetKls?.wali_kelas || '',
 				nip_wali: targetKls?.nip_wali || '',
 				kelas_id: targetKls?.id || null,
-				total_nilai: Math.round(total * 10) / 10,
-				rata_rata: rataRata,
-				jumlah_mapel: count,
+				total_nilai: agg.totalNilai,
+				rata_rata: agg.rataRata,
+				rata_rata_ranking: agg.rataRataRanking,
+				jumlah_mapel: agg.count,
+				graded_mapel_kelas: gradedInClassCount,
+				expected_mapel: expectedInClassCount,
+				is_nilai_lengkap_kelas: isNilaiLengkapKelas,
+				is_nilai_lengkap: agg.isNilaiLengkap,
 			};
 		});
 
-		// 7. Hitung Juara Kelas per Rombel
 		const juaraKelasMap = {};
 		kelasList.forEach((k) => {
-			const inClass = studentScores.filter((s) => s.kelas === k.nama_kelas);
-			inClass.sort(compareStudentRanking);
+			const inClass = studentScores.filter((s) => s.kelas === k.nama_kelas && s.is_nilai_lengkap_kelas && s.rata_rata > 0);
+			inClass.sort(compareStudentRankingFair);
 
-			// Berikan predikat juara
 			const rankedClass = inClass.map((st, idx) => {
 				const rank = idx + 1;
-				let juaraBadge = '';
-				let juaraLabel = '';
+				let juaraBadge = 'PERINGKAT';
+				let juaraLabel = `PERINGKAT KE-${rank} KELAS ${k.nama_kelas}`;
 
 				if (rank === 1) {
 					juaraBadge = 'JUARA_1';
@@ -272,9 +346,6 @@ export async function GET(request) {
 				} else if (rank === 5) {
 					juaraBadge = 'HARAPAN_2';
 					juaraLabel = `HARAPAN II KELAS ${k.nama_kelas}`;
-				} else {
-					juaraBadge = 'PERINGKAT';
-					juaraLabel = `PERINGKAT KE-${rank} KELAS ${k.nama_kelas}`;
 				}
 
 				return {
@@ -285,36 +356,23 @@ export async function GET(request) {
 				};
 			});
 
-			// Ambil hanya 1-3 besar saja per kelas
 			juaraKelasMap[k.nama_kelas] = rankedClass.slice(0, 3);
 		});
 
-		// 8. Hitung Juara Umum per Tingkat (VII, VIII, IX) - Top 3 Saja
 		const hitungJuaraTingkat = (tingkat) => {
-			const inTingkat = studentScores.filter((s) => s.tingkat === tingkat && s.rata_rata > 0);
-			inTingkat.sort(compareStudentRanking);
+			const allInTingkat = studentScores.filter((s) => s.tingkat === tingkat && s.rata_rata > 0);
+			const completeInTingkat = allInTingkat.filter((s) => s.is_nilai_lengkap);
+			const inTingkat = completeInTingkat.length > 0 ? [...completeInTingkat] : [...allInTingkat];
+			inTingkat.sort(compareStudentRankingFair);
 
 			return inTingkat.slice(0, 3).map((st, idx) => {
 				const rank = idx + 1;
-				let juaraBadge = '';
-				let juaraLabel = '';
-
-				if (rank === 1) {
-					juaraBadge = 'JUARA_UMUM_1';
-					juaraLabel = `JUARA UMUM I TINGKAT ${tingkat}`;
-				} else if (rank === 2) {
-					juaraBadge = 'JUARA_UMUM_2';
-					juaraLabel = `JUARA UMUM II TINGKAT ${tingkat}`;
-				} else if (rank === 3) {
-					juaraBadge = 'JUARA_UMUM_3';
-					juaraLabel = `JUARA UMUM III TINGKAT ${tingkat}`;
-				}
-
+				const roman = rank === 1 ? 'I' : rank === 2 ? 'II' : 'III';
 				return {
 					...st,
 					rank_tingkat: rank,
-					juara_badge: juaraBadge,
-					juara_label: juaraLabel,
+					juara_badge: `JUARA_UMUM_${rank}`,
+					juara_label: `JUARA UMUM ${roman} TINGKAT ${tingkat}`,
 				};
 			});
 		};
@@ -323,37 +381,26 @@ export async function GET(request) {
 		const juaraUmumTingkat8 = hitungJuaraTingkat('VIII');
 		const juaraUmumTingkat9 = hitungJuaraTingkat('IX');
 
-		// 9. Hitung Juara Umum Keseluruhan Sekolah (Grand Champions) - Top 3 Saja
-		const allValidStudents = [...studentScores].filter((s) => s.rata_rata > 0);
-		allValidStudents.sort(compareStudentRanking);
+		const allValidRaw = studentScores.filter((s) => s.rata_rata > 0);
+		const completeSchoolStudents = allValidRaw.filter((s) => s.is_nilai_lengkap);
+		const allValidStudents = completeSchoolStudents.length > 0 ? [...completeSchoolStudents] : [...allValidRaw];
+		allValidStudents.sort(compareStudentRankingFair);
 
 		const juaraUmumSekolah = allValidStudents.slice(0, 3).map((st, idx) => {
 			const rank = idx + 1;
-			let juaraBadge = '';
-			let juaraLabel = '';
-
-			if (rank === 1) {
-				juaraBadge = 'JUARA_UMUM_SEKOLAH_1';
-				juaraLabel = 'JUARA UMUM I SEKOLAH';
-			} else if (rank === 2) {
-				juaraBadge = 'JUARA_UMUM_SEKOLAH_2';
-				juaraLabel = 'JUARA UMUM II SEKOLAH';
-			} else if (rank === 3) {
-				juaraBadge = 'JUARA_UMUM_SEKOLAH_3';
-				juaraLabel = 'JUARA UMUM III SEKOLAH';
-			}
-
+			const roman = rank === 1 ? 'I' : rank === 2 ? 'II' : 'III';
 			return {
 				...st,
 				rank_sekolah: rank,
-				juara_badge: juaraBadge,
-				juara_label: juaraLabel,
+				juara_badge: `JUARA_UMUM_SEKOLAH_${rank}`,
+				juara_label: `JUARA UMUM ${roman} SEKOLAH`,
 			};
 		});
 
 		return NextResponse.json({
 			tahun_ajaran: tahunAjaran,
 			semester,
+			used_kbm_fallback: usedFallbackCalculation,
 			kelas_list: kelasList,
 			juara_kelas_map: juaraKelasMap,
 			juara_umum: {

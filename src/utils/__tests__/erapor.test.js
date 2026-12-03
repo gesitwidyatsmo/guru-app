@@ -1,4 +1,5 @@
-import { fetchSiswaSafe, compareStudentRanking } from '@/utils/erapor';
+import { fetchSiswaSafe, compareStudentRanking, syncEkskulFromKuantitatif } from '@/utils/erapor';
+import { getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
 
 function createMockSupabase(responder) {
 	const calls = [];
@@ -130,5 +131,97 @@ describe('compareStudentRanking', () => {
 
 		const sorted = [...list].sort(compareStudentRanking);
 		expect(sorted.map((s) => s.nama_lengkap)).toEqual(['Budi', 'Citra', 'Andi', 'Zaki']);
+	});
+});
+
+describe('syncEkskulFromKuantitatif', () => {
+	function buildEkskulSyncMock(existingRows = []) {
+		const updates = [];
+		const mockSupa = {
+			callsUpdates: updates,
+			from(table) {
+				if (table === 'mapel') {
+					return {
+						select: () => ({
+							eq: () => ({
+								maybeSingle: async () => ({
+									data: { id: 'MP-ASW', mapel: 'ASWAJA', nama_resmi: 'Aswaja & Ke-NU-an', kelompok: 'Ekskul' },
+								}),
+							}),
+						}),
+					};
+				}
+				if (table === 'rapor_ekstrakurikuler') {
+					return {
+						select: () => ({
+							in: () => ({
+								eq: () => ({
+									eq: async () => ({ data: existingRows }),
+								}),
+							}),
+						}),
+						update(payload) {
+							return {
+								eq: async (col, val) => {
+									updates.push({ col, val, payload });
+									return { error: null };
+								},
+							};
+						},
+						insert: async () => ({ error: null }),
+					};
+				}
+				return {};
+			},
+		};
+		return mockSupa;
+	}
+
+	test('tidak mewarisi narasi lama saat predikat berubah dan g.deskripsi kosong', async () => {
+		const mockSupa = buildEkskulSyncMock([
+			{
+				id: 'eks-1',
+				siswa_id: 's1',
+				nama_ekskul: 'Ke-NU-an / Aswaja',
+				predikat: 'Sangat Baik',
+				keterangan: getDefaultNarasiEkskul('MP-ASW', 'Sangat Baik'),
+			},
+		]);
+
+		await syncEkskulFromKuantitatif(mockSupa, {
+			kelasId: 'k1',
+			mapelId: 'MP-ASW',
+			semester: 1,
+			tahunAjaran: '2026/2027',
+			grades: [{ siswa_id: 's1', nilai_akhir: 72, deskripsi: '' }],
+		});
+
+		expect(mockSupa.callsUpdates).toHaveLength(1);
+		expect(mockSupa.callsUpdates[0].payload.predikat).toBe('Cukup');
+		expect(mockSupa.callsUpdates[0].payload.keterangan).toBe(getDefaultNarasiEkskul('MP-ASW', 'Cukup'));
+	});
+
+	test('tetap mempertahankan keterangan existing apabila predikat sama dan g.deskripsi kosong', async () => {
+		const mockSupa = buildEkskulSyncMock([
+			{
+				id: 'eks-1',
+				siswa_id: 's1',
+				nama_ekskul: 'Ke-NU-an / Aswaja',
+				predikat: 'Sangat Baik',
+				keterangan: 'Narasi khusus wali/guru yang sudah disesuaikan',
+			},
+		]);
+
+		await syncEkskulFromKuantitatif(mockSupa, {
+			kelasId: 'k1',
+			mapelId: 'MP-ASW',
+			semester: 1,
+			tahunAjaran: '2026/2027',
+			grades: [{ siswa_id: 's1', nilai_akhir: 95, deskripsi: '' }],
+		});
+
+		expect(mockSupa.callsUpdates).toHaveLength(1);
+		expect(mockSupa.callsUpdates[0].payload.predikat).toBe('Sangat Baik');
+		expect(mockSupa.callsUpdates[0].payload.keterangan).toBe('Narasi khusus wali/guru yang sudah disesuaikan');
 	});
 });

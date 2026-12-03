@@ -29,6 +29,8 @@ import {
 	Lock,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
+import { useAcademic } from '@/context/AcademicContext';
+import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import {
 	buildCategorizedAssignments,
 	buildTaskScoreLookup,
@@ -121,15 +123,18 @@ function CardInfoTooltip({ title, description, side = 'right' }) {
 }
 
 export default function RekapNilaiPage() {
+	const { userRole } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	const [allKelasList, setAllKelasList] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
 	const [selectedKelasId, setSelectedKelasId] = useState('');
 	const [selectedMapelId, setSelectedMapelId] = useState('');
-
-	// Periode Akademik
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
 
 	// Data Nilai & Siswa
 	const [students, setStudents] = useState([]);
@@ -147,6 +152,7 @@ export default function RekapNilaiPage() {
 	const [expandedIncompleteKey, setExpandedIncompleteKey] = useState('');
 	const [showTaskDetails, setShowTaskDetails] = useState(false);
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
+	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 
 	// State Bobot Nilai
 	const [calcMethod, setCalcMethod] = useState('persentase'); // 'persentase' | 'sederhana'
@@ -194,14 +200,13 @@ export default function RekapNilaiPage() {
 		});
 	};
 
-	// --- 1. Fetch Master Mapel, Kelas & Tahun Ajar ---
+	// --- 1. Fetch Master Mapel & Kelas ---
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resMapel, resKelas, resTahun] = await Promise.all([
+				const [resMapel, resKelas] = await Promise.all([
 					fetch('/api/mapel?only_kbm=true'),
 					fetch('/api/kelas?only_kbm=true'),
-					fetch('/api/tahun-ajar'),
 				]);
 
 				let initialMapel = [];
@@ -214,15 +219,6 @@ export default function RekapNilaiPage() {
 				if (resKelas.ok) {
 					initialKelas = (await resKelas.json()) || [];
 					setAllKelasList(initialKelas);
-				}
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
 				}
 
 				// Check URL search params for deep linking from dashboard
@@ -318,11 +314,6 @@ export default function RekapNilaiPage() {
 				});
 				if (json.kkm) {
 					setKkm(json.kkm);
-					// Set default target min konversi ke nilai KKM jika belum diubah
-					setConvertConfig((prev) => ({
-						...prev,
-						nhMin: json.kkm,
-					}));
 				}
 				if (json.kkm_source) setKkmSource(json.kkm_source);
 			} else {
@@ -534,16 +525,44 @@ export default function RekapNilaiPage() {
 			return;
 		}
 
+		if (!studentGrades.some((s) => s.hasAnyTask)) {
+			Swal.fire(
+				'Belum Ada Penilaian',
+				'Belum ada tugas harian, sumatif, atau SAS/PAS pada mata pelajaran ini untuk disinkronkan ke rapor.',
+				'warning'
+			);
+			return;
+		}
+
+		const candidatesToSave = studentGrades.filter((s) => {
+			const hasManualOverride =
+				convertConfig.useConversion &&
+				customConverts[s.siswa_id] !== undefined &&
+				customConverts[s.siswa_id] !== '';
+			return s.hasAnyScore || hasManualOverride;
+		});
+
+		if (candidatesToSave.length === 0) {
+			Swal.fire(
+				'Belum Ada Nilai Siswa',
+				'Belum ada satu pun siswa yang memiliki nilai masuk pada tugas/ujian mata pelajaran ini.',
+				'warning'
+			);
+			return;
+		}
+
+		const skippedCount = studentGrades.length - candidatesToSave.length;
 		const nilaiYangDigunakan = convertConfig.useConversion ? 'Nilai Konversi' : 'Nilai Akhir (Asli)';
 
 		const confirmResult = await Swal.fire({
 			title: 'Terapkan ke Nilai Kuantitatif?',
 			html: `
 				<div class="text-left text-xs space-y-2 text-gray-700">
-					<p>Hasil perhitungan nilai akan langsung disimpan ke modul <b>Nilai Kuantitatif E-Rapor</b> untuk seluruh siswa di kelas ini.</p>
+					<p>Hasil perhitungan nilai akan langsung disimpan ke modul <b>Nilai Kuantitatif E-Rapor</b> untuk siswa yang telah memiliki nilai masuk.</p>
 					<div class="p-2.5 bg-yellow-50 border-2 border-black rounded-lg">
 						<div>• Nilai yang diterapkan: <b class="text-black uppercase underline">${nilaiYangDigunakan}</b></div>
-						<div>• Total Siswa: <b class="text-black">${studentGrades.length} Siswa</b></div>
+						<div>• Siswa Disinkronkan: <b class="text-black">${candidatesToSave.length} dari ${studentGrades.length} Siswa</b></div>
+						${skippedCount > 0 ? `<div class="text-amber-700">• Dilewati (belum ada nilai): <b>${skippedCount} Siswa</b></div>` : ''}
 						<div>• Acuan KKM: <b class="text-black">${kkm}</b></div>
 					</div>
 					<p class="text-[11px] text-gray-500 italic">Nilai yang tersimpan dapat Anda tinjau dan edit kembali pada menu Nilai Kuantitatif.</p>
@@ -589,7 +608,7 @@ export default function RekapNilaiPage() {
 
 		try {
 			setSaving(true);
-			const gradesPayload = studentGrades.map((s) => {
+			const gradesPayload = candidatesToSave.map((s) => {
 				const finalVal = convertConfig.useConversion
 					? customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
 						? Number(customConverts[s.siswa_id])
@@ -620,7 +639,7 @@ export default function RekapNilaiPage() {
 			await Swal.fire({
 				icon: 'success',
 				title: 'Berhasil Diterapkan!',
-				text: `${json.updated_count || studentGrades.length} nilai siswa telah berhasil disimpan ke modul Nilai Kuantitatif Rapor.`,
+				text: `${json.updated_count ?? candidatesToSave.length} nilai siswa telah berhasil disimpan ke modul Nilai Kuantitatif Rapor.`,
 				confirmButtonColor: '#00A693',
 			});
 
@@ -676,15 +695,17 @@ export default function RekapNilaiPage() {
 					<button
 						type='button'
 						onClick={handleApplyToKuantitatif}
-						disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+						disabled={saving || loading || students.length === 0 || isWriteLocked}
 						className='flex-1 sm:flex-initial px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'
 						title={
-							lockStatus.isLocked
+							isReadOnlyKepsek
+								? 'Mode Supervisi Kepala Sekolah (Hanya Baca)'
+								: isWriteLocked
 								? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
 								: 'Simpan hasil rekap/konversi ke modul Nilai Kuantitatif Rapor'
 						}>
-						{lockStatus.isLocked ? <Lock className='w-4 h-4' /> : saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
-						<span>{lockStatus.isLocked ? 'Rombel Terkunci' : saving ? 'Menerapkan...' : 'Terapkan ke Nilai Rapor'}</span>
+						{isWriteLocked ? <Lock className='w-4 h-4' /> : saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
+						<span>{isReadOnlyKepsek ? 'Mode Supervisi' : isWriteLocked ? 'Rombel Terkunci' : saving ? 'Menerapkan...' : 'Terapkan ke Nilai Rapor'}</span>
 					</button>
 
 					<Link
@@ -697,11 +718,22 @@ export default function RekapNilaiPage() {
 				</div>
 			</div>
 
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-xs sm:text-sm font-bold text-indigo-950'>
+					<Lock className='w-5 h-5 text-indigo-700 shrink-0' />
+					<span>
+						MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA): Anda dapat memeriksa rekap dan simulasi nilai kelas, namun tombol penerapan ke E-Rapor dinonaktifkan.
+					</span>
+				</div>
+			)}
+
 			{lockStatus.isLocked && (
 				<div className='p-4 bg-rose-100 border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] flex items-center gap-3 text-xs sm:text-sm font-black text-rose-950'>
 					<Lock className='w-5 h-5 text-rose-700 shrink-0' />
 					<span>
-						Rombel ini sedang dikunci ({lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}). Simulasi rekap tetap dapat dilihat, namun perubahan nilai rapor tidak dapat diterapkan.
+						{isAdminOrKurikulum
+							? `Rombel ini sedang dikunci (${lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}) untuk Guru Mapel, namun peran Anda tetap dapat menerapkan perbaikan nilai rapor.`
+							: `Rombel ini sedang dikunci (${lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}). Simulasi rekap tetap dapat dilihat, namun perubahan nilai rapor tidak dapat diterapkan.`}
 					</span>
 				</div>
 			)}

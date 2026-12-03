@@ -90,7 +90,7 @@ export default function KurikulumPromosiKelasPage() {
 				const res = await fetch('/api/promosi-kelas', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ mode: 'massal', data: targetPromosi }),
+					body: JSON.stringify({ mode: 'massal', items: targetPromosi }),
 				});
 				const resData = await res.json();
 				if (!res.ok) throw new Error(resData.error || 'Gagal memproses kenaikan kelas massal.');
@@ -135,7 +135,7 @@ export default function KurikulumPromosiKelasPage() {
 				const res = await fetch('/api/promosi-kelas', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ mode: 'individual', data: targetSiswa }),
+					body: JSON.stringify({ mode: 'individual', items: targetSiswa }),
 				});
 				const resData = await res.json();
 				if (!res.ok) throw new Error(resData.error || 'Gagal memproses promosi individual.');

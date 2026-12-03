@@ -17,7 +17,7 @@ import {
 	ShieldAlert,
 	Trophy,
 } from 'lucide-react';
-import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
+import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 
 // Context Auth ERapor agar seluruh sub-halaman dapat mengakses role secara instan
 export const ERaporAuthContext = createContext({
@@ -202,7 +202,7 @@ export default function ERaporLayoutClient({
 
 	return (
 		<ERaporAuthContext.Provider value={authContextValue}>
-			<div className='min-h-screen bg-[#FFFDF5] text-black font-sans'>
+			<div className='min-h-screen bg-[#FFFDF5] print:bg-transparent text-black font-sans'>
 				{/* =================================================================== */}
 				{/* TOP HEADER: NEOBRUTALISM CLEAN & COMPACT                            */}
 				{/* =================================================================== */}
@@ -382,6 +382,7 @@ export default function ERaporLayoutClient({
 				{/* KONTEN UTAMA                                                        */}
 				{/* =================================================================== */}
 				<main className='max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8'>
+					<ArchiveBanner />
 					{isRestrictedPage ? (
 						<div className='bg-white border-2 border-black p-6 sm:p-8 shadow-[4px_4px_0px_0px_#0D0D0D] text-center max-w-xl mx-auto my-12'>
 							<div className='w-14 h-14 bg-rose-100 border-2 border-black flex items-center justify-center mx-auto mb-4'>

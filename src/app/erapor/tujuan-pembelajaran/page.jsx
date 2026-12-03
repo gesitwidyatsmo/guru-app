@@ -16,6 +16,7 @@ import {
 	Loader2,
 	Sparkles,
 	ArrowRight,
+	Lock,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { extractTingkat, cleanTpDeskripsi } from '@/utils/erapor';
@@ -24,10 +25,14 @@ import { isEkskulMapel, getOfficialEkskulName } from '@/lib/eraporEkskulUtils';
 
 export default function TujuanPembelajaranPage() {
 	const { userId, userName, userRole } = useERaporAuth();
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
 	const [tpList, setTpList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [loading, setLoading] = useState(true);
+	const [isLockedGlobal, setIsLockedGlobal] = useState(false);
+	const isGlobalWriteLocked = isReadOnlyKepsek || (isLockedGlobal && !isAdminOrKurikulum);
 
 	// Filter
 	const [filterMapel, setFilterMapel] = useState('all');
@@ -87,10 +92,16 @@ export default function TujuanPembelajaranPage() {
 	// Fetch Master Mapel & Kelas Ajar Guru
 	const fetchMaster = useCallback(async () => {
 		try {
-			const [resMapel, resKelas] = await Promise.all([
+			const [resMapel, resKelas, resSettings] = await Promise.all([
 				fetch('/api/mapel?only_kbm=true'),
 				fetch('/api/kelas?only_kbm=true'),
+				fetch('/api/erapor/settings').catch(() => null),
 			]);
+
+			if (resSettings && resSettings.ok) {
+				const sData = await resSettings.json().catch(() => ({}));
+				setIsLockedGlobal(Boolean(sData?.is_locked_global));
+			}
 
 			if (resMapel.ok) {
 				const dataM = await resMapel.json();
@@ -295,13 +306,44 @@ export default function TujuanPembelajaranPage() {
 				) : (
 					<button
 						onClick={openAddModal}
-						disabled={mapelList.length === 0}
-						className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center justify-center gap-2 cursor-pointer'>
-						<Plus className='w-4 h-4' />
-						<span>Tambah TP Baru</span>
+						disabled={mapelList.length === 0 || isGlobalWriteLocked}
+						title={isGlobalWriteLocked ? 'E-Rapor dikunci secara global oleh Kurikulum' : 'Tambah Tujuan Pembelajaran baru'}
+						className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'>
+						{isGlobalWriteLocked ? <Lock className='w-4 h-4' /> : <Plus className='w-4 h-4' />}
+						<span>{isGlobalWriteLocked ? 'E-Rapor Terkunci' : 'Tambah TP Baru'}</span>
 					</button>
 				)}
 			</div>
+
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah dapat memantau seluruh Tujuan Pembelajaran di sekolah, namun tidak dapat menambah, mengubah, atau menghapus data.
+						</p>
+					</div>
+				</div>
+			)}
+
+			{isLockedGlobal && (
+				<div className='p-4 bg-rose-50 border-3 border-rose-500 rounded-2xl shadow-[3px_3px_0px_0px_#f43f5e] flex items-center gap-3 text-rose-900'>
+					<div className='w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black text-rose-950'>
+							STATUS E-RAPOR: KUNCI GLOBAL KURIKULUM AKTIF
+						</div>
+						<p className='text-xs text-rose-800 font-medium mt-0.5'>
+							Penambahan, pengubahan, dan penghapusan Tujuan Pembelajaran untuk akun Guru dikunci terpusat oleh Kurikulum.
+						</p>
+					</div>
+				</div>
+			)}
 
 			{loading ? (
 				<div className='p-16 text-center bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-4'>
@@ -482,6 +524,7 @@ export default function TujuanPembelajaranPage() {
 								{filteredList.map((tp, idx) => {
 									const isMyTp =
 										tp.id_user === userId || (!tp.id_user && userRole === 'Guru');
+									const canModifyTp = (isMyTp || isAdminOrKurikulum) && !isGlobalWriteLocked;
 									const pembuatNama =
 										tp.pembuat?.nama_lengkap ||
 										tp.pembuat?.username ||
@@ -531,20 +574,24 @@ export default function TujuanPembelajaranPage() {
 												</div>
 											</td>
 											<td className='p-3.5 text-center'>
-												<div className='flex items-center justify-center gap-2'>
-													<button
-														onClick={() => openEditModal(tp)}
-														className='p-1.5 bg-blue-100 hover:bg-blue-200 text-blue-900 border border-black rounded-lg shadow-[1px_1px_0px_0px_#000] cursor-pointer'
-														title='Edit TP'>
-														<Edit3 className='w-3.5 h-3.5' />
-													</button>
-													<button
-														onClick={() => handleDelete(tp.id, tp.deskripsi)}
-														className='p-1.5 bg-rose-100 hover:bg-rose-200 text-rose-900 border border-black rounded-lg shadow-[1px_1px_0px_0px_#000] cursor-pointer'
-														title='Hapus TP'>
-														<Trash2 className='w-3.5 h-3.5' />
-													</button>
-												</div>
+												{canModifyTp ? (
+													<div className='flex items-center justify-center gap-2'>
+														<button
+															onClick={() => openEditModal(tp)}
+															className='p-1.5 bg-blue-100 hover:bg-blue-200 text-blue-900 border border-black rounded-lg shadow-[1px_1px_0px_0px_#000] cursor-pointer'
+															title='Edit TP'>
+															<Edit3 className='w-3.5 h-3.5' />
+														</button>
+														<button
+															onClick={() => handleDelete(tp.id, tp.deskripsi)}
+															className='p-1.5 bg-rose-100 hover:bg-rose-200 text-rose-900 border border-black rounded-lg shadow-[1px_1px_0px_0px_#000] cursor-pointer'
+															title='Hapus TP'>
+															<Trash2 className='w-3.5 h-3.5' />
+														</button>
+													</div>
+												) : (
+													<span className='text-[10px] font-bold text-gray-400 italic'>Khusus Pembuat</span>
+												)}
 											</td>
 										</tr>
 									);

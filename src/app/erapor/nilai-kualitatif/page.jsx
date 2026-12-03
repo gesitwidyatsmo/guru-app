@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { generateCapaianDeskripsi } from '@/utils/erapor';
+import { useAcademic } from '@/context/AcademicContext';
+import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import {
 	isEkskulMapel,
 	getOfficialEkskulName,
@@ -29,6 +31,13 @@ import {
 } from '@/lib/eraporEkskulUtils';
 
 export default function NilaiKualitatifPage() {
+	const { userRole } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	const [allKelasList, setAllKelasList] = useState([]);
 	const [kelasList, setKelasList] = useState([]);
 	const [mapelList, setMapelList] = useState([]);
@@ -49,10 +58,6 @@ export default function NilaiKualitatifPage() {
 		return selectedMapelObj?.nama_resmi || selectedMapelObj?.mapel || getOfficialEkskulName(selectedMapelId, selectedMapelObj);
 	}, [isEkskulMode, selectedMapelObj, selectedMapelId]);
 
-	// Periode
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
-
 	const [students, setStudents] = useState([]);
 	const [tps, setTps] = useState([]);
 	const [grades, setGrades] = useState({}); // { [siswaId]: { tp_scores: {}, deskripsi_tertinggi, deskripsi_terendah } }
@@ -62,18 +67,18 @@ export default function NilaiKualitatifPage() {
 	const [saving, setSaving] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
+	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 
 	// Modal Custom Deskripsi
 	const [editingDescSiswa, setEditingDescSiswa] = useState(null);
 
-	// Fetch master mapel, kelas & tahun ajar
+	// Fetch master mapel & kelas
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resMapel, resKelas, resTahun] = await Promise.all([
+				const [resMapel, resKelas] = await Promise.all([
 					fetch('/api/mapel?only_kbm=true'),
 					fetch('/api/kelas?only_kbm=true'),
-					fetch('/api/tahun-ajar'),
 				]);
 
 				let initialMapel = [];
@@ -86,15 +91,6 @@ export default function NilaiKualitatifPage() {
 				if (resKelas.ok) {
 					initialKelas = (await resKelas.json()) || [];
 					setAllKelasList(initialKelas);
-				}
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
 				}
 
 				// Check URL search params for deep linking from dashboard
@@ -173,7 +169,7 @@ export default function NilaiKualitatifPage() {
 		}
 		try {
 			setLoading(true);
-			const url = `/api/erapor/nilai-kualitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${tahunAjaran}`;
+			const url = `/api/erapor/nilai-kualitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
 			const res = await fetch(url);
 			if (res.ok) {
 				const json = await res.json();
@@ -196,12 +192,12 @@ export default function NilaiKualitatifPage() {
 
 				// Inisialisasi state grades
 				const initGrades = {};
-				const isEks = isEkskulMapel(selectedMapelId);
+				const isEks = isEkskulMapel(selectedMapelId, selectedMapelObj);
 				studentList.forEach((s) => {
 					let descTertinggi = s.deskripsi_tertinggi || '';
 					if (isEks && !descTertinggi && s.nilai_kuantitatif !== null && s.nilai_kuantitatif !== undefined && s.nilai_kuantitatif !== '') {
 						const pred = getPredikatFromNilai(Number(s.nilai_kuantitatif));
-						descTertinggi = getDefaultNarasiEkskul(selectedMapelId, pred);
+						descTertinggi = getDefaultNarasiEkskul(selectedMapelObj || selectedMapelId, pred);
 					}
 					initGrades[s.siswa_id] = {
 						tp_scores: { ...s.tp_scores },
@@ -225,7 +221,7 @@ export default function NilaiKualitatifPage() {
 		} finally {
 			setLoading(false);
 		}
-	}, [selectedKelasId, selectedMapelId, semester, tahunAjaran, mapelList, allKelasList]);
+	}, [selectedKelasId, selectedMapelId, semester, tahunAjaran, mapelList, allKelasList, selectedMapelObj]);
 
 	useEffect(() => {
 		fetchKualitatifData();
@@ -236,21 +232,26 @@ export default function NilaiKualitatifPage() {
 		const numVal = parseInt(val, 10);
 		setGrades((prev) => {
 			const currentStudent = prev[siswaId] || { tp_scores: {}, deskripsi_tertinggi: '', deskripsi_terendah: '' };
+			const prevGenerated = generateCapaianDeskripsi(tps, currentStudent.tp_scores || {});
 			const newTpScores = {
 				...currentStudent.tp_scores,
 				[tpId]: isNaN(numVal) ? '' : numVal,
 			};
 
-			// Auto-generate deskripsi capaian jika opsi default
+			// Pertahankan narasi kustom guru jika sebelumnya sudah diedit manual
 			const generated = generateCapaianDeskripsi(tps, newTpScores);
+			const shouldUpdateHigh =
+				!currentStudent.deskripsi_tertinggi || currentStudent.deskripsi_tertinggi === prevGenerated.deskripsi_tertinggi;
+			const shouldUpdateLow =
+				!currentStudent.deskripsi_terendah || currentStudent.deskripsi_terendah === prevGenerated.deskripsi_terendah;
 
 			return {
 				...prev,
 				[siswaId]: {
 					...currentStudent,
 					tp_scores: newTpScores,
-					deskripsi_tertinggi: generated.deskripsi_tertinggi,
-					deskripsi_terendah: generated.deskripsi_terendah,
+					deskripsi_tertinggi: shouldUpdateHigh ? generated.deskripsi_tertinggi : currentStudent.deskripsi_tertinggi,
+					deskripsi_terendah: shouldUpdateLow ? generated.deskripsi_terendah : currentStudent.deskripsi_terendah,
 				},
 			};
 		});
@@ -262,16 +263,21 @@ export default function NilaiKualitatifPage() {
 			const updated = { ...prev };
 			students.forEach((s) => {
 				const current = updated[s.siswa_id] || { tp_scores: {} };
+				const prevGenerated = generateCapaianDeskripsi(tps, current.tp_scores || {});
 				const newTpScores = {
 					...current.tp_scores,
 					[tpId]: score,
 				};
 				const generated = generateCapaianDeskripsi(tps, newTpScores);
+				const shouldUpdateHigh =
+					!current.deskripsi_tertinggi || current.deskripsi_tertinggi === prevGenerated.deskripsi_tertinggi;
+				const shouldUpdateLow =
+					!current.deskripsi_terendah || current.deskripsi_terendah === prevGenerated.deskripsi_terendah;
 				updated[s.siswa_id] = {
 					...current,
 					tp_scores: newTpScores,
-					deskripsi_tertinggi: generated.deskripsi_tertinggi,
-					deskripsi_terendah: generated.deskripsi_terendah,
+					deskripsi_tertinggi: shouldUpdateHigh ? generated.deskripsi_tertinggi : current.deskripsi_tertinggi,
+					deskripsi_terendah: shouldUpdateLow ? generated.deskripsi_terendah : current.deskripsi_terendah,
 				};
 			});
 			return updated;
@@ -391,9 +397,9 @@ export default function NilaiKualitatifPage() {
 							<button
 								type='button'
 								onClick={handleSave}
-								disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+								disabled={saving || loading || students.length === 0 || isWriteLocked}
 								className='flex-1 sm:flex-initial px-4 py-2.5 bg-emerald-300 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'
-								title={lockStatus.isLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan narasi capaian ekstrakurikuler ke database'}>
+								title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : isWriteLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan narasi capaian ekstrakurikuler ke database'}>
 								{saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
 								<span>{saving ? 'Menyimpan...' : 'Simpan Narasi'}</span>
 							</button>
@@ -403,9 +409,9 @@ export default function NilaiKualitatifPage() {
 							<button
 								type='button'
 								onClick={handleResetKualitatif}
-								disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+								disabled={saving || loading || students.length === 0 || isWriteLocked}
 								className='flex-1 sm:flex-initial px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-800 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5 cursor-pointer'
-								title={lockStatus.isLocked ? 'Rombel terkunci (Read-Only)' : 'Kosongkan seluruh penilaian rubrik TP dan deskripsi narasi'}>
+								title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : isWriteLocked ? 'Rombel terkunci (Read-Only)' : 'Kosongkan seluruh penilaian rubrik TP dan deskripsi narasi'}>
 								<RotateCcw className='w-4 h-4 text-rose-700' />
 								<span>Kosongkan Nilai</span>
 							</button>
@@ -413,9 +419,9 @@ export default function NilaiKualitatifPage() {
 							<button
 								type='button'
 								onClick={handleSave}
-								disabled={saving || loading || students.length === 0 || lockStatus.isLocked}
+								disabled={saving || loading || students.length === 0 || isWriteLocked}
 								className='flex-1 sm:flex-initial px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'
-								title={lockStatus.isLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan rubrik dan narasi capaian ke database'}>
+								title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : isWriteLocked ? 'Rombel terkunci (Read-Only)' : 'Simpan rubrik dan narasi capaian ke database'}>
 								{saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
 								<span>{saving ? 'Menyimpan...' : 'Simpan Nilai TP'}</span>
 							</button>
@@ -423,6 +429,20 @@ export default function NilaiKualitatifPage() {
 					)}
 				</div>
 			</div>
+
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah dapat memantau rubrik TP dan narasi capaian siswa, namun tidak dapat mengubah data.
+						</p>
+					</div>
+				</div>
+			)}
 
 			{/* Banner Proteksi Terkunci (Read-Only) */}
 			{lockStatus.isLocked && (
@@ -433,14 +453,17 @@ export default function NilaiKualitatifPage() {
 						</div>
 						<div>
 							<div className='font-black text-rose-950 flex items-center gap-2'>
-								<span>STATUS ROMBEL: TERKUNCI (READ-ONLY)</span>
+								<span>STATUS ROMBEL: {isAdminOrKurikulum ? 'TERKUNCI (AKSES ADMIN/KURIKULUM AKTIF)' : 'TERKUNCI (READ-ONLY)'}</span>
 								<span className='px-2 py-0.5 text-[10px] font-black uppercase rounded bg-rose-200 text-rose-800 border border-rose-400'>
 									{lockStatus.isGlobal ? 'Kunci Global Kurikulum' : 'Kunci Wali Kelas'}
 								</span>
 							</div>
 							<p className='text-xs text-rose-800 font-medium mt-0.5'>
-								Nilai kualitatif dan rubrik capaian untuk rombel ini telah difinalisasi dan dikunci oleh{' '}
-								<strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong>. Form pengisian beralih ke mode hanya-baca (read-only). Hubungi Wali Kelas atau Kurikulum jika ada perbaikan yang mendesak.
+								{isAdminOrKurikulum ? (
+									<>Rombel ini sedang dikunci oleh <strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong> untuk Guru Mapel, namun peran Anda tetap diizinkan melakukan koreksi deskripsi/rubrik.</>
+								) : (
+									<>Nilai kualitatif dan rubrik capaian untuk rombel ini telah difinalisasi dan dikunci oleh <strong>{lockStatus.lockedByName || 'Wali Kelas / Kurikulum'}</strong>. Form pengisian beralih ke mode hanya-baca (read-only). Hubungi Wali Kelas atau Kurikulum jika ada perbaikan yang mendesak.</>
+								)}
 							</p>
 						</div>
 					</div>
@@ -684,11 +707,11 @@ export default function NilaiKualitatifPage() {
 												{hasScore ? (
 													<span
 														className={`inline-block px-3 py-1 text-xs font-black rounded-lg border-2 border-black shadow-[1.5px_1.5px_0px_0px_#000] ${
-															pred === 'A'
+															pred === 'Sangat Baik' || pred === 'A'
 																? 'bg-emerald-200 text-emerald-950'
-																: pred === 'B'
+																: pred === 'Baik' || pred === 'B'
 																? 'bg-blue-200 text-blue-950'
-																: pred === 'C'
+																: pred === 'Cukup' || pred === 'C'
 																? 'bg-amber-200 text-amber-950'
 																: 'bg-rose-200 text-rose-950'
 														}`}>
@@ -732,7 +755,7 @@ export default function NilaiKualitatifPage() {
 											<td className='p-3 text-center'>
 												<button
 													onClick={() => setEditingDescSiswa(s)}
-													disabled={lockStatus.isLocked}
+													disabled={isWriteLocked}
 													className='px-2.5 py-1.5 bg-white hover:bg-yellow-200 text-black border-2 border-black rounded-lg shadow-[1.5px_1.5px_0px_0px_#000] text-[11px] font-black hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1 mx-auto cursor-pointer'>
 													<FileText className='w-3.5 h-3.5' />
 													<span>Edit</span>
@@ -801,9 +824,9 @@ export default function NilaiKualitatifPage() {
 													<button
 														key={num}
 														onClick={() => handleBatchFillTp(tp.id, num)}
-														disabled={lockStatus.isLocked}
+														disabled={isWriteLocked}
 														className='w-5 h-5 text-[10px] font-black rounded bg-white hover:bg-yellow-300 border border-black shadow-[0.5px_0.5px_0px_#000] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer'
-														title={lockStatus.isLocked ? 'Rombel terkunci' : `Isi semua ${num}`}>
+														title={isWriteLocked ? 'Rombel terkunci / Read-Only' : `Isi semua ${num}`}>
 														{num}
 													</button>
 												))}
@@ -852,10 +875,10 @@ export default function NilaiKualitatifPage() {
 													<td key={tp.id} className='p-2 text-center border-r-2 border-black/30'>
 														<select
 															value={val}
-															disabled={lockStatus.isLocked}
+															disabled={isWriteLocked}
 															onChange={(e) => handleScoreChange(s.siswa_id, tp.id, e.target.value)}
 															className={`w-14 px-1.5 py-1 text-center font-black rounded-lg border-2 border-black ${
-																lockStatus.isLocked
+																isWriteLocked
 																	? 'bg-gray-100 text-gray-500 cursor-not-allowed border-gray-400'
 																	: val === 4
 																	? 'bg-emerald-200 text-emerald-950 cursor-pointer'
@@ -903,7 +926,7 @@ export default function NilaiKualitatifPage() {
 											<td className='p-3 text-center'>
 												<button
 													onClick={() => setEditingDescSiswa(s)}
-													disabled={lockStatus.isLocked}
+													disabled={isWriteLocked}
 													className='px-2.5 py-1 bg-white hover:bg-yellow-200 text-black border-2 border-black rounded-lg shadow-[1.5px_1.5px_0px_0px_#000] text-[11px] font-black hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1 mx-auto cursor-pointer'>
 													<FileText className='w-3.5 h-3.5' />
 													<span>Edit</span>
@@ -954,7 +977,7 @@ export default function NilaiKualitatifPage() {
 								</label>
 								<textarea
 									rows={isEkskulMode ? 4 : 3}
-									disabled={lockStatus.isLocked}
+									disabled={isWriteLocked}
 									placeholder={
 										isEkskulMode
 											? getPlaceholderNarasiEkskul(
@@ -992,7 +1015,7 @@ export default function NilaiKualitatifPage() {
 									</label>
 									<textarea
 										rows={3}
-										disabled={lockStatus.isLocked}
+										disabled={isWriteLocked}
 										value={grades[editingDescSiswa.siswa_id]?.deskripsi_terendah || ''}
 										onChange={(e) => {
 											const val = e.target.value;
@@ -1010,7 +1033,29 @@ export default function NilaiKualitatifPage() {
 							)}
 						</div>
 
-						<div className='flex justify-end gap-2 pt-2 border-t-2 border-black'>
+						<div className='flex items-center justify-between gap-2 pt-2 border-t-2 border-black flex-wrap'>
+							{!isEkskulMode && tps.length > 0 && !isWriteLocked ? (
+								<button
+									type='button'
+									onClick={() => {
+										const currentScores = grades[editingDescSiswa.siswa_id]?.tp_scores || {};
+										const regen = generateCapaianDeskripsi(tps, currentScores);
+										setGrades((prev) => ({
+											...prev,
+											[editingDescSiswa.siswa_id]: {
+												...prev[editingDescSiswa.siswa_id],
+												deskripsi_tertinggi: regen.deskripsi_tertinggi,
+												deskripsi_terendah: regen.deskripsi_terendah,
+											},
+										}));
+									}}
+									className='px-3 py-2 bg-teal-100 hover:bg-teal-200 text-teal-950 font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+									<RotateCcw className='w-3.5 h-3.5' />
+									<span>Regenerasi dari Rubrik TP</span>
+								</button>
+							) : (
+								<span />
+							)}
 							<button
 								onClick={() => setEditingDescSiswa(null)}
 								className='px-4 py-2 bg-yellow-300 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] cursor-pointer'>

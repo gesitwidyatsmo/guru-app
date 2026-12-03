@@ -20,7 +20,14 @@ async function logoutHandler() {
 			httpOnly: true,
 			sameSite: 'lax',
 		});
+		response.cookies.set('auth_session_token', '', {
+			expires: new Date(0),
+			path: '/',
+			httpOnly: true,
+			sameSite: 'lax',
+		});
 
+		response.cookies.set('user_id', '', { expires: new Date(0), path: '/' });
 		response.cookies.set('user_role', '', { expires: new Date(0), path: '/' });
 		response.cookies.set('user_name', '', { expires: new Date(0), path: '/' });
 

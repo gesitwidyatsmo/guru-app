@@ -159,7 +159,7 @@ export default function PwaInstallPrompt() {
 
   return (
     <div
-      className="fixed bottom-20 left-4 right-4 md:bottom-6 md:left-auto md:right-6 md:w-96 z-[110]"
+      className="fixed bottom-20 left-4 right-4 md:bottom-6 md:left-auto md:right-6 md:w-96 z-[110] print:hidden"
       style={{ animation: 'pwaSlideUp 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) both' }}
     >
       <style>{`

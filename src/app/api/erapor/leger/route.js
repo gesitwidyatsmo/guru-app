@@ -1,52 +1,21 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { fetchSiswaSafe, compareStudentRanking } from '@/utils/erapor';
-
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	if (!userId) {
-		const rawName = request.headers.get('x-user-name') || cookieStore.get('user_name')?.value;
-		if (rawName) {
-			const userName = decodeURIComponent(rawName);
-			const { data: u } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('nama_lengkap', userName)
-				.maybeSingle();
-			if (u) {
-				userId = u.id_user;
-				role = role || u.role;
-			}
-		}
-	}
-
-	return { role, userId };
-}
+import { getERaporAuth, requireERaporRole, verifyWaliKelasAccess } from '@/lib/eraporAuth';
+import {
+	compareStudentRankingFair,
+	computeStudentAggregate,
+	fetchPeriodKbmAndJadwal,
+	fetchStudentsForKelasPeriod,
+} from '@/lib/eraporServerUtils';
+import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		const { searchParams } = new URL(request.url);
 		const kelasId = searchParams.get('kelas_id');
@@ -65,38 +34,27 @@ export async function GET(request) {
 			.single();
 		if (kelasErr) throw kelasErr;
 
-		// Validasi Wali Kelas untuk role Guru
-		if (role === 'Guru' && userId) {
-			const isDirectWali = kelasData.id_wali_kelas === userId;
-			let isRelasiWali = false;
-			if (!isDirectWali) {
-				const { data: relasi } = await supabase
-					.from('wali_kelas')
-					.select('id')
-					.eq('user_id', userId)
-					.eq('id_kelas', kelasId)
-					.eq('is_active', true)
-					.maybeSingle();
-				if (relasi) isRelasiWali = true;
-			}
-			let isNameWali = false;
-			if (!isDirectWali && !isRelasiWali && kelasData.wali_kelas) {
-				const { data: userRow } = await supabaseAdmin.from('users').select('nama_lengkap').eq('id_user', userId).maybeSingle();
-				if (userRow?.nama_lengkap && kelasData.wali_kelas.includes(userRow.nama_lengkap)) {
-					isNameWali = true;
-				}
-			}
-			if (!isDirectWali && !isRelasiWali && !isNameWali) {
-				return NextResponse.json(
-					{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat mengakses rekap leger kelas ini.' },
-					{ status: 403 }
-				);
-			}
+		// Validasi Wali Kelas / Privileged
+		const hasAccess = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId,
+			kelasRow: kelasData,
+		});
+		if (!hasAccess) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat mengakses rekap leger kelas ini.' },
+				{ status: 403 }
+			);
 		}
 
-		// 2. Ambil seluruh siswa aktif (diurutkan berdasarkan nomor_absen resmi)
-		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
+		// 2. Ambil seluruh siswa kelas pada periode ini (aktif atau arsip historis)
+		const { data: siswaList, error: siswaErr } = await fetchStudentsForKelasPeriod(supabase, {
+			kelasId,
 			kelasNama: kelasData.nama_kelas,
+			tahunAjaran,
+			semester,
 			columns: ['id', 'nis', 'nisn', 'nama_lengkap', 'jenis_kelamin', 'nomor_absen'],
 			orderByAbsen: true,
 		});
@@ -126,52 +84,72 @@ export async function GET(request) {
 			grades = gData || [];
 		}
 
-		// Ambil daftar mapel yang aktif diajarkan pada kelas ini dari jadwal / guru_kbm
-		const [jadwalKlsRes, kbmKlsRes] = await Promise.all([
-			supabase.from('jadwal').select('mapel').eq('kelas', kelasData.nama_kelas),
-			supabase.from('guru_kbm').select('mapel').eq('kelas', kelasData.nama_kelas),
+		// Ambil daftar mapel yang aktif diajarkan pada kelas ini sesuai periode & KKTP
+		const [{ jadwalRows: jadwalKlsData, kbmRows: kbmKlsData }, kktpRes] = await Promise.all([
+			fetchPeriodKbmAndJadwal(supabase, {
+				tahunAjar: tahunAjaran,
+				semester,
+				kelas: kelasData.nama_kelas,
+				selectFields: 'mapel, tahun_ajar, semester',
+			}),
+			tahunAjaran
+				? supabase
+						.from('kurikulum_kktp')
+						.select('mapel_id, tingkat_kelas, nilai_kktp, mapel:mapel_id(id, mapel)')
+						.eq('tahun_ajar_id', tahunAjaran)
+						.eq('semester', semester)
+				: Promise.resolve({ data: [] }),
 		]);
 
+		const kktpMap = buildKktpLookup(kktpRes?.data || []);
+
 		const classMapelNames = new Set([
-			...(jadwalKlsRes.data || []).map((j) => j.mapel).filter(Boolean),
-			...(kbmKlsRes.data || []).map((k) => k.mapel).filter(Boolean),
+			...jadwalKlsData.map((j) => j.mapel).filter(Boolean),
+			...kbmKlsData.map((k) => k.mapel).filter(Boolean),
 		]);
 
 		const gradedMapelIds = new Set(grades.map((g) => g.mapel_id).filter(Boolean));
 
-		// Saring mapel: hanya intrakurikuler yang diajarkan di kelas ini ATAU yang sudah memiliki entri nilai
-		const mapelList = (allMapels || []).filter((m) => {
-			if (m.id === 'MP-ASW' || m.id === 'MP-KHOT' || m.kelompok === 'Ekskul') return false;
-			if (classMapelNames.size === 0) return true; // Fallback jika kelas baru belum ada jadwal/KBM
-			return (
-				classMapelNames.has(m.mapel) ||
-				classMapelNames.has(m.nama_resmi) ||
-				gradedMapelIds.has(m.id)
-			);
-		});
+		const mapelList = (allMapels || [])
+			.filter((m) => {
+				if (m.id === 'MP-ASW' || m.id === 'MP-KHOT' || m.kelompok === 'Ekskul') return false;
+				if (classMapelNames.size === 0) return true;
+				return (
+					classMapelNames.has(m.mapel) ||
+					classMapelNames.has(m.nama_resmi) ||
+					gradedMapelIds.has(m.id)
+				);
+			})
+			.map((m) => ({
+				...m,
+				kktp: resolveTaskKkm({
+					kelas: kelasData.nama_kelas,
+					mapel: m.mapel,
+					mapelId: m.id,
+					kktpMap,
+				}),
+			}));
 
-		// Map nilai: { [siswa_id]: { [mapel_id]: nilai_akhir } }
 		const gradeMap = {};
+		const actualGradedMapelIds = new Set();
 		grades.forEach((g) => {
 			if (!gradeMap[g.siswa_id]) gradeMap[g.siswa_id] = {};
-			gradeMap[g.siswa_id][g.mapel_id] = parseFloat(g.nilai_akhir) || 0;
+			const parsed = parseFloat(g.nilai_akhir);
+			if (!Number.isNaN(parsed)) {
+				gradeMap[g.siswa_id][g.mapel_id] = parsed;
+				if (g.mapel_id) actualGradedMapelIds.add(g.mapel_id);
+			}
 		});
 
-		// 5. Susun Baris Leger & Hitung Total + Rata-rata per siswa
+		const activeClassMapelsCount = mapelList.filter((m) => actualGradedMapelIds.has(m.id)).length;
+
+		// 5. Susun Baris Leger & Hitung Total + Rata-rata adil berbasis kelengkapan mapel aktif kelas
 		const rows = (siswaList || []).map((s) => {
 			const sGrades = gradeMap[s.id] || {};
-			let total = 0;
-			let count = 0;
-
-			mapelList.forEach((m) => {
-				const val = sGrades[m.id];
-				if (val !== undefined && val !== null && !isNaN(val)) {
-					total += val;
-					count += 1;
-				}
-			});
-
-			const rataRata = count > 0 ? parseFloat((total / count).toFixed(1)) : 0;
+			const { totalNilai, rataRata, rataRataRanking, count, isNilaiLengkap } = computeStudentAggregate(
+				mapelList.map((m) => sGrades[m.id]),
+				{ expectedCount: activeClassMapelsCount }
+			);
 
 			return {
 				siswa_id: s.id,
@@ -180,34 +158,40 @@ export async function GET(request) {
 				nama_lengkap: s.nama_lengkap,
 				jenis_kelamin: s.jenis_kelamin,
 				nilai: sGrades,
-				total: total,
-				total_nilai: total,
+				total: totalNilai,
+				total_nilai: totalNilai,
 				rata_rata: rataRata,
+				rata_rata_ranking: rataRataRanking,
 				jumlah_mapel_terisi: count,
+				jumlah_mapel_aktif: activeClassMapelsCount,
+				expected_mapel: mapelList.length,
+				is_nilai_lengkap: isNilaiLengkap,
 			};
 		});
 
-		// 6. Urutkan berdasarkan standar peringkat seragam (rata-rata -> total nilai -> nama)
-		const sorted = [...rows].sort(compareStudentRanking);
+		// 6. Urutkan hanya siswa yang sudah punya nilai; siswa dengan mapel lengkap diprioritaskan di atas yang belum lengkap
+		const rankable = rows.filter((r) => r.jumlah_mapel_terisi > 0);
+		const sorted = [...rankable].sort(compareStudentRankingFair);
 		const rankingMap = {};
 		sorted.forEach((item, idx) => {
 			rankingMap[item.siswa_id] = idx + 1;
 		});
 
-		// Berikan rank ke rows asli yang terurut alfabet
 		const finalRows = rows.map((r) => ({
 			...r,
-			ranking: rankingMap[r.siswa_id] || '-',
-			peringkat: rankingMap[r.siswa_id] || '-',
+			ranking: r.jumlah_mapel_terisi > 0 ? rankingMap[r.siswa_id] || '-' : '-',
 		}));
 
 		return NextResponse.json({
-			kelas: kelasData,
+			kelas: {
+				id: kelasData.id,
+				nama_kelas: kelasData.nama_kelas,
+				wali_nama: kelasData.wali?.nama_lengkap || kelasData.wali_kelas || 'Wali Kelas',
+				wali_nip: kelasData.wali?.nip || '-',
+			},
 			semester,
 			tahun_ajaran: tahunAjaran,
-			mapel: mapelList,
 			mapel_list: mapelList,
-			rows: finalRows,
 			students: finalRows,
 		});
 	} catch (error) {

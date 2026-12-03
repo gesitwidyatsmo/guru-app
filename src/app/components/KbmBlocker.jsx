@@ -82,7 +82,7 @@ export default function KbmBlocker() {
 
 	// Tampilan Pemblokir
 	return (
-		<div className="fixed inset-0 z-[100] bg-gray-50 flex flex-col items-center justify-center p-6 text-center animate-fade-in">
+		<div className="fixed inset-0 z-[100] bg-gray-50 flex flex-col items-center justify-center p-6 text-center animate-fade-in print:hidden">
 			<div className="bg-white max-w-lg w-full rounded-3xl shadow-2xl p-8 border border-gray-100 transform transition-all animate-scale-in">
 				<div className="w-20 h-20 bg-indigo-50 text-indigo-500 rounded-full flex items-center justify-center mx-auto mb-6">
 					<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-10 h-10">

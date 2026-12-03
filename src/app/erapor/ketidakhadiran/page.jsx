@@ -5,6 +5,7 @@ import Swal from 'sweetalert2';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { fetchSchoolProfile, drawKopSuratPDF, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
+import { formatIdentityNumber } from '@/lib/pdfPiagam';
 import {
 	UserCheck,
 	Save,
@@ -20,14 +21,19 @@ import {
 	BookOpen,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
+import { useAcademic } from '@/context/AcademicContext';
+import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 
 export default function KetidakhadiranPage() {
+	const { userRole } = useERaporAuth();
+	const { tahunAjar, semester: academicSemester } = useAcademic();
+	const tahunAjaran = tahunAjar || '2026/2027';
+	const semester = academicSemester || 1;
+	const isAdminOrKurikulum = ['Admin', 'Kurikulum', 'Superadmin'].includes(userRole);
+	const isReadOnlyKepsek = userRole === 'Kepala Sekolah';
+
 	const [kelasList, setKelasList] = useState([]);
 	const [selectedKelasId, setSelectedKelasId] = useState('');
-
-	// Periode
-	const [tahunAjaran, setTahunAjaran] = useState('2026/2027');
-	const [semester, setSemester] = useState(1);
 
 	const [students, setStudents] = useState([]);
 	const [attendance, setAttendance] = useState({});
@@ -35,6 +41,7 @@ export default function KetidakhadiranPage() {
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
 	const [syncing, setSyncing] = useState(false);
+	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 
 	// Template Catatan Wali Kelas & Lock State
@@ -43,23 +50,29 @@ export default function KetidakhadiranPage() {
 	const [targetStudent, setTargetStudent] = useState(null);
 	const [presetCategory, setPresetCategory] = useState('Semua');
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
+	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 
 	useEffect(() => {
 		async function fetchMaster() {
 			try {
-				const [resKelas, resTahun, resMyClass, pProfile, resTemplates] = await Promise.all([
+				const [resKelas, resMyClass, pProfile, resTemplates] = await Promise.all([
 					fetch('/api/kelas?only_wali=true'),
-					fetch('/api/tahun-ajar'),
 					fetch('/api/wali-kelas/my-class').catch(() => null),
 					fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 					fetch('/api/erapor/template-catatan').catch(() => null),
 				]);
 
-				if (pProfile) setSchoolProfile(pProfile);
+				setSchoolProfile((prev) => ({
+					...(pProfile || DEFAULT_PROFIL_SEKOLAH),
+					...(prev?.tempat_rapor ? { tempat_rapor: prev.tempat_rapor } : {}),
+					...(prev?.nama_kepsek ? { nama_kepsek: prev.nama_kepsek } : {}),
+					...(prev?.nip_kepsek ? { nip_kepsek: prev.nip_kepsek } : {}),
+				}));
 
 				if (resTemplates && resTemplates.ok) {
 					const dataTpl = await resTemplates.json();
-					setTemplates(dataTpl.templates || []);
+					const tplList = Array.isArray(dataTpl) ? dataTpl : (dataTpl?.templates || dataTpl?.list || []);
+					setTemplates(tplList);
 				}
 
 				let listK = [];
@@ -76,15 +89,6 @@ export default function KetidakhadiranPage() {
 
 				setKelasList(listK);
 				if (listK.length > 0) setSelectedKelasId(listK[0].id);
-
-				if (resTahun.ok) {
-					const dataT = await resTahun.json();
-					const aktif = dataT.find((t) => t.is_aktif) || dataT[0];
-					if (aktif) {
-						setTahunAjaran(aktif.nama || '2026/2027');
-						setSemester(aktif.semester || 1);
-					}
-				}
 			} catch (err) {
 				console.error('Error fetching master:', err);
 			} finally {
@@ -94,11 +98,37 @@ export default function KetidakhadiranPage() {
 		fetchMaster();
 	}, []);
 
+	useEffect(() => {
+		let cancelled = false;
+		async function loadPeriodSettings() {
+			try {
+				const res = await fetch(
+					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+				);
+				if (!res.ok || cancelled) return;
+				const eraporSettings = await res.json().catch(() => ({}));
+				if (cancelled) return;
+				setSchoolProfile((prev) => ({
+					...prev,
+					...(eraporSettings?.tempat_rapor ? { tempat_rapor: eraporSettings.tempat_rapor } : {}),
+					...(eraporSettings?.nama_kepsek ? { nama_kepsek: eraporSettings.nama_kepsek } : {}),
+					...(eraporSettings?.nip_kepsek ? { nip_kepsek: eraporSettings.nip_kepsek } : {}),
+				}));
+			} catch {
+				// Abaikan jika gagal memuat pengaturan periode
+			}
+		}
+		loadPeriodSettings();
+		return () => {
+			cancelled = true;
+		};
+	}, [tahunAjaran, semester]);
+
 	const fetchAttendance = useCallback(async () => {
 		if (!selectedKelasId) return;
 		try {
 			setLoading(true);
-			const url = `/api/erapor/ketidakhadiran?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${tahunAjaran}`;
+			const url = `/api/erapor/ketidakhadiran?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
 			const res = await fetch(url);
 			if (res.ok) {
 				const json = await res.json();
@@ -114,9 +144,14 @@ export default function KetidakhadiranPage() {
 					};
 				});
 				setAttendance(attMap);
+				setHasUnsavedChanges(false);
+			} else {
+				const errJson = await res.json().catch(() => ({}));
+				Swal.fire('Gagal Memuat', errJson.error || 'Gagal memuat data ketidakhadiran siswa.', 'error');
 			}
 		} catch (err) {
 			console.error('Error fetching attendance:', err);
+			Swal.fire('Gagal Memuat', err.message || 'Terjadi kesalahan jaringan saat memuat ketidakhadiran.', 'error');
 		} finally {
 			setLoading(false);
 		}
@@ -167,6 +202,7 @@ export default function KetidakhadiranPage() {
 				});
 				return next;
 			});
+			setHasUnsavedChanges(true);
 			Swal.fire({
 				icon: 'success',
 				title: 'Preset Diterapkan',
@@ -182,11 +218,13 @@ export default function KetidakhadiranPage() {
 					catatan_wali_kelas: text,
 				},
 			}));
+			setHasUnsavedChanges(true);
 		}
 		setIsPresetModalOpen(false);
 	};
 
 	const handleChange = (siswaId, field, rawValue) => {
+		setHasUnsavedChanges(true);
 		if (field === 'catatan_wali_kelas') {
 			setAttendance((prev) => ({
 				...prev,
@@ -240,6 +278,48 @@ export default function KetidakhadiranPage() {
 		});
 	};
 
+	const saveAttendanceToDb = async (attendanceMap) => {
+		try {
+			setSaving(true);
+			const dataAbsensi = students.map((s) => ({
+				siswa_id: s.siswa_id,
+				sakit: parseInt(attendanceMap[s.siswa_id]?.sakit || 0, 10) || 0,
+				izin: parseInt(attendanceMap[s.siswa_id]?.izin || 0, 10) || 0,
+				tanpa_keterangan: parseInt(attendanceMap[s.siswa_id]?.tanpa_keterangan || 0, 10) || 0,
+				catatan_wali_kelas: attendanceMap[s.siswa_id]?.catatan_wali_kelas || '',
+			}));
+
+			const res = await fetch('/api/erapor/ketidakhadiran', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					kelas_id: selectedKelasId,
+					semester,
+					tahun_ajaran: tahunAjaran,
+					payload: dataAbsensi,
+					data_absensi: dataAbsensi,
+				}),
+			});
+
+			const json = await res.json();
+			if (!res.ok) throw new Error(json.error || 'Gagal menyimpan');
+
+			setHasUnsavedChanges(false);
+			Swal.fire({
+				icon: 'success',
+				title: 'Tersimpan',
+				text: 'Rekap ketidakhadiran semester berhasil disimpan ke database.',
+				timer: 1500,
+				showConfirmButton: false,
+			});
+			fetchAttendance();
+		} catch (err) {
+			Swal.fire({ icon: 'error', title: 'Gagal', text: err.message });
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	// 1-Klik Tarik Otomatis dari Absensi Harian (Mematuhi Aturan normStatus)
 	const handleSyncFromDaily = async () => {
 		try {
@@ -259,27 +339,33 @@ export default function KetidakhadiranPage() {
 			if (!res.ok) throw new Error(json.error || 'Gagal sinkronisasi');
 
 			const syncData = json.sync_data || {};
-
-			// Update state attendance dengan data hasil tarik
-			setAttendance((prev) => {
-				const updated = { ...prev };
-				students.forEach((s) => {
-					const synced = syncData[s.siswa_id] || { sakit: 0, izin: 0, tanpa_keterangan: 0 };
-					updated[s.siswa_id] = {
-						...updated[s.siswa_id],
-						sakit: synced.sakit,
-						izin: synced.izin,
-						tanpa_keterangan: synced.tanpa_keterangan,
-					};
-				});
-				return updated;
+			const nextAttendance = { ...attendance };
+			students.forEach((s) => {
+				const synced = syncData[s.siswa_id] || { sakit: 0, izin: 0, tanpa_keterangan: 0 };
+				nextAttendance[s.siswa_id] = {
+					...nextAttendance[s.siswa_id],
+					sakit: synced.sakit,
+					izin: synced.izin,
+					tanpa_keterangan: synced.tanpa_keterangan,
+				};
 			});
 
-			Swal.fire({
-				icon: 'success',
-				title: 'Sinkronisasi Berhasil!',
-				text: `${json.message}. Data sakit, izin, dan alpa telah disesuaikan secara otomatis.`,
+			setAttendance(nextAttendance);
+			setHasUnsavedChanges(true);
+
+			const confirmSave = await Swal.fire({
+				icon: 'info',
+				title: 'Data Presensi Ditarik ke Layar',
+				html: `<p class="text-sm">${json.message}.</p><p class="text-xs font-bold text-amber-700 mt-2">Perubahan ini <u>belum tersimpan</u> di database. Simpan langsung sekarang atau tinjau terlebih dahulu di tabel?</p>`,
+				showCancelButton: true,
+				confirmButtonColor: '#000',
+				confirmButtonText: 'Simpan ke Database Sekarang',
+				cancelButtonText: 'Tinjau Dulu di Tabel',
 			});
+
+			if (confirmSave.isConfirmed) {
+				await saveAttendanceToDb(nextAttendance);
+			}
 		} catch (err) {
 			Swal.fire({ icon: 'error', title: 'Gagal Menarik Presensi', text: err.message });
 		} finally {
@@ -289,44 +375,7 @@ export default function KetidakhadiranPage() {
 
 	// Simpan rekap absensi
 	const handleSave = async () => {
-		try {
-			setSaving(true);
-			const dataAbsensi = students.map((s) => ({
-				siswa_id: s.siswa_id,
-				sakit: parseInt(attendance[s.siswa_id]?.sakit || 0, 10) || 0,
-				izin: parseInt(attendance[s.siswa_id]?.izin || 0, 10) || 0,
-				tanpa_keterangan: parseInt(attendance[s.siswa_id]?.tanpa_keterangan || 0, 10) || 0,
-				catatan_wali_kelas: attendance[s.siswa_id]?.catatan_wali_kelas || '',
-			}));
-
-			const res = await fetch('/api/erapor/ketidakhadiran', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					kelas_id: selectedKelasId,
-					semester,
-					tahun_ajaran: tahunAjaran,
-					payload: dataAbsensi,
-					data_absensi: dataAbsensi,
-				}),
-			});
-
-			const json = await res.json();
-			if (!res.ok) throw new Error(json.error || 'Gagal menyimpan');
-
-			Swal.fire({
-				icon: 'success',
-				title: 'Tersimpan',
-				text: 'Rekap ketidakhadiran semester berhasil disimpan.',
-				timer: 1500,
-				showConfirmButton: false,
-			});
-			fetchAttendance();
-		} catch (err) {
-			Swal.fire({ icon: 'error', title: 'Gagal', text: err.message });
-		} finally {
-			setSaving(false);
-		}
+		await saveAttendanceToDb(attendance);
 	};
 
 	// Export Rekap Ketidakhadiran ke PDF Resmi
@@ -470,12 +519,14 @@ export default function KetidakhadiranPage() {
 			doc.setFont('helvetica', 'bold');
 			doc.text(schoolProfile.nama_kepsek || '( .......................................... )', 20, signY + 24);
 			doc.setFont('helvetica', 'normal');
-			if (schoolProfile.nip_kepsek) {
-				doc.text(`NIP. ${schoolProfile.nip_kepsek}`, 20, signY + 28);
+			const formattedKepsekId = formatIdentityNumber(schoolProfile.nip_kepsek);
+			if (formattedKepsekId) {
+				doc.text(formattedKepsekId, 20, signY + 28);
 			}
 
 			// Kanan: Wali Kelas
-			doc.text(`Batang Cenaku, ${todayFormatted}`, pageWidth - 70, signY);
+			const tempatSign = schoolProfile.tempat_rapor || 'Kuala Gading';
+			doc.text(`${tempatSign}, ${todayFormatted}`, pageWidth - 70, signY);
 			doc.text('Wali Kelas,', pageWidth - 70, signY + 4.5);
 			doc.setFont('helvetica', 'bold');
 			const waliName = currentKelas?.wali_kelas || '( .......................................... )';
@@ -524,23 +575,61 @@ export default function KetidakhadiranPage() {
 					{/* Tombol Tarik dari Absensi Harian */}
 					<button
 						onClick={handleSyncFromDaily}
-						disabled={syncing || loading || lockStatus.isGlobal}
+						disabled={syncing || loading || isWriteLocked}
 						className='px-4 py-2.5 bg-teal-300 hover:bg-teal-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'
-						title={lockStatus.isGlobal ? 'Terkunci Global Kurikulum' : 'Tarik akumulasi otomatis dari data absensi harian kelas'}>
+						title={isWriteLocked ? `Terkunci (${lockStatus.lockedByName || 'Kurikulum'})` : 'Tarik akumulasi otomatis dari data absensi harian kelas'}>
 						<RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
 						<span>{syncing ? 'Menarik...' : 'Tarik dari Absensi Harian'}</span>
 					</button>
 
 					<button
 						onClick={handleSave}
-						disabled={saving || loading || students.length === 0 || lockStatus.isGlobal}
-						className='px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'
-						title={lockStatus.isGlobal ? 'Terkunci Global Kurikulum' : 'Simpan catatan dan rekap ketidakhadiran'}>
+						disabled={saving || loading || students.length === 0 || isWriteLocked}
+						className={`px-5 py-2.5 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer ${
+							hasUnsavedChanges && !isWriteLocked
+								? 'bg-amber-300 hover:bg-amber-400 ring-2 ring-amber-500 animate-pulse'
+								: 'bg-yellow-300 hover:bg-yellow-400'
+						}`}
+						title={isWriteLocked ? `Terkunci (${lockStatus.lockedByName || 'Kurikulum'})` : 'Simpan catatan dan rekap ketidakhadiran'}>
 						<Save className='w-4 h-4' />
-						<span>{saving ? 'Menyimpan...' : 'Simpan Rekap'}</span>
+						<span>{saving ? 'Menyimpan...' : hasUnsavedChanges ? 'Simpan Rekap*' : 'Simpan Rekap'}</span>
 					</button>
 				</div>
 			</div>
+
+			{/* Banner Pengingat Perubahan Belum Tersimpan */}
+			{hasUnsavedChanges && !isWriteLocked && (
+				<div className='p-3.5 bg-amber-50 border-3 border-amber-500 rounded-2xl shadow-[3px_3px_0px_0px_#f59e0b] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-950'>
+					<div className='flex items-center gap-2.5 text-xs font-bold'>
+						<AlertCircle className='w-4 h-4 text-amber-700 shrink-0' />
+						<span>
+							Ada perubahan data ketidakhadiran / hasil tarikan absensi harian yang <strong>belum disimpan ke database</strong>. Klik <strong>Simpan Rekap*</strong> agar perubahan ikut tercetak di rapor.
+						</span>
+					</div>
+					<button
+						type='button'
+						onClick={handleSave}
+						disabled={saving || students.length === 0}
+						className='px-3 py-1.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_#000] shrink-0 cursor-pointer disabled:opacity-50'>
+						{saving ? 'Menyimpan...' : 'Simpan Sekarang'}
+					</button>
+				</div>
+			)}
+
+			{/* Banner Mode Supervisi Kepala Sekolah */}
+			{isReadOnlyKepsek && (
+				<div className='p-4 bg-indigo-50 border-3 border-indigo-500 rounded-2xl shadow-[3px_3px_0px_0px_#6366f1] flex items-center gap-3 text-indigo-950'>
+					<div className='w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 border-2 border-black shadow-[2px_2px_0px_0px_#000]'>
+						<Lock className='w-5 h-5' />
+					</div>
+					<div>
+						<div className='text-xs sm:text-sm font-black'>MODE SUPERVISI KEPALA SEKOLAH (HANYA BACA)</div>
+						<p className='text-xs text-indigo-900 font-medium mt-0.5'>
+							Akun Kepala Sekolah hanya dapat memantau dan mengunduh PDF rekap ketidakhadiran tanpa mengubah data.
+						</p>
+					</div>
+				</div>
+			)}
 
 			{/* Banner Peringatan Jika Kelas Terkunci */}
 			{lockStatus.isLocked && (
@@ -559,7 +648,7 @@ export default function KetidakhadiranPage() {
 							<p className='text-xs text-rose-800 font-medium mt-0.5'>
 								{lockStatus.isGlobal
 									? 'Pengisian nilai dan catatan rapor sedang dikunci terpusat oleh Kurikulum.'
-									: `Kelas ini telah dikunci (${lockStatus.lockedByName || 'Wali Kelas'}). Guru mapel tidak dapat mengubah nilai.`}
+									: `Kelas ini telah dikunci (${lockStatus.lockedByName || 'Wali Kelas'}). Pengubahan data rapor non-Admin dikunci.`}
 							</p>
 						</div>
 					</div>
@@ -670,10 +759,11 @@ export default function KetidakhadiranPage() {
 													type='number'
 													min='0'
 													value={att.sakit ?? ''}
+													disabled={isWriteLocked}
 													onChange={(e) => handleChange(s.siswa_id, 'sakit', e.target.value)}
 													onBlur={() => handleBlur(s.siswa_id, 'sakit')}
 													onFocus={(e) => e.target.select()}
-													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-blue-50 focus:bg-white focus:outline-none'
+													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-blue-50 focus:bg-white focus:outline-none disabled:bg-gray-100 disabled:cursor-not-allowed'
 												/>
 											</td>
 
@@ -683,10 +773,11 @@ export default function KetidakhadiranPage() {
 													type='number'
 													min='0'
 													value={att.izin ?? ''}
+													disabled={isWriteLocked}
 													onChange={(e) => handleChange(s.siswa_id, 'izin', e.target.value)}
 													onBlur={() => handleBlur(s.siswa_id, 'izin')}
 													onFocus={(e) => e.target.select()}
-													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-yellow-50 focus:bg-white focus:outline-none'
+													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-yellow-50 focus:bg-white focus:outline-none disabled:bg-gray-100 disabled:cursor-not-allowed'
 												/>
 											</td>
 
@@ -696,10 +787,11 @@ export default function KetidakhadiranPage() {
 													type='number'
 													min='0'
 													value={att.tanpa_keterangan ?? ''}
+													disabled={isWriteLocked}
 													onChange={(e) => handleChange(s.siswa_id, 'tanpa_keterangan', e.target.value)}
 													onBlur={() => handleBlur(s.siswa_id, 'tanpa_keterangan')}
 													onFocus={(e) => e.target.select()}
-													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-rose-50 text-rose-800 focus:bg-white focus:outline-none'
+													className='w-16 px-2 py-1 text-center font-black rounded-lg border-2 border-black bg-rose-50 text-rose-800 focus:bg-white focus:outline-none disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed'
 												/>
 											</td>
 
@@ -710,14 +802,14 @@ export default function KetidakhadiranPage() {
 														type='text'
 														value={att.catatan_wali_kelas}
 														onChange={(e) => handleChange(s.siswa_id, 'catatan_wali_kelas', e.target.value)}
-														disabled={lockStatus.isGlobal}
+														disabled={isWriteLocked}
 														placeholder='Tingkatkan ketekunan dan pertahankan prestasi belajar...'
 														className='flex-1 px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-medium focus:bg-yellow-50 focus:outline-none disabled:bg-gray-100 disabled:cursor-not-allowed'
 													/>
 													<button
 														type='button'
 														onClick={() => openPresetModal(s.siswa_id, s.nama_lengkap)}
-														disabled={lockStatus.isGlobal}
+														disabled={isWriteLocked}
 														className='px-2.5 py-1.5 bg-amber-200 hover:bg-amber-300 text-amber-950 font-black text-[11px] rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-1 shrink-0 cursor-pointer'
 														title='Pilih Preset Catatan Karakter'>
 														<Sparkles className='w-3.5 h-3.5 text-amber-700' />

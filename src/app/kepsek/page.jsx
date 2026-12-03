@@ -144,6 +144,32 @@ export default function KepsekDashboardPage() {
 			color: 'bg-pink-300',
 			textColor: 'text-black',
 		},
+		{
+			title: 'Cover & Identitas Sekolah',
+			desc: 'Kelola nama satuan pendidikan, kementerian resmi cover rapor, NPSN, NIS/NSS/NDS, wilayah, serta logo sekolah.',
+			href: '/kepsek/sekolah',
+			icon: (
+				<svg className='w-7 h-7' fill='none' stroke='currentColor' viewBox='0 0 24 24' strokeWidth='2.5'>
+					<path strokeLinecap='round' strokeLinejoin='round' d='M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4' />
+				</svg>
+			),
+			badge: 'Lembar 1 & 2',
+			color: 'bg-sky-300',
+			textColor: 'text-black',
+		},
+		{
+			title: 'Titimangsa & Pejabat Rapor',
+			desc: 'Atur tanggal pembagian rapor per Tahun Ajaran & Semester (Ganjil/Genap/TA mendatang) serta identitas TTD Kepala Sekolah.',
+			href: '/kepsek/titimangsa',
+			icon: (
+				<svg className='w-7 h-7' fill='none' stroke='currentColor' viewBox='0 0 24 24' strokeWidth='2.5'>
+					<path strokeLinecap='round' strokeLinejoin='round' d='M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z' />
+				</svg>
+			),
+			badge: 'Multi-TA CRUD',
+			color: 'bg-amber-300',
+			textColor: 'text-black',
+		},
 	];
 
 	const masterDataShortcuts = [
@@ -151,6 +177,8 @@ export default function KepsekDashboardPage() {
 		{ label: 'Master Pengguna', route: '/kepsek/pengguna', count: stats.totalUsers, color: 'bg-cyan-100 hover:bg-cyan-200' },
 		{ label: 'Penugasan KBM', route: '/kepsek/penugasan', count: stats.guruCount, color: 'bg-yellow-100 hover:bg-yellow-200' },
 		{ label: 'Tahun Ajar', route: '/kepsek/tahun-ajar', count: activeTahunAjar ? `TA ${activeTahunAjar.nama}` : 'Aktif', color: 'bg-emerald-100 hover:bg-emerald-200' },
+		{ label: 'Cover & Sekolah', route: '/kepsek/sekolah', count: 'Rapor', color: 'bg-sky-100 hover:bg-sky-200' },
+		{ label: 'Titimangsa', route: '/kepsek/titimangsa', count: 'Multi-TA', color: 'bg-amber-100 hover:bg-amber-200' },
 		{ label: 'Jurnal Guru', route: '/kepsek/jurnal', count: 'Harian', color: 'bg-indigo-100 hover:bg-indigo-200' },
 		{ label: 'Rekap Laporan', route: '/kepsek/laporan', count: 'Akademik', color: 'bg-pink-100 hover:bg-pink-200' },
 	];

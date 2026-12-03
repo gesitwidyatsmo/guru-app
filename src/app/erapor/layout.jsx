@@ -1,5 +1,6 @@
 import { headers, cookies } from 'next/headers';
 import { supabaseAdmin } from '@/utils/supabase/admin';
+import { getWaliClassesForUser } from '@/lib/eraporAuth';
 import ERaporLayoutClient from './ERaporLayoutClient';
 
 export default async function ERaporLayout({ children }) {
@@ -13,28 +14,14 @@ export default async function ERaporLayout({ children }) {
 
 	let initialIsWaliKelas = false;
 
-	// Cek status Wali Kelas langsung di server secara instan
+	// Cek status Wali Kelas secara konsisten (id_wali_kelas, tabel wali_kelas, & strict nama wali_kelas)
 	if (userId) {
 		try {
-			const { data: waliCheck } = await supabaseAdmin
-				.from('kelas')
-				.select('id')
-				.eq('id_wali_kelas', userId)
-				.limit(1);
-
-			if (waliCheck && waliCheck.length > 0) {
-				initialIsWaliKelas = true;
-			} else {
-				const { data: relasiWali } = await supabaseAdmin
-					.from('wali_kelas')
-					.select('id')
-					.eq('user_id', userId)
-					.eq('is_active', true)
-					.limit(1);
-				if (relasiWali && relasiWali.length > 0) {
-					initialIsWaliKelas = true;
-				}
-			}
+			const waliClasses = await getWaliClassesForUser(supabaseAdmin, {
+				userId,
+				userName: initialName,
+			});
+			initialIsWaliKelas = waliClasses.length > 0;
 		} catch (err) {
 			console.error('Error server-side wali check:', err);
 		}

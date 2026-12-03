@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
+import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess } from '@/lib/eraporAuth';
+import { isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils';
 
 const DEFAULT_TEMPLATES = [
 	{
@@ -48,32 +49,12 @@ const DEFAULT_TEMPLATES = [
 	},
 ];
 
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	return { role, userId };
-}
-
-export async function GET() {
+export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		// 1. Coba dari tabel master_template_catatan
 		try {
@@ -82,11 +63,11 @@ export async function GET() {
 				.select('*')
 				.order('urutan', { ascending: true });
 
-			if (!dbErr && templates && templates.length > 0) {
+			if (!dbErr && Array.isArray(templates) && templates.length > 0) {
 				return NextResponse.json(templates);
 			}
-		} catch (err) {
-			// fallback
+		} catch {
+			// fallback ke app_settings
 		}
 
 		// 2. Coba dari app_settings
@@ -97,11 +78,11 @@ export async function GET() {
 				.eq('key', 'master_template_catatan')
 				.maybeSingle();
 
-			if (appSet?.value && Array.isArray(appSet.value) && appSet.value.length > 0) {
+			if (appSet?.value && Array.isArray(appSet.value)) {
 				return NextResponse.json(appSet.value);
 			}
-		} catch (aErr) {
-			// fallback
+		} catch {
+			// fallback default
 		}
 
 		return NextResponse.json(DEFAULT_TEMPLATES);
@@ -114,43 +95,96 @@ export async function GET() {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role } = await getAuthInfo(request, supabase);
-
-		const isPrivileged =
-			role === 'Admin' || role === 'Kurikulum' || role === 'Kepala Sekolah' || role === 'Superadmin';
-		if (!isPrivileged) {
-			return NextResponse.json({ error: 'Akses Ditolak: Hanya Kurikulum atau Admin.' }, { status: 403 });
-		}
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth, EDIT_PRIVILEGED_ROLES);
+		if (authError) return authError;
 
 		const body = await request.json();
-		const list = Array.isArray(body) ? body : body.list || [];
+		const list = (Array.isArray(body) ? body : body.list || []).filter(
+			(item) => item && String(item.isi_catatan || '').trim().length > 0
+		);
 
-		// Simpan ke app_settings
-		await supabase.from('app_settings').upsert({
-			key: 'master_template_catatan',
-			value: list,
-			updated_at: new Date().toISOString(),
-		}, { onConflict: 'key' });
+		let syncedList = list.map((item, idx) => ({
+			...item,
+			kategori: item.kategori || 'Motivasi',
+			judul: String(item.judul || 'Catatan Pembinaan').trim(),
+			isi_catatan: String(item.isi_catatan || '').trim(),
+			urutan: item.urutan || idx + 1,
+			is_aktif: item.is_aktif ?? true,
+		}));
 
-		// Coba simpan ke master_template_catatan jika tabel ada
+		// Sinkronisasi penuh ke tabel master_template_catatan (menghindari overflow SERIAL dari Date.now() dan menjalankan DELETE nyata)
 		try {
-			for (const item of list) {
-				if (item.isi_catatan) {
-					await supabase.from('master_template_catatan').upsert({
-						id: item.id && typeof item.id === 'number' ? item.id : undefined,
-						kategori: item.kategori || 'Motivasi',
-						judul: item.judul || 'Catatan Pembinaan',
-						isi_catatan: item.isi_catatan,
-						urutan: item.urutan || 1,
-						is_aktif: item.is_aktif ?? true,
-					});
-				}
+			const validExistingIds = syncedList.map((item) => item.id).filter(isValidSerialId);
+			if (validExistingIds.length > 0) {
+				await supabase
+					.from('master_template_catatan')
+					.delete()
+					.not('id', 'in', `(${validExistingIds.join(',')})`);
+			} else {
+				await supabase.from('master_template_catatan').delete().gte('id', 0);
 			}
-		} catch (e) {
-			// ignore
+
+			const toUpdate = syncedList.filter((item) => isValidSerialId(item.id));
+			const toInsert = syncedList.filter((item) => !isValidSerialId(item.id));
+
+			if (toUpdate.length > 0) {
+				const { error: updErr } = await supabase.from('master_template_catatan').upsert(
+					toUpdate.map((item) => ({
+						id: item.id,
+						kategori: item.kategori,
+						judul: item.judul,
+						isi_catatan: item.isi_catatan,
+						urutan: item.urutan,
+						is_aktif: item.is_aktif,
+					}))
+				);
+				if (updErr) throw updErr;
+			}
+
+			if (toInsert.length > 0) {
+				const { error: insErr } = await supabase.from('master_template_catatan').insert(
+					toInsert.map((item) => ({
+						kategori: item.kategori,
+						judul: item.judul,
+						isi_catatan: item.isi_catatan,
+						urutan: item.urutan,
+						is_aktif: item.is_aktif,
+					}))
+				);
+				if (insErr) throw insErr;
+			}
+
+			const { data: freshRows, error: freshErr } = await supabase
+				.from('master_template_catatan')
+				.select('*')
+				.order('urutan', { ascending: true });
+			if (freshErr) throw freshErr;
+			if (Array.isArray(freshRows)) {
+				syncedList = freshRows;
+			}
+		} catch (dbErr) {
+			if (!isMissingRelationError(dbErr)) {
+				throw dbErr;
+			}
+			console.warn('Tabel master_template_catatan belum tersedia, memakai fallback app_settings:', dbErr.message);
 		}
 
-		return NextResponse.json({ success: true, count: list.length });
+		// Simpan salinan kanonik ke app_settings
+		await supabase.from('app_settings').upsert(
+			{
+				key: 'master_template_catatan',
+				value: syncedList,
+				updated_at: new Date().toISOString(),
+			},
+			{ onConflict: 'key' }
+		);
+
+		return NextResponse.json({
+			success: true,
+			count: syncedList.length,
+			list: syncedList,
+		});
 	} catch (error) {
 		console.error('Error POST template-catatan:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });

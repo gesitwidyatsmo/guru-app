@@ -1,34 +1,24 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { checkClassLock, getKKTPForMapel, fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
+import { checkClassLock, getKKTPForMapel, fetchSiswaSafe } from '@/utils/erapor';
+import { persistKuantitatifGrades } from '@/lib/eraporServerUtils';
 import { isNonAcademicTask } from '@/lib/penilaianUtils';
-
-async function getAuthInfo(request, supabase) {
-	let role = request.headers.get('x-user-role');
-	let userId = request.headers.get('x-user-id');
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-	return { role, userId };
-}
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	PRIVILEGED_ROLES,
+	requireERaporRole,
+	requireERaporWriteAccess,
+	verifyTeacherMapelKelasAccess,
+} from '@/lib/eraporAuth';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		const { searchParams } = new URL(request.url);
 		const kelasId = searchParams.get('kelas_id');
@@ -60,35 +50,24 @@ export async function GET(request) {
 			if (mErr) throw mErr;
 			mapelData = mData;
 
-			// Validasi otorisasi Guru
-			if (role === 'Guru' && userId) {
-				const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
-				const [kbmRes, jdwRes] = await Promise.all([
-					supabase
-						.from('guru_kbm')
-						.select('id_kbm')
-						.eq('id_user', userId)
-						.eq('kelas', kelasData.nama_kelas)
-						.in('mapel', mapelNames)
-						.limit(1),
-					supabase
-						.from('jadwal')
-						.select('id')
-						.eq('id_user', userId)
-						.eq('kelas', kelasData.nama_kelas)
-						.in('mapel', mapelNames)
-						.limit(1),
-				]);
+			const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
+			const isAllowed = await verifyTeacherMapelKelasAccess(supabase, {
+				userId: auth.userId,
+				role: auth.role,
+				kelasNama: kelasData.nama_kelas,
+				mapelNames,
+				tahunAjar: tahunAjaran,
+				semester,
+			});
 
-				const isAllowed = (kbmRes.data && kbmRes.data.length > 0) || (jdwRes.data && jdwRes.data.length > 0);
-
-				if (!isAllowed) {
-					return NextResponse.json(
-						{ error: `Akses Ditolak: Anda tidak ditugaskan mengajar ${mapelData.mapel} di kelas ${kelasData.nama_kelas}.` },
-						{ status: 403 }
-					);
-				}
+			if (!isAllowed) {
+				return NextResponse.json(
+					{ error: `Akses Ditolak: Anda tidak ditugaskan mengajar ${mapelData.mapel} di kelas ${kelasData.nama_kelas}.` },
+					{ status: 403 }
+				);
 			}
+		} else if (!PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json({ error: 'mapel_id wajib disertakan' }, { status: 400 });
 		}
 
 		// 3. Ambil seluruh siswa aktif di kelas tersebut
@@ -256,7 +235,9 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
 
 		const body = await request.json();
 		const { kelas_id, mapel_id, semester, tahun_ajaran, grades } = body;
@@ -271,20 +252,17 @@ export async function POST(request) {
 			tahunAjaran: tahun_ajaran,
 			semester,
 		});
-		if (lockInfo.isLocked) {
-			const isPrivileged = role === 'Admin' || role === 'Kurikulum' || role === 'Superadmin';
-			if (!isPrivileged) {
-				return NextResponse.json(
-					{
-						error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Nilai rapor tidak dapat diubah lagi. Hubungi Wali Kelas atau Kurikulum untuk membuka kunci.`,
-					},
-					{ status: 403 }
-				);
-			}
+		if (lockInfo.isLocked && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{
+					error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Nilai rapor tidak dapat diubah lagi. Hubungi Wali Kelas atau Kurikulum untuk membuka kunci.`,
+				},
+				{ status: 403 }
+			);
 		}
 
-		// Validasi otorisasi Guru
-		if (role === 'Guru' && userId) {
+		// Validasi otorisasi Guru / Privileged (Kepala Sekolah bersifat hanya-baca)
+		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const [{ data: kelasData }, { data: mapelData }] = await Promise.all([
 				supabase.from('kelas').select('id, nama_kelas').eq('id', kelas_id).maybeSingle(),
 				supabase.from('mapel').select('id, mapel, nama_resmi').eq('id', mapel_id).maybeSingle(),
@@ -295,24 +273,15 @@ export async function POST(request) {
 			}
 
 			const mapelNames = [mapelData.mapel, mapelData.nama_resmi].filter(Boolean);
-			const [kbmRes, jdwRes] = await Promise.all([
-				supabase
-					.from('guru_kbm')
-					.select('id_kbm')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-				supabase
-					.from('jadwal')
-					.select('id')
-					.eq('id_user', userId)
-					.eq('kelas', kelasData.nama_kelas)
-					.in('mapel', mapelNames)
-					.limit(1),
-			]);
-
-			const isAllowed = (kbmRes.data && kbmRes.data.length > 0) || (jdwRes.data && jdwRes.data.length > 0);
+			const isAllowed = await verifyTeacherMapelKelasAccess(supabase, {
+				userId: auth.userId,
+				role: auth.role,
+				kelasNama: kelasData.nama_kelas,
+				mapelNames,
+				tahunAjar: tahun_ajaran,
+				semester,
+				forWrite: true,
+			});
 
 			if (!isAllowed) {
 				return NextResponse.json(
@@ -322,29 +291,7 @@ export async function POST(request) {
 			}
 		}
 
-		const rowsToUpsert = grades
-			.filter((g) => g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir))
-			.map((g) => ({
-				siswa_id: g.siswa_id,
-				kelas_id,
-				mapel_id,
-				semester: parseInt(semester, 10) || 1,
-				tahun_ajaran,
-				nilai_akhir: Math.min(100, Math.max(0, parseFloat(g.nilai_akhir))),
-				updated_at: new Date().toISOString(),
-			}));
-
-		if (rowsToUpsert.length > 0) {
-			const { error } = await supabase
-				.from('rapor_nilai_kuantitatif')
-				.upsert(rowsToUpsert, {
-					onConflict: 'siswa_id,mapel_id,kelas_id,semester,tahun_ajaran',
-				});
-
-			if (error) throw error;
-		}
-
-		await syncEkskulFromKuantitatif(supabase, {
+		const { upsertedCount, deletedCount } = await persistKuantitatifGrades(supabase, {
 			kelasId: kelas_id,
 			mapelId: mapel_id,
 			semester,
@@ -354,8 +301,9 @@ export async function POST(request) {
 
 		return NextResponse.json({
 			success: true,
-			message: `${rowsToUpsert.length} nilai berhasil disinkronkan ke E-Rapor Kuantitatif.`,
-			updated_count: rowsToUpsert.length,
+			message: `${upsertedCount} nilai berhasil disinkronkan ke E-Rapor Kuantitatif.`,
+			updated_count: upsertedCount,
+			deleted_count: deletedCount,
 		});
 	} catch (error) {
 		console.error('Error POST rapor_rekap_nilai:', error);

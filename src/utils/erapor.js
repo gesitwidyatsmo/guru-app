@@ -88,12 +88,25 @@ export async function getKKTPForMapel(supabase, { mapelId, namaKelas, tahunAjara
  * @param {string} text Deskripsi TP mentah
  * @returns {string} Deskripsi TP yang sudah dinormalisasi
  */
+export function lowercaseFirstPreservingTerms(text = '') {
+	const clean = String(text || '').trim();
+	if (!clean) return '';
+	const firstWord = clean.split(' ')[0];
+	const lettersOnly = firstWord.replace(/[^a-zA-Z0-9-]/g, '');
+	const isSpecial =
+		/^(al-|al\b|allah|qur|hadits|pabp|ipa|ips|mtk|ppkn|pjok|bmr|bmk|tik|it)/i.test(firstWord) ||
+		(lettersOnly.length > 1 && lettersOnly === lettersOnly.toUpperCase() && /[A-Z]/.test(lettersOnly));
+
+	if (isSpecial) return clean;
+	return clean.charAt(0).toLowerCase() + clean.slice(1);
+}
+
 export function cleanTpDeskripsi(text = '') {
 	if (!text) return '';
 	let clean = String(text).trim();
 
-	// 1. Hilangkan penomoran di awal jika ada (misal: "1. ", "a) ", "• ", "- ")
-	clean = clean.replace(/^[0-9a-zA-Z]+[\.\)]\s*|^[•\-\*]\s*/, '');
+	// 1. Hilangkan penomoran daftar di awal jika ada spasi pemisah (misal: "1. ", "a) ", "• ", "- ")
+	clean = clean.replace(/^(?:\d{1,3}|[a-zA-Z])[\.\)]\s+|^[•\-\*]\s+/, '');
 
 	// 2. Hilangkan awalan subjek + predikat klise penulisan RPP/Modul Ajar
 	const patterns = [
@@ -108,16 +121,7 @@ export function cleanTpDeskripsi(text = '') {
 	}
 
 	// 3. Pastikan huruf pertama bukan kapital kecuali singkatan/istilah nama khusus
-	if (clean.length > 0) {
-		const firstWord = clean.split(' ')[0];
-		const isSpecial =
-			/^(al-|al\b|allah|qur|hadits|pabp|ipa|ips|mtk|ppkn|ti)/i.test(firstWord) ||
-			(firstWord.length > 1 && firstWord === firstWord.toUpperCase());
-
-		if (!isSpecial) {
-			clean = clean.charAt(0).toLowerCase() + clean.slice(1);
-		}
-	}
+	clean = lowercaseFirstPreservingTerms(clean);
 
 	// 4. Hilangkan titik dan spasi berlebih di akhir agar rapi saat digabung
 	clean = clean.replace(/[\.\s]+$/, '');
@@ -183,37 +187,44 @@ export async function checkClassLock(supabase, { kelasId, kelas_id, tahunAjaran,
 	const ta = tahunAjaran || tahun_ajaran || '2026/2027';
 	const targetKelasId = kelasId || kelas_id;
 
-	// 1. Cek kunci global Kurikulum
+	// 1. Cek kunci global Kurikulum (authoritative dari rapor_pengaturan jika baris tersedia)
+	let resolvedGlobalFromDb = false;
 	try {
-		const { data: setRapor } = await supabase
+		const { data: setRapor, error: setErr } = await supabase
 			.from('rapor_pengaturan')
 			.select('is_locked_global')
 			.limit(1)
 			.maybeSingle();
-		if (setRapor?.is_locked_global) {
-			return { isLocked: true, isGlobal: true, lockedByName: 'Kurikulum (Global)' };
+		if (!setErr && setRapor !== null && setRapor !== undefined) {
+			resolvedGlobalFromDb = true;
+			if (setRapor.is_locked_global) {
+				return { isLocked: true, isGlobal: true, lockedByName: 'Kurikulum (Global)' };
+			}
 		}
-	} catch (e) {
-		// fallback
+	} catch {
+		// fallback ke app_settings
 	}
 
-	try {
-		const { data: appSet } = await supabase
-			.from('app_settings')
-			.select('value')
-			.eq('key', 'rapor_settings')
-			.maybeSingle();
-		if (appSet?.value?.is_locked_global) {
-			return { isLocked: true, isGlobal: true, lockedByName: 'Kurikulum (Global)' };
-		}
-	} catch (e) {
-		// fallback
-	}
-
-	// 2. Cek kunci rombel tingkat Wali Kelas
-	if (targetKelasId) {
+	if (!resolvedGlobalFromDb) {
 		try {
-			const { data: dbLock } = await supabase
+			const { data: appSet } = await supabase
+				.from('app_settings')
+				.select('value')
+				.eq('key', 'rapor_settings')
+				.maybeSingle();
+			if (appSet?.value?.is_locked_global) {
+				return { isLocked: true, isGlobal: true, lockedByName: 'Kurikulum (Global)' };
+			}
+		} catch {
+			// fallback
+		}
+	}
+
+	// 2. Cek kunci rombel tingkat Wali Kelas (authoritative dari rapor_status_kelas jika baris tersedia)
+	if (targetKelasId) {
+		let resolvedWaliFromDb = false;
+		try {
+			const { data: dbLock, error: lockErr } = await supabase
 				.from('rapor_status_kelas')
 				.select('is_locked_wali, locked_by:locked_by_wali(nama_lengkap)')
 				.eq('id_kelas', targetKelasId)
@@ -221,33 +232,38 @@ export async function checkClassLock(supabase, { kelasId, kelas_id, tahunAjaran,
 				.eq('semester', sem)
 				.maybeSingle();
 
-			if (dbLock?.is_locked_wali) {
-				return {
-					isLocked: true,
-					isGlobal: false,
-					lockedByName: dbLock.locked_by?.nama_lengkap || 'Wali Kelas',
-				};
+			if (!lockErr && dbLock !== null && dbLock !== undefined) {
+				resolvedWaliFromDb = true;
+				if (dbLock.is_locked_wali) {
+					return {
+						isLocked: true,
+						isGlobal: false,
+						lockedByName: dbLock.locked_by?.nama_lengkap || 'Wali Kelas',
+					};
+				}
 			}
-		} catch (e) {
+		} catch {
 			// fallback
 		}
 
-		try {
-			const key = `rapor_locks_${ta}_${sem}`;
-			const { data: appLocks } = await supabase
-				.from('app_settings')
-				.select('value')
-				.eq('key', key)
-				.maybeSingle();
-			if (appLocks?.value?.[targetKelasId]?.is_locked_wali) {
-				return {
-					isLocked: true,
-					isGlobal: false,
-					lockedByName: appLocks.value[targetKelasId].locked_by_name || 'Wali Kelas',
-				};
+		if (!resolvedWaliFromDb) {
+			try {
+				const key = `rapor_locks_${ta}_${sem}`;
+				const { data: appLocks } = await supabase
+					.from('app_settings')
+					.select('value')
+					.eq('key', key)
+					.maybeSingle();
+				if (appLocks?.value?.[targetKelasId]?.is_locked_wali) {
+					return {
+						isLocked: true,
+						isGlobal: false,
+						lockedByName: appLocks.value[targetKelasId].locked_by_name || 'Wali Kelas',
+					};
+				}
+			} catch {
+				// fallback
 			}
-		} catch (e) {
-			// fallback
 		}
 	}
 
@@ -272,19 +288,24 @@ export async function fetchSiswaSafe(supabase, options = {}) {
 	const {
 		kelasNama = null,
 		status = 'Aktif',
+		siswaIds = null,
 		columns = ['id', 'nis', 'nisn', 'nama_lengkap'],
 		optionalColumns = ['nisn', 'nomor_absen'],
 		orderByAbsen = false,
 	} = options;
 
 	let activeCols = [...columns];
-	let useAbsenOrder = Boolean(orderByAbsen && activeCols.includes('nomor_absen'));
-	let hasNomorAbsen = activeCols.includes('nomor_absen');
+	const allowStar = activeCols.length === 1 && activeCols[0] === '*';
+	let useAbsenOrder = Boolean(orderByAbsen && (allowStar || activeCols.includes('nomor_absen')));
+	let hasNomorAbsen = allowStar || activeCols.includes('nomor_absen');
 
 	// Retry hanya selama masih ada kolom opsional yang bisa diturunkan bila error 42703
 	const maxAttempts = optionalColumns.length + 2;
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		let query = supabase.from('siswa').select(activeCols.join(', '));
+		if (Array.isArray(siswaIds) && siswaIds.length > 0) {
+			query = query.in('id', siswaIds);
+		}
 		if (kelasNama) {
 			query = query.eq('kelas', kelasNama);
 		}
@@ -313,6 +334,11 @@ export async function fetchSiswaSafe(supabase, options = {}) {
 
 		const remainingOpts = optionalColumns.filter((col) => activeCols.includes(col));
 		if (remainingOpts.length === 0) {
+			if (useAbsenOrder && /nomor_absen/i.test(msg)) {
+				useAbsenOrder = false;
+				hasNomorAbsen = false;
+				continue;
+			}
 			return { data: null, error, hasNomorAbsen: false };
 		}
 
@@ -369,23 +395,38 @@ export async function syncEkskulFromKuantitatif(
 
 	const semNum = parseInt(semester, 10) || 1;
 	const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapelId, mapelInfo);
-	const validGrades = grades.filter(
-		(g) => g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir)
-	);
-	if (validGrades.length === 0) return;
+	const allSiswaIds = [...new Set(grades.map((g) => g?.siswa_id).filter(Boolean))];
+	if (allSiswaIds.length === 0) return;
 
-	const siswaIds = validGrades.map((g) => g.siswa_id).filter(Boolean);
+	const validGrades = grades.filter(
+		(g) => g?.siswa_id && g.nilai_akhir !== '' && g.nilai_akhir !== null && !isNaN(g.nilai_akhir)
+	);
+	const validSiswaSet = new Set(validGrades.map((g) => g.siswa_id));
+	const emptySiswaIds = allSiswaIds.filter((sid) => !validSiswaSet.has(sid));
+
 	const { data: existingRows } = await supabase
 		.from('rapor_ekstrakurikuler')
-		.select('id, siswa_id, nama_ekskul, keterangan')
-		.in('siswa_id', siswaIds)
-		.eq('kelas_id', kelasId)
+		.select('id, siswa_id, kelas_id, nama_ekskul, keterangan')
+		.in('siswa_id', allSiswaIds)
 		.eq('semester', semNum)
 		.eq('tahun_ajaran', tahunAjaran);
 
+	const matchingRows = (existingRows || []).filter((row) =>
+		isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId)
+	);
+
+	// Hapus baris rapor_ekstrakurikuler untuk siswa yang nilai ekskul mapel-nya dikosongkan
+	const emptySet = new Set(emptySiswaIds);
+	const idsToDelete = matchingRows.filter((row) => emptySet.has(row.siswa_id)).map((row) => row.id);
+	if (idsToDelete.length > 0) {
+		await supabase.from('rapor_ekstrakurikuler').delete().in('id', idsToDelete);
+	}
+
+	if (validGrades.length === 0) return;
+
 	const existingByStudent = new Map();
-	(existingRows || []).forEach((row) => {
-		if (!isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId)) return;
+	matchingRows.forEach((row) => {
+		if (!validSiswaSet.has(row.siswa_id)) return;
 		if (!existingByStudent.has(row.siswa_id)) {
 			existingByStudent.set(row.siswa_id, row);
 		}
@@ -399,9 +440,14 @@ export async function syncEkskulFromKuantitatif(
 		const numScore = parseFloat(g.nilai_akhir);
 		const pred = getPredikatFromNilai(numScore);
 		const existingEks = existingByStudent.get(g.siswa_id);
+		const existingPred = (existingEks?.predikat || '').trim();
+		const existingKet = (existingEks?.keterangan || '').trim();
+		// Jangan warisi narasi lama apabila predikat berubah dan guru tidak mengirim narasi kustom baru
+		const canReuseExistingKet =
+			Boolean(existingKet && existingKet !== '-') && (!existingPred || existingPred === pred);
 		const ket =
 			g.deskripsi?.trim() ||
-			(existingEks?.keterangan && existingEks.keterangan !== '-' ? existingEks.keterangan : '') ||
+			(canReuseExistingKet ? existingKet : '') ||
 			getDefaultNarasiEkskul(mapelId, pred) ||
 			'-';
 
@@ -410,6 +456,7 @@ export async function syncEkskulFromKuantitatif(
 				supabase
 					.from('rapor_ekstrakurikuler')
 					.update({
+						kelas_id: kelasId,
 						nama_ekskul: ekskulName,
 						predikat: pred,
 						keterangan: ket,
@@ -433,4 +480,67 @@ export async function syncEkskulFromKuantitatif(
 
 	if (updatePromises.length > 0) await Promise.all(updatePromises);
 	if (toInsert.length > 0) await supabase.from('rapor_ekstrakurikuler').insert(toInsert);
+}
+
+/**
+ * Menyinkronkan deskripsi capaian kualitatif ke kolom `rapor_ekstrakurikuler.keterangan`
+ * menggunakan nama kolom skema resmi `nama_ekskul` (bukan `nama_kegiatan`).
+ */
+export async function syncEkskulFromKualitatif(
+	supabase,
+	{ kelasId, mapelId, semester, tahunAjaran, items = [] }
+) {
+	if (!kelasId || !mapelId || !Array.isArray(items) || items.length === 0) return;
+
+	const { data: mapelInfo } = await supabase
+		.from('mapel')
+		.select('id, mapel, nama_resmi, kelompok')
+		.eq('id', mapelId)
+		.maybeSingle();
+
+	if (!(mapelInfo?.kelompok === 'Ekskul' || isEkskulMapel(mapelId, mapelInfo))) {
+		return;
+	}
+
+	const validItems = items.filter((item) => item?.siswa_id && item?.deskripsi_tertinggi && item.deskripsi_tertinggi.trim());
+	if (validItems.length === 0) return;
+
+	const semNum = parseInt(semester, 10) || 1;
+	const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapelId, mapelInfo);
+	const siswaIds = validItems.map((i) => i.siswa_id);
+
+	const { data: existingRows } = await supabase
+		.from('rapor_ekstrakurikuler')
+		.select('id, siswa_id, nama_ekskul')
+		.in('siswa_id', siswaIds)
+		.eq('semester', semNum)
+		.eq('tahun_ajaran', tahunAjaran);
+
+	const existingByStudent = new Map();
+	(existingRows || []).forEach((row) => {
+		if (isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId) && !existingByStudent.has(row.siswa_id)) {
+			existingByStudent.set(row.siswa_id, row);
+		}
+	});
+
+	const nowIso = new Date().toISOString();
+	const updates = [];
+	for (const item of validItems) {
+		const existingEks = existingByStudent.get(item.siswa_id);
+		if (existingEks) {
+			updates.push(
+				supabase
+					.from('rapor_ekstrakurikuler')
+					.update({
+						kelas_id: kelasId,
+						nama_ekskul: ekskulName,
+						keterangan: item.deskripsi_tertinggi.trim(),
+						updated_at: nowIso,
+					})
+					.eq('id', existingEks.id)
+			);
+		}
+	}
+
+	if (updates.length > 0) await Promise.all(updates);
 }

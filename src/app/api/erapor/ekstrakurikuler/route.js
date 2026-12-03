@@ -1,10 +1,8 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat, fetchSiswaSafe } from '@/utils/erapor';
+import { checkClassLock, extractTingkat, fetchSiswaSafe } from '@/utils/erapor';
 import {
-	convertMapelScoreToEkskul,
 	getDefaultNarasiEkskul,
 	getOfficialEkskulName,
 	getPredikatFromNilai,
@@ -12,50 +10,20 @@ import {
 	isEkskulMapel,
 	isMatchingEkskulMapel,
 } from '@/lib/eraporEkskulUtils';
-
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	if (!userId) {
-		const rawName = request.headers.get('x-user-name') || cookieStore.get('user_name')?.value;
-		if (rawName) {
-			const userName = decodeURIComponent(rawName);
-			const { data: u } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('nama_lengkap', userName)
-				.maybeSingle();
-			if (u) {
-				userId = u.id_user;
-				role = role || u.role;
-			}
-		}
-	}
-
-	return { role, userId };
-}
+import {
+	EDIT_PRIVILEGED_ROLES,
+	getERaporAuth,
+	requireERaporRole,
+	requireERaporWriteAccess,
+	verifyWaliKelasAccess,
+} from '@/lib/eraporAuth';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
 		const { searchParams } = new URL(request.url);
 		const kelasId = searchParams.get('kelas_id');
@@ -73,33 +41,19 @@ export async function GET(request) {
 			.single();
 		if (kelasErr) throw kelasErr;
 
-		// Validasi Wali Kelas untuk role Guru
-		if (role === 'Guru' && userId) {
-			const isDirectWali = kelasData.id_wali_kelas === userId;
-			let isRelasiWali = false;
-			if (!isDirectWali) {
-				const { data: relasi } = await supabase
-					.from('wali_kelas')
-					.select('id')
-					.eq('user_id', userId)
-					.eq('id_kelas', kelasId)
-					.eq('is_active', true)
-					.maybeSingle();
-				if (relasi) isRelasiWali = true;
-			}
-			let isNameWali = false;
-			if (!isDirectWali && !isRelasiWali && kelasData.wali_kelas) {
-				const { data: userRow } = await supabaseAdmin.from('users').select('nama_lengkap').eq('id_user', userId).maybeSingle();
-				if (userRow?.nama_lengkap && kelasData.wali_kelas.includes(userRow.nama_lengkap)) {
-					isNameWali = true;
-				}
-			}
-			if (!isDirectWali && !isRelasiWali && !isNameWali) {
-				return NextResponse.json(
-					{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat mengakses data ekstrakurikuler rombel ini.' },
-					{ status: 403 }
-				);
-			}
+		// Validasi Wali Kelas / Privileged
+		const hasAccess = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId,
+			kelasRow: kelasData,
+		});
+		if (!hasAccess) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat mengakses data ekstrakurikuler rombel ini.' },
+				{ status: 403 }
+			);
 		}
 
 		const { data: siswaList, error: siswaErr } = await fetchSiswaSafe(supabase, {
@@ -179,9 +133,9 @@ export async function GET(request) {
 				})
 				.map((e) => ({
 					id: e.id,
-					nama_ekskul: e.nama_kegiatan || e.nama_ekskul,
-					nama_kegiatan: e.nama_kegiatan || e.nama_ekskul,
-					predikat: e.predikat || 'Baik',
+					nama_ekskul: e.nama_ekskul || e.nama_kegiatan,
+					nama_kegiatan: e.nama_ekskul || e.nama_kegiatan,
+					predikat: e.predikat || '',
 					keterangan: e.keterangan || '',
 					is_auto_synced: false,
 					is_mapel_ekskul: isEkskulMapel(e.nama_kegiatan || e.nama_ekskul),
@@ -204,12 +158,11 @@ export async function GET(request) {
 					scoreObj.nilai_akhir !== null &&
 					scoreObj.nilai_akhir !== '';
 				const numScore = hasScore ? parseFloat(scoreObj.nilai_akhir) : null;
-				const pred = hasScore
-					? getPredikatFromNilai(numScore)
-					: (existingIdx !== -1 && studentEkskuls[existingIdx].predikat ? studentEkskuls[existingIdx].predikat : '');
-				const descText =
-					(scoreObj?.deskripsi && scoreObj.deskripsi.trim()) ||
-					(existingIdx !== -1 && studentEkskuls[existingIdx].keterangan ? studentEkskuls[existingIdx].keterangan : '');
+				const pred = hasScore ? getPredikatFromNilai(numScore) : '';
+				const descText = hasScore
+					? (scoreObj?.deskripsi && scoreObj.deskripsi.trim()) ||
+					  (existingIdx !== -1 && studentEkskuls[existingIdx].keterangan ? studentEkskuls[existingIdx].keterangan : '')
+					: '';
 
 				const mapelItem = {
 					id: existingIdx !== -1 ? studentEkskuls[existingIdx].id : undefined,
@@ -257,10 +210,15 @@ export async function GET(request) {
 			ekskul_list: ekskulMap[s.id] || [], // kompatibilitas ganda
 		}));
 
+		const lockInfo = await checkClassLock(supabase, { kelasId, tahunAjaran, semester });
+
 		return NextResponse.json({
 			kelas: kelasData,
 			semester,
 			tahun_ajaran: tahunAjaran,
+			is_locked: lockInfo.isLocked,
+			is_locked_global: lockInfo.isGlobal,
+			locked_by_name: lockInfo.lockedByName,
 			students: result,
 		});
 	} catch (error) {
@@ -272,7 +230,9 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
 
 		const body = await request.json();
 		const kelas_id = body.kelas_id;
@@ -284,35 +244,49 @@ export async function POST(request) {
 			return NextResponse.json({ error: 'Data payload tidak lengkap' }, { status: 400 });
 		}
 
-		// Validasi Wali Kelas
-		if (role === 'Guru' && userId) {
-			const { data: kelasData } = await supabase.from('kelas').select('id_wali_kelas, wali_kelas').eq('id', kelas_id).maybeSingle();
-			const isDirectWali = kelasData?.id_wali_kelas === userId;
-			let isRelasiWali = false;
-			if (!isDirectWali) {
-				const { data: relasi } = await supabase
-					.from('wali_kelas')
-					.select('id')
-					.eq('user_id', userId)
-					.eq('id_kelas', kelas_id)
-					.eq('is_active', true)
-					.maybeSingle();
-				if (relasi) isRelasiWali = true;
-			}
-			let isNameWali = false;
-			if (!isDirectWali && !isRelasiWali && kelasData?.wali_kelas) {
-				const { data: userRow } = await supabaseAdmin.from('users').select('nama_lengkap').eq('id_user', userId).maybeSingle();
-				if (userRow?.nama_lengkap && kelasData.wali_kelas.includes(userRow.nama_lengkap)) {
-					isNameWali = true;
-				}
-			}
-			if (!isDirectWali && !isRelasiWali && !isNameWali) {
-				return NextResponse.json(
-					{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat menyimpan nilai ekstrakurikuler.' },
-					{ status: 403 }
-				);
-			}
+		// Validasi Wali Kelas / Privileged
+		const { data: kelasData } = await supabase
+			.from('kelas')
+			.select('id, id_wali_kelas, wali_kelas')
+			.eq('id', kelas_id)
+			.maybeSingle();
+
+		if (!kelasData) {
+			return NextResponse.json({ error: 'Kelas tidak ditemukan' }, { status: 404 });
 		}
+
+		const hasAccess = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId: kelas_id,
+			kelasRow: kelasData,
+			forWrite: true,
+		});
+		if (!hasAccess) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Hanya Wali Kelas atau Administrator yang dapat menyimpan nilai ekstrakurikuler.' },
+				{ status: 403 }
+			);
+		}
+
+		// Proteksi kunci rombel / kunci global
+		const lockInfo = await checkClassLock(supabase, {
+			kelasId: kelas_id,
+			tahunAjaran: tahun_ajaran,
+			semester,
+		});
+		if (lockInfo.isLocked && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{
+					error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Data ekstrakurikuler tidak dapat diubah lagi.`,
+				},
+				{ status: 403 }
+			);
+		}
+
+		const semNum = parseInt(semester, 10) || 1;
+		const payloadSiswaIds = [...new Set(payload.map((p) => p?.siswa_id).filter(Boolean))];
 
 		// Ambil data mapel ekskul dan nilai guru mapel untuk memproteksi nilai & deskripsi asli
 		const [{ data: ekskulMapels }, { data: appSettingsRow }] = await Promise.all([
@@ -367,15 +341,25 @@ export async function POST(request) {
 			masterPresets = [];
 		}
 
-		// Hapus ekskul lama kelas ini di periode terkait untuk replace bersih
+		// Hapus ekskul lama kelas ini (dan siswa di payload yang mungkin baru pindah kelas) di periode terkait untuk replace bersih
 		const { error: delErr } = await supabase
 			.from('rapor_ekstrakurikuler')
 			.delete()
 			.eq('kelas_id', kelas_id)
-			.eq('semester', parseInt(semester, 10) || 1)
+			.eq('semester', semNum)
 			.eq('tahun_ajaran', tahun_ajaran);
 
 		if (delErr) throw delErr;
+
+		if (payloadSiswaIds.length > 0) {
+			const { error: delTransferErr } = await supabase
+				.from('rapor_ekstrakurikuler')
+				.delete()
+				.in('siswa_id', payloadSiswaIds)
+				.eq('semester', semNum)
+				.eq('tahun_ajaran', tahun_ajaran);
+			if (delTransferErr) throw delTransferErr;
+		}
 
 		// Kumpulkan baris baru dengan proteksi nilai & deskripsi
 		const rowsToInsert = [];
@@ -424,14 +408,20 @@ export async function POST(request) {
 					}
 				}
 
+				const cleanPredikat = String(predikat || '').trim();
+				const cleanKeterangan = String(keterangan || '').trim();
+				if (!cleanPredikat && !cleanKeterangan) {
+					return;
+				}
+
 				rowsToInsert.push({
 					siswa_id,
 					kelas_id,
 					semester: parseInt(semester, 10) || 1,
 					tahun_ajaran,
 					nama_ekskul: matchedMapel?.nama_resmi || nama,
-					predikat: predikat || '',
-					keterangan: keterangan || '',
+					predikat: cleanPredikat,
+					keterangan: cleanKeterangan,
 					updated_at: new Date().toISOString(),
 				});
 			});

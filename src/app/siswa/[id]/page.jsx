@@ -50,9 +50,12 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 		tempat_lahir: '',
 		tanggal_lahir: '',
 		agama: 'Islam',
+		status_dalam_keluarga: 'Anak Kandung',
 		anak_ke: '',
 		jumlah_saudara: '',
 		sekolah_asal: '',
+		diterima_di_kelas: '',
+		diterima_pada_tanggal: '',
 		alamat: '',
 		rt: '',
 		rw: '',
@@ -68,9 +71,13 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 		nama_ibu: '',
 		pendidikan_ibu: '',
 		pekerjaan_ibu: '',
+		alamat_orang_tua: '',
+		telepon_orang_tua: '',
 		nama_wali: '',
 		pendidikan_wali: '',
 		pekerjaan_wali: '',
+		alamat_wali: '',
+		telepon_wali: '',
 	});
 	const [loading, setLoading] = useState(false);
 
@@ -93,9 +100,12 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 				tempat_lahir: initialData.tempat_lahir || '',
 				tanggal_lahir: initialData.tanggal_lahir ? String(initialData.tanggal_lahir).substring(0, 10) : '',
 				agama: initialData.agama || 'Islam',
+				status_dalam_keluarga: initialData.status_dalam_keluarga || 'Anak Kandung',
 				anak_ke: initialData.anak_ke !== null && initialData.anak_ke !== undefined ? String(initialData.anak_ke) : '',
 				jumlah_saudara: initialData.jumlah_saudara !== null && initialData.jumlah_saudara !== undefined ? String(initialData.jumlah_saudara) : '',
 				sekolah_asal: initialData.sekolah_asal || '',
+				diterima_di_kelas: initialData.diterima_di_kelas || '',
+				diterima_pada_tanggal: initialData.diterima_pada_tanggal ? String(initialData.diterima_pada_tanggal).substring(0, 10) : '',
 				alamat: initialData.alamat || '',
 				rt: initialData.rt || '',
 				rw: initialData.rw || '',
@@ -111,9 +121,13 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 				nama_ibu: initialData.nama_ibu || '',
 				pendidikan_ibu: initialData.pendidikan_ibu || '',
 				pekerjaan_ibu: initialData.pekerjaan_ibu || '',
+				alamat_orang_tua: initialData.alamat_orang_tua || '',
+				telepon_orang_tua: initialData.telepon_orang_tua || '',
 				nama_wali: initialData.nama_wali || '',
 				pendidikan_wali: initialData.pendidikan_wali || '',
 				pekerjaan_wali: initialData.pekerjaan_wali || '',
+				alamat_wali: initialData.alamat_wali || '',
+				telepon_wali: initialData.telepon_wali || '',
 			});
 			setActiveTab('akademik');
 		}
@@ -332,7 +346,19 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 								</div>
 							</div>
 
-							<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+							<div className='grid grid-cols-1 sm:grid-cols-3 gap-4'>
+								<div>
+									<label className='block text-xs sm:text-sm font-black text-[#0D0D0D] uppercase tracking-widest mb-1.5'>
+										Status dlm Keluarga
+									</label>
+									<input
+										type='text'
+										className='w-full px-4 py-3 bg-white border-[3px] border-[#0D0D0D] font-bold text-[#0D0D0D] focus:outline-none focus:-translate-y-0.5 focus:shadow-[4px_4px_0px_0px_#0D0D0D] transition-all rounded-none'
+										value={formData.status_dalam_keluarga}
+										onChange={(e) => setFormData({ ...formData, status_dalam_keluarga: e.target.value })}
+										placeholder='Anak Kandung / Anak Tiri / Anak Angkat'
+									/>
+								</div>
 								<div>
 									<label className='block text-xs sm:text-sm font-black text-[#0D0D0D] uppercase tracking-widest mb-1.5'>
 										Anak Ke-berapa
@@ -372,6 +398,37 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 									onChange={(e) => setFormData({ ...formData, sekolah_asal: e.target.value })}
 									placeholder='Nama Sekolah SD/MI Asal'
 								/>
+							</div>
+
+							<div className='p-4 bg-emerald-50 border-[3px] border-[#0D0D0D] space-y-3'>
+								<p className='text-xs sm:text-sm font-black uppercase text-[#0D0D0D] tracking-widest'>
+									Diterima di Sekolah Ini (Rapor Biodata)
+								</p>
+								<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+									<div>
+										<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1.5'>
+											Diterima di Kelas
+										</label>
+										<input
+											type='text'
+											className='w-full px-4 py-3 bg-white border-[3px] border-[#0D0D0D] font-bold text-[#0D0D0D] focus:outline-none focus:-translate-y-0.5 focus:shadow-[4px_4px_0px_0px_#0D0D0D] transition-all rounded-none'
+											value={formData.diterima_di_kelas}
+											onChange={(e) => setFormData({ ...formData, diterima_di_kelas: e.target.value })}
+											placeholder='Contoh: VII.A atau VIII.B'
+										/>
+									</div>
+									<div>
+										<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1.5'>
+											Tanggal Diterima
+										</label>
+										<input
+											type='date'
+											className='w-full px-4 py-3 bg-white border-[3px] border-[#0D0D0D] font-bold text-[#0D0D0D] focus:outline-none focus:-translate-y-0.5 focus:shadow-[4px_4px_0px_0px_#0D0D0D] transition-all rounded-none'
+											value={formData.diterima_pada_tanggal}
+											onChange={(e) => setFormData({ ...formData, diterima_pada_tanggal: e.target.value })}
+										/>
+									</div>
+								</div>
 							</div>
 						</div>
 					)}
@@ -561,6 +618,35 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 								</div>
 							</div>
 
+							{/* Alamat & Kontak Orang Tua */}
+							<div className='p-3.5 bg-amber-50 border-[3px] border-[#0D0D0D] space-y-3'>
+								<h3 className='font-black text-sm text-[#0D0D0D] uppercase tracking-wider flex items-center gap-1.5'>
+									🏠 Alamat &amp; Telepon Orang Tua (Rapor Biodata)
+								</h3>
+								<div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
+									<div className='sm:col-span-2'>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase mb-1'>Alamat Orang Tua</label>
+										<input
+											type='text'
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-bold text-xs'
+											value={formData.alamat_orang_tua}
+											onChange={(e) => setFormData({ ...formData, alamat_orang_tua: e.target.value })}
+											placeholder='Kosongkan jika sama dengan alamat siswa'
+										/>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase mb-1'>No. Telepon Orang Tua</label>
+										<input
+											type='text'
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-bold text-xs'
+											value={formData.telepon_orang_tua}
+											onChange={(e) => setFormData({ ...formData, telepon_orang_tua: e.target.value })}
+											placeholder='08xxxxxxxxxx'
+										/>
+									</div>
+								</div>
+							</div>
+
 							{/* Wali */}
 							<div className='p-3.5 bg-emerald-50 border-[3px] border-[#0D0D0D] space-y-3'>
 								<h3 className='font-black text-sm text-[#0D0D0D] uppercase tracking-wider flex items-center gap-1.5'>
@@ -592,6 +678,28 @@ function ModalEditSiswa({ isOpen, onClose, onSubmit, kelasList, initialData }) {
 											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-bold text-xs'
 											value={formData.pekerjaan_wali}
 											onChange={(e) => setFormData({ ...formData, pekerjaan_wali: e.target.value })}
+										/>
+									</div>
+								</div>
+								<div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
+									<div className='sm:col-span-2'>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase mb-1'>Alamat Wali</label>
+										<input
+											type='text'
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-bold text-xs'
+											value={formData.alamat_wali}
+											onChange={(e) => setFormData({ ...formData, alamat_wali: e.target.value })}
+											placeholder='Alamat lengkap wali siswa'
+										/>
+									</div>
+									<div>
+										<label className='block text-[11px] font-black text-[#0D0D0D] uppercase mb-1'>No. Telepon Wali</label>
+										<input
+											type='text'
+											className='w-full px-3 py-2 bg-white border-[2px] border-[#0D0D0D] font-bold text-xs'
+											value={formData.telepon_wali}
+											onChange={(e) => setFormData({ ...formData, telepon_wali: e.target.value })}
+											placeholder='08xxxxxxxxxx'
 										/>
 									</div>
 								</div>
@@ -1157,14 +1265,30 @@ export default function SiswaPage() {
 									<p className='font-bold text-[#0D0D0D] mt-0.5'>{siswaData.agama || 'Islam'}</p>
 								</div>
 								<div className='p-3 bg-[#FFF5F0] border-[2px] border-[#0D0D0D]'>
-									<p className='font-black text-gray-500 uppercase text-[10px] tracking-wider'>Urutan Anak</p>
+									<p className='font-black text-gray-500 uppercase text-[10px] tracking-wider'>Status &amp; Urutan Anak</p>
 									<p className='font-bold text-[#0D0D0D] mt-0.5'>
-										Anak ke-{siswaData.anak_ke || '-'} dari {siswaData.jumlah_saudara !== null && siswaData.jumlah_saudara !== undefined ? siswaData.jumlah_saudara + 1 : '-'} bersaudara
+										{siswaData.status_dalam_keluarga || 'Anak Kandung'} · Anak ke-{siswaData.anak_ke || '-'} dari {siswaData.jumlah_saudara !== null && siswaData.jumlah_saudara !== undefined ? siswaData.jumlah_saudara + 1 : '-'} bersaudara
 									</p>
 								</div>
-								<div className='p-3 bg-[#FFF5F0] border-[2px] border-[#0D0D0D] sm:col-span-2 lg:col-span-3'>
+								<div className='p-3 bg-[#FFF5F0] border-[2px] border-[#0D0D0D]'>
 									<p className='font-black text-gray-500 uppercase text-[10px] tracking-wider'>Sekolah Asal (SD / MI)</p>
 									<p className='font-bold text-[#0D0D0D] mt-0.5'>{siswaData.sekolah_asal || '-'}</p>
+								</div>
+								<div className='p-3 bg-emerald-50 border-[2px] border-[#0D0D0D]'>
+									<p className='font-black text-emerald-900 uppercase text-[10px] tracking-wider'>Diterima di Kelas</p>
+									<p className='font-bold text-[#0D0D0D] mt-0.5'>{siswaData.diterima_di_kelas || '-'}</p>
+								</div>
+								<div className='p-3 bg-emerald-50 border-[2px] border-[#0D0D0D]'>
+									<p className='font-black text-emerald-900 uppercase text-[10px] tracking-wider'>Tanggal Diterima</p>
+									<p className='font-bold text-[#0D0D0D] mt-0.5'>
+										{siswaData.diterima_pada_tanggal
+											? new Date(siswaData.diterima_pada_tanggal).toLocaleDateString('id-ID', {
+													day: 'numeric',
+													month: 'long',
+													year: 'numeric',
+											  })
+											: '-'}
+									</p>
 								</div>
 							</div>
 						)}
@@ -1271,8 +1395,25 @@ export default function SiswaPage() {
 										</div>
 									</div>
 
+									{/* Alamat & Kontak Orang Tua */}
+									<div className='p-4 bg-amber-50 border-[3px] border-[#0D0D0D] space-y-2 md:col-span-2'>
+										<h4 className='font-black text-amber-950 uppercase text-sm border-b-2 border-[#0D0D0D] pb-1 flex items-center gap-1.5'>
+											🏠 Alamat &amp; Kontak Orang Tua
+										</h4>
+										<div className='grid grid-cols-1 sm:grid-cols-3 gap-2'>
+											<div className='sm:col-span-2'>
+												<p className='text-[10px] font-black uppercase text-gray-500'>Alamat Orang Tua</p>
+												<p className='font-bold text-[#0D0D0D]'>{siswaData.alamat_orang_tua || '-'}</p>
+											</div>
+											<div>
+												<p className='text-[10px] font-black uppercase text-gray-500'>Telepon Orang Tua</p>
+												<p className='font-bold text-[#0D0D0D]'>{siswaData.telepon_orang_tua || '-'}</p>
+											</div>
+										</div>
+									</div>
+
 									{/* Wali */}
-									{siswaData.nama_wali && (
+									{(siswaData.nama_wali || siswaData.alamat_wali || siswaData.telepon_wali) && (
 										<div className='p-4 bg-cyan-50 border-[3px] border-[#0D0D0D] space-y-2 md:col-span-2'>
 											<h4 className='font-black text-cyan-950 uppercase text-sm border-b-2 border-[#0D0D0D] pb-1 flex items-center gap-1.5'>
 												🤝 Data Wali
@@ -1280,7 +1421,7 @@ export default function SiswaPage() {
 											<div className='grid grid-cols-1 sm:grid-cols-3 gap-2'>
 												<div>
 													<p className='text-[10px] font-black uppercase text-gray-500'>Nama Wali</p>
-													<p className='font-bold text-[#0D0D0D]'>{siswaData.nama_wali}</p>
+													<p className='font-bold text-[#0D0D0D]'>{siswaData.nama_wali || '-'}</p>
 												</div>
 												<div>
 													<p className='text-[10px] font-black uppercase text-gray-500'>Pendidikan</p>
@@ -1289,6 +1430,16 @@ export default function SiswaPage() {
 												<div>
 													<p className='text-[10px] font-black uppercase text-gray-500'>Pekerjaan</p>
 													<p className='font-bold text-[#0D0D0D]'>{siswaData.pekerjaan_wali || '-'}</p>
+												</div>
+											</div>
+											<div className='grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-cyan-200'>
+												<div className='sm:col-span-2'>
+													<p className='text-[10px] font-black uppercase text-gray-500'>Alamat Wali</p>
+													<p className='font-bold text-[#0D0D0D]'>{siswaData.alamat_wali || '-'}</p>
+												</div>
+												<div>
+													<p className='text-[10px] font-black uppercase text-gray-500'>Telepon Wali</p>
+													<p className='font-bold text-[#0D0D0D]'>{siswaData.telepon_wali || '-'}</p>
 												</div>
 											</div>
 										</div>

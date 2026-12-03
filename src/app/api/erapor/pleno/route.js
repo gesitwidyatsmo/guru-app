@@ -1,38 +1,19 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { konversiPoinKeSikap } from '@/lib/poinUtils';
-import { DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman, fetchSiswaSafe } from '@/utils/erapor';
-
-async function getAuthInfo(request, supabase) {
-	const cookieStore = await cookies();
-	let role = request.headers.get('x-user-role') || cookieStore.get('user_role')?.value;
-	let userId = request.headers.get('x-user-id') || cookieStore.get('user_id')?.value;
-
-	if (!role || !userId) {
-		const { data: { user } } = await supabase.auth.getUser();
-		if (user) {
-			const { data: userProfile } = await supabaseAdmin
-				.from('users')
-				.select('id_user, role')
-				.eq('auth_id', user.id)
-				.maybeSingle();
-			if (userProfile) {
-				role = role || userProfile.role;
-				userId = userId || userProfile.id_user;
-			}
-		}
-	}
-
-	return { role, userId };
-}
+import { checkClassLock, DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
+import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess, verifyWaliKelasAccess } from '@/lib/eraporAuth';
+import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { searchParams } = new URL(request.url);
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporRole(auth);
+		if (authError) return authError;
 
+		const { searchParams } = new URL(request.url);
 		const kelasId = searchParams.get('kelas_id');
 		const tahunAjaran = searchParams.get('tahun_ajaran') || '2026/2027';
 
@@ -40,10 +21,10 @@ export async function GET(request) {
 			return NextResponse.json({ error: 'kelas_id wajib disertakan' }, { status: 400 });
 		}
 
-		// 1. Ambil data Kelas & Siswa
+		// 1. Ambil data Kelas & cek otorisasi Wali Kelas / Privileged
 		const { data: klsData, error: klsErr } = await supabase
 			.from('kelas')
-			.select('id, nama_kelas, tingkat')
+			.select('id, nama_kelas, tingkat, id_wali_kelas, wali_kelas')
 			.eq('id', kelasId)
 			.single();
 
@@ -51,8 +32,26 @@ export async function GET(request) {
 			return NextResponse.json({ error: 'Data kelas tidak ditemukan' }, { status: 404 });
 		}
 
-		const { data: siswaList, error: sErr } = await fetchSiswaSafe(supabase, {
+		const hasAccess = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId,
+			kelasRow: klsData,
+		});
+		if (!hasAccess) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Anda tidak memiliki hak akses pleno kenaikan kelas untuk rombel ini.' },
+				{ status: 403 }
+			);
+		}
+
+		const { data: siswaList, error: sErr } = await fetchStudentsForKelasPeriod(supabase, {
+			kelasId,
 			kelasNama: klsData.nama_kelas,
+			tahunAjaran,
+			semester: 2,
+			extraSemesters: [1],
 			columns: ['id', 'nama_lengkap', 'nis', 'nisn', 'kelas'],
 		});
 
@@ -61,29 +60,76 @@ export async function GET(request) {
 		}
 
 		const siswaIds = siswaList.map((s) => s.id);
-
 		const tingkatKelas = extractTingkatRoman(klsData.nama_kelas);
 		const defaultKKTP = DEFAULT_KKTP_BY_TINGKAT[tingkatKelas] || 75;
 
-		// 2. Ambil Nilai Semester 1 & 2 untuk tahun ajaran ini
-		const [nk1Res, nk2Res, abs1Res, abs2Res, mapelRes, kktpRes, savedPlenoRes] = await Promise.all([
-			supabase.from('rapor_nilai_kuantitatif').select('*').in('siswa_id', siswaIds).eq('semester', 1).eq('tahun_ajaran', tahunAjaran),
-			supabase.from('rapor_nilai_kuantitatif').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran),
-			supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 1).eq('tahun_ajaran', tahunAjaran),
-			supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran),
+		// 2. Ambil Nilai Sem 1 & 2, Presensi, Mapel, KKTP, Jadwal/KBM, Pleno DB & app_settings
+		const [
+			nk1Res,
+			nk2Res,
+			abs1Res,
+			abs2Res,
+			mapelRes,
+			kktpRes,
+			jadwalKlsRes,
+			plenoTableRes,
+			savedPlenoRes,
+			raporSetRes,
+		] = await Promise.all([
+			siswaIds.length > 0
+				? supabase.from('rapor_nilai_kuantitatif').select('*').in('siswa_id', siswaIds).eq('semester', 1).eq('tahun_ajaran', tahunAjaran)
+				: { data: [] },
+			siswaIds.length > 0
+				? supabase.from('rapor_nilai_kuantitatif').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran)
+				: { data: [] },
+			siswaIds.length > 0
+				? supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 1).eq('tahun_ajaran', tahunAjaran)
+				: { data: [] },
+			siswaIds.length > 0
+				? supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran)
+				: { data: [] },
 			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok').neq('kelompok', 'Ekskul').not('id', 'in', '("MP-ASW","MP-KHOT")'),
 			supabase.from('kurikulum_kktp').select('mapel_id, nilai_kktp, tahun_ajar_id, semester, updated_at').eq('tingkat_kelas', tingkatKelas),
+			fetchPeriodKbmAndJadwal(supabase, {
+				tahunAjar: tahunAjaran,
+				semesters: [1, 2],
+				kelas: klsData.nama_kelas,
+				selectFields: 'mapel, tahun_ajar, semester',
+			}),
+			siswaIds.length > 0
+				? supabase.from('rapor_pleno_kenaikan').select('*').in('siswa_id', siswaIds).eq('tahun_ajaran', tahunAjaran)
+				: { data: [] },
 			supabase.from('app_settings').select('value').eq('key', `rapor_pleno_${tahunAjaran}_${kelasId}`).maybeSingle(),
+			supabase.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle(),
 		]);
 
 		const nk1 = nk1Res.data || [];
 		const nk2 = nk2Res.data || [];
 		const abs1 = abs1Res.data || [];
 		const abs2 = abs2Res.data || [];
-		const mapelList = mapelRes.data || [];
-		const savedPlenoMap = savedPlenoRes?.data?.value || {};
+		const allMapels = mapelRes.data || [];
 
-		// Bangun peta KKTP per mapel (prioritas periode tahunAjaran terbaru, fallback ke entri terbaru)
+		const classMapelNames = new Set([
+			...(jadwalKlsRes.jadwalRows || []).map((j) => j.mapel).filter(Boolean),
+			...(jadwalKlsRes.kbmRows || []).map((k) => k.mapel).filter(Boolean),
+		]);
+		const gradedIds = new Set([...nk1.map((n) => n.mapel_id), ...nk2.map((n) => n.mapel_id)].filter(Boolean));
+
+		const mapelList = allMapels.filter((m) => {
+			if (classMapelNames.size === 0) return true;
+			return classMapelNames.has(m.mapel) || classMapelNames.has(m.nama_resmi) || gradedIds.has(m.id);
+		});
+		const expectedMapelCount = mapelList.length > 0 ? mapelList.length : allMapels.length;
+
+		// Gabungkan keputusan tersimpan: prioritaskan tabel rapor_pleno_kenaikan lalu app_settings
+		const savedPlenoMap = { ...(savedPlenoRes?.data?.value || {}) };
+		(plenoTableRes?.data || []).forEach((row) => {
+			savedPlenoMap[row.siswa_id] = {
+				keputusan: row.keputusan_pleno,
+				catatan: row.catatan_pleno || '',
+			};
+		});
+
 		const kktpByMapel = {};
 		const kktpRows = [...(kktpRes.data || [])].sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));
 		kktpRows.forEach((row) => {
@@ -97,20 +143,25 @@ export async function GET(request) {
 			}
 		});
 
-		// 3. Ambil Akumulasi Poin Pelanggaran / Prestasi Siswa
-		const { data: poinRows } = await supabase
-			.from('poin')
-			.select('siswa_id, tipe, poin')
-			.in('siswa_id', siswaIds);
-
+		// 3. Ambil Akumulasi Poin Pelanggaran / Prestasi Siswa KHUSUS periode tahun ajaran ini
 		const poinPerSiswa = {};
-		(poinRows || []).forEach((p) => {
-			if (!poinPerSiswa[p.siswa_id]) poinPerSiswa[p.siswa_id] = 0;
-			const val = parseInt(p.poin || 0, 10);
-			if (!Number.isNaN(val)) {
-				poinPerSiswa[p.siswa_id] += (p.tipe === 'positif' ? val : -val);
-			}
-		});
+		if (siswaIds.length > 0) {
+			const { data: poinRows } = await supabase
+				.from('poin')
+				.select('siswa_id, tipe, poin')
+				.in('siswa_id', siswaIds)
+				.eq('tahun_ajar', tahunAjaran);
+
+			(poinRows || []).forEach((p) => {
+				if (!poinPerSiswa[p.siswa_id]) poinPerSiswa[p.siswa_id] = 0;
+				const val = parseInt(p.poin || 0, 10);
+				if (!Number.isNaN(val)) {
+					poinPerSiswa[p.siswa_id] += p.tipe === 'positif' ? val : -val;
+				}
+			});
+		}
+
+		const batasMaksAlpa = Number(raporSetRes?.data?.value?.batas_maks_alpa) || 20;
 
 		// 4. Evaluasi 4 Kriteria Resmi untuk Setiap Siswa
 		const evaluasiList = siswaList.map((siswa) => {
@@ -122,6 +173,9 @@ export async function GET(request) {
 			// Kriteria 1: Nilai tidak tuntas <= 2
 			let mapelTidakTuntas = 0;
 			const rincianTidakTuntas = [];
+			const sem1MapelIds = new Set(sNk1.map((n) => n.mapel_id));
+			const sem2MapelIds = new Set(sNk2.map((n) => n.mapel_id));
+
 			mapelList.forEach((m) => {
 				const val1 = sNk1.find((n) => n.mapel_id === m.id)?.nilai_akhir;
 				const val2 = sNk2.find((n) => n.mapel_id === m.id)?.nilai_akhir;
@@ -144,36 +198,41 @@ export async function GET(request) {
 
 			const passKriteria1 = mapelTidakTuntas <= 2;
 
-			// Kriteria 2: Alpa <= 10% total hari belajar efektif (~20 hari per semester x 2 = ~40 minggu = ~200 hari -> 10% = 20 hari)
+			// Kriteria 2: Alpa <= batasMaksAlpa (default 20 hari / ~10% hari efektif tahunan)
 			const totalAlpa = (sAbs1.tanpa_keterangan ?? sAbs1.alpa ?? 0) + (sAbs2.tanpa_keterangan ?? sAbs2.alpa ?? 0);
-			const batasMaksAlpa = 20; // 10% dari ~200 hari belajar efektif tahunan
 			const passKriteria2 = totalAlpa <= batasMaksAlpa;
 
 			// Kriteria 3: Perilaku / Sikap Minimal B
 			const netPoin = poinPerSiswa[siswa.id] ?? 0;
 			const konversi = konversiPoinKeSikap(netPoin);
-			// Default sikap adalah B jika net poin normal (tidak pelanggaran berat)
 			let sikapFinal = konversi.predikat;
 			if (netPoin >= -49 && (sikapFinal === 'C' || sikapFinal === 'D')) {
-				sikapFinal = 'B'; // Toleransi sikap dasar sesuai standar Kurikulum Merdeka
+				sikapFinal = 'B';
 			}
 			const passKriteria3 = sikapFinal === 'A' || sikapFinal === 'B';
 
-			// Kriteria 4: Menyelesaikan seluruh program pembelajaran semester 1 dan 2
-			const passKriteria4 = sNk1.length > 0 && sNk2.length > 0;
+			// Kriteria 4: Menyelesaikan seluruh program pembelajaran semester 1 & 2 (seluruh mapel intrakurikuler terisi)
+			const sem1Count = mapelList.filter((m) => sem1MapelIds.has(m.id)).length;
+			const sem2Count = mapelList.filter((m) => sem2MapelIds.has(m.id)).length;
+			const passKriteria4 =
+				expectedMapelCount > 0 && sem1Count >= expectedMapelCount && sem2Count >= expectedMapelCount;
 
-			// Evaluasi Keseluruhan
 			const allPassed = passKriteria1 && passKriteria2 && passKriteria3 && passKriteria4;
 			const alasanGagal = [];
 			if (!passKriteria1) alasanGagal.push(`${mapelTidakTuntas} mapel di bawah KKTP: ${rincianTidakTuntas.join(', ')}`);
-			if (!passKriteria2) alasanGagal.push(`Alpa melebihi 10% (${totalAlpa} hari)`);
+			if (!passKriteria2) alasanGagal.push(`Alpa melebihi ${batasMaksAlpa} hari (${totalAlpa} hari)`);
 			if (!passKriteria3) alasanGagal.push(`Predikat sikap ${sikapFinal} (di bawah B)`);
-			if (!passKriteria4) alasanGagal.push(`Nilai belum lengkap di kedua semester`);
+			if (!passKriteria4) {
+				alasanGagal.push(`Kelengkapan mapel: Sem 1 (${sem1Count}/${expectedMapelCount}), Sem 2 (${sem2Count}/${expectedMapelCount})`);
+			}
 
-			// Rekomendasi Keputusan Default Berdasarkan Tingkat Kelas
-			const currentTingkat = klsData.tingkat || (klsData.nama_kelas.startsWith('VII') ? 7 : klsData.nama_kelas.startsWith('VIII') ? 8 : 9);
-			const defaultNextClass = currentTingkat === 7 ? 'Naik ke Kelas VIII' : currentTingkat === 8 ? 'Naik ke Kelas IX' : 'Lulus dari Satuan Pendidikan';
-
+			const tingkatNormalized = extractTingkatRoman(String(klsData.tingkat || klsData.nama_kelas || '')) || tingkatKelas;
+			const defaultNextClass =
+				tingkatNormalized === 'VII'
+					? 'Naik ke Kelas VIII'
+					: tingkatNormalized === 'VIII'
+					? 'Naik ke Kelas IX'
+					: 'Lulus dari Satuan Pendidikan';
 			const savedDecision = savedPlenoMap[siswa.id] || {};
 
 			return {
@@ -185,7 +244,12 @@ export async function GET(request) {
 					k1_mapel_tuntas: { pass: passKriteria1, tidak_tuntas_count: mapelTidakTuntas, rincian: rincianTidakTuntas },
 					k2_alpa: { pass: passKriteria2, total_alpa: totalAlpa, batas_maks: batasMaksAlpa },
 					k3_sikap: { pass: passKriteria3, predikat: sikapFinal, net_poin: netPoin },
-					k4_kelengkapan: { pass: passKriteria4, sem1_count: sNk1.length, sem2_count: sNk2.length },
+					k4_kelengkapan: {
+						pass: passKriteria4,
+						sem1_count: sem1Count,
+						sem2_count: sem2Count,
+						expected_count: expectedMapelCount,
+					},
 				},
 				status_rekomendasi: allPassed ? 'Memenuhi Syarat Kenaikan' : 'Perlu Pembahasan Pleno',
 				alasan_sistem: alasanGagal,
@@ -198,6 +262,7 @@ export async function GET(request) {
 		return NextResponse.json({
 			kelas: klsData,
 			tahun_ajaran: tahunAjaran,
+			expected_mapel_count: expectedMapelCount,
 			total_siswa: evaluasiList.length,
 			memenuhi_syarat_count: evaluasiList.filter((e) => e.status_rekomendasi === 'Memenuhi Syarat Kenaikan').length,
 			perlu_pembahasan_count: evaluasiList.filter((e) => e.status_rekomendasi !== 'Memenuhi Syarat Kenaikan').length,
@@ -212,43 +277,87 @@ export async function GET(request) {
 export async function POST(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
-		const { role, userId } = await getAuthInfo(request, supabase);
-
-		const isPrivileged =
-			role === 'Admin' || role === 'Kurikulum' || role === 'Kepala Sekolah' || role === 'Superadmin' || role === 'Guru';
-		if (!isPrivileged) {
-			return NextResponse.json({ error: 'Akses Ditolak.' }, { status: 403 });
-		}
+		const auth = await getERaporAuth(request, supabase);
+		const authError = requireERaporWriteAccess(auth);
+		if (authError) return authError;
 
 		const body = await request.json();
-		const { kelas_id, tahun_ajaran, decisions } = body;
+		const { kelas_id, tahun_ajaran, decisions, evaluations = {} } = body;
 
 		if (!kelas_id || !tahun_ajaran || !decisions) {
 			return NextResponse.json({ error: 'kelas_id, tahun_ajaran, dan decisions wajib diisi' }, { status: 400 });
 		}
 
-		// Simpan ke app_settings untuk persistensi instan
-		const key = `rapor_pleno_${tahun_ajaran}_${kelas_id}`;
-		await supabase.from('app_settings').upsert({
-			key,
-			value: decisions,
-			updated_at: new Date().toISOString(),
-		}, { onConflict: 'key' });
+		// Validasi ketat: hanya Admin/Kurikulum/Superadmin ATAU Wali Kelas rombel terkait (Kepsek read-only)
+		const hasAccess = await verifyWaliKelasAccess(supabase, {
+			userId: auth.userId,
+			role: auth.role,
+			userName: auth.userName,
+			kelasId: kelas_id,
+			forWrite: true,
+		});
+		if (!hasAccess) {
+			return NextResponse.json(
+				{ error: 'Akses Ditolak: Anda bukan Wali Kelas rombel ini atau Administrator.' },
+				{ status: 403 }
+			);
+		}
 
-		// Coba simpan ke rapor_pleno_kenaikan jika tabel ada
+		// Proteksi kunci rombel / kunci global pada Pleno Kenaikan Kelas
+		const semNum = parseInt(body.semester, 10) || 2;
+		const lockInfo = await checkClassLock(supabase, {
+			kelasId: kelas_id,
+			tahunAjaran: tahun_ajaran,
+			semester: semNum,
+		});
+		if (lockInfo.isLocked && !EDIT_PRIVILEGED_ROLES.has(auth.role)) {
+			return NextResponse.json(
+				{
+					error: `Akses Ditolak: Rombel ini telah dikunci (${lockInfo.lockedByName}). Keputusan pleno kenaikan kelas tidak dapat diubah lagi.`,
+				},
+				{ status: 403 }
+			);
+		}
+
+		const key = `rapor_pleno_${tahun_ajaran}_${kelas_id}`;
+		await supabase.from('app_settings').upsert(
+			{
+				key,
+				value: decisions,
+				updated_at: new Date().toISOString(),
+			},
+			{ onConflict: 'key' }
+		);
+
 		try {
-			for (const [siswaId, d] of Object.entries(decisions)) {
-				await supabase.from('rapor_pleno_kenaikan').upsert({
+			const rows = Object.entries(decisions).map(([siswaId, d]) => {
+				const meta = evaluations[siswaId] || d || {};
+				const rec = meta.status_rekomendasi || (d.status_rekomendasi_sistem) || null;
+				const alasan = Array.isArray(meta.alasan_sistem) ? meta.alasan_sistem.join('; ') : meta.alasan_sistem || '';
+				const sikap = meta.sikap_ki1 || meta.kriteria?.k3_sikap?.predikat || 'B';
+				return {
 					siswa_id: siswaId,
 					tahun_ajaran,
+					status_rekomendasi_sistem: rec
+						? String(rec).includes('Memenuhi')
+							? 'Memenuhi Syarat'
+							: 'Perlu Pembahasan'
+						: null,
+					alasan_sistem: alasan,
+					sikap_ki1: sikap,
+					sikap_ki2: meta.sikap_ki2 || sikap,
 					keputusan_pleno: d.keputusan,
 					catatan_pleno: d.catatan || '',
-					diputuskan_oleh: userId,
+					diputuskan_oleh: auth.userId,
 					updated_at: new Date().toISOString(),
-				}, { onConflict: 'siswa_id,tahun_ajaran' });
+				};
+			});
+
+			if (rows.length > 0) {
+				await supabase.from('rapor_pleno_kenaikan').upsert(rows, { onConflict: 'siswa_id,tahun_ajaran' });
 			}
 		} catch (e) {
-			// ignore
+			console.warn('rapor_pleno_kenaikan upsert warning:', e.message);
 		}
 
 		return NextResponse.json({ success: true, count: Object.keys(decisions).length });

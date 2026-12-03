@@ -445,8 +445,22 @@ export function calculateStudentGradesList({
 	convertConfig = { useConversion: false },
 	countMissingAsZero = true,
 }) {
+	const allTasks = [
+		...(assignments.harian || []),
+		...(assignments.sumatif || []),
+		...(assignments.uas || []),
+	];
+	const hasAnyTask = allTasks.length > 0;
+	const scoreLookup = buildTaskScoreLookup(allTasks);
+
 	return (siswaList || []).map((siswa) => {
 		const sid = siswa.siswa_id ?? siswa.id;
+		const sidStr = String(sid);
+		const hasAnyScore = allTasks.some((task) => {
+			const val = scoreLookup.get(String(task.id))?.get(sidStr);
+			return val !== undefined && val !== null;
+		});
+
 		const harian = calculateCategoryAverage(assignments.harian, sid, { countMissingAsZero });
 		const sumatif = calculateCategoryAverage(assignments.sumatif, sid, { countMissingAsZero });
 		const uas = calculateCategoryAverage(assignments.uas, sid, { countMissingAsZero });
@@ -459,7 +473,11 @@ export function calculateStudentGradesList({
 			calcMethod,
 		});
 
-		const finalConvert = calculateLinearConversion(finalOrig, convertConfig);
+		// Cegah siswa yang sama sekali belum memiliki nilai tugas terangkat ke nhMin (mis. 75) saat konversi aktif
+		const finalConvert =
+			convertConfig?.useConversion && !hasAnyScore
+				? 0
+				: calculateLinearConversion(finalOrig, convertConfig);
 
 		return {
 			...siswa,
@@ -468,6 +486,8 @@ export function calculateStudentGradesList({
 			uas,
 			finalOrig,
 			finalConvert,
+			hasAnyScore,
+			hasAnyTask,
 		};
 	});
 }

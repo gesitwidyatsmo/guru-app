@@ -154,38 +154,44 @@ export const isEkskulMapel = (mapelIdOrName = '', mapelObj = null) => {
 };
 
 // 3b. Pencocokan Ketat: Apakah Nama Suatu Kegiatan Ekskul Cocok dengan Suatu Mapel Spesifik
+function extractCandidates(val) {
+	if (!val) return [];
+	if (typeof val === 'string') {
+		const s = val.trim().toUpperCase();
+		return s ? [s] : [];
+	}
+	if (typeof val === 'object') {
+		return [val.id, val.mapel, val.nama_resmi, val.nama_ekskul, val.nama_kegiatan]
+			.map((v) => String(v || '').trim().toUpperCase())
+			.filter(Boolean);
+	}
+	return [];
+}
+
 export const isMatchingEkskulMapel = (activityNameOrId = '', mapelObjOrId = '') => {
-	const actStr = String(
-		(typeof activityNameOrId === 'object' && activityNameOrId !== null
-			? activityNameOrId.nama_ekskul || activityNameOrId.nama_kegiatan || activityNameOrId.id || activityNameOrId.mapel
-			: activityNameOrId) || ''
-	).trim().toUpperCase();
+	const actCandidates = extractCandidates(activityNameOrId);
+	const mapelCandidates = extractCandidates(mapelObjOrId);
 
-	const mapelStr = String(
-		(typeof mapelObjOrId === 'object' && mapelObjOrId !== null
-			? mapelObjOrId.id || mapelObjOrId.mapel || mapelObjOrId.nama_resmi
-			: mapelObjOrId) || ''
-	).trim().toUpperCase();
+	if (actCandidates.length === 0 || mapelCandidates.length === 0) return false;
 
-	if (!actStr || !mapelStr) return false;
+	// 1. Exact match antar kandidat (case-insensitive)
+	if (actCandidates.some((a) => mapelCandidates.includes(a))) return true;
 
-	// 1. Exact match (case-insensitive)
-	if (actStr === mapelStr) return true;
+	const actJoined = actCandidates.join(' | ');
+	const mapelJoined = mapelCandidates.join(' | ');
 
 	// 2. Aswaja Match
-	const isActAswaja = actStr === 'MP-ASW' || actStr.includes('ASWAJA') || actStr.includes('KE-NU-AN');
-	const isMapelAswaja = mapelStr === 'MP-ASW' || mapelStr.includes('ASWAJA') || mapelStr.includes('KE-NU-AN');
+	const isActAswaja = actCandidates.includes('MP-ASW') || actJoined.includes('ASWAJA') || actJoined.includes('KE-NU-AN');
+	const isMapelAswaja = mapelCandidates.includes('MP-ASW') || mapelJoined.includes('ASWAJA') || mapelJoined.includes('KE-NU-AN');
 	if (isActAswaja && isMapelAswaja) return true;
 
 	// 3. Khot Match
-	const isActKhot = actStr === 'MP-KHOT' || actStr.includes('KHOT') || actStr.includes('KHAT') || actStr.includes('KALIGRAFI');
-	const isMapelKhot = mapelStr === 'MP-KHOT' || mapelStr.includes('KHOT') || mapelStr.includes('KHAT') || mapelStr.includes('KALIGRAFI');
+	const isActKhot = actCandidates.includes('MP-KHOT') || actJoined.includes('KHOT') || actJoined.includes('KHAT') || actJoined.includes('KALIGRAFI');
+	const isMapelKhot = mapelCandidates.includes('MP-KHOT') || mapelJoined.includes('KHOT') || mapelJoined.includes('KHAT') || mapelJoined.includes('KALIGRAFI');
 	if (isActKhot && isMapelKhot) return true;
 
 	// 4. Pramuka Match
-	const isActPramuka = actStr.includes('PRAMUKA');
-	const isMapelPramuka = mapelStr.includes('PRAMUKA');
-	if (isActPramuka && isMapelPramuka) return true;
+	if (actJoined.includes('PRAMUKA') && mapelJoined.includes('PRAMUKA')) return true;
 
 	return false;
 };

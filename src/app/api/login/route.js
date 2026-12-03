@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getMaintenanceStatus } from '@/lib/maintenanceMode';
+import { SESSION_TOKEN_COOKIE, signSessionToken } from '@/lib/sessionToken';
 
 export async function POST(req) {
 	try {
@@ -82,6 +83,24 @@ export async function POST(req) {
 			path: '/',
 			maxAge: maxAge,
 		});
+
+		const signedToken = await signSessionToken(
+			{
+				id: userProfile.id_user,
+				role: userProfile.role,
+				nama_lengkap: userProfile.nama_lengkap,
+			},
+			{ maxAgeSeconds: maxAge }
+		);
+		if (signedToken) {
+			response.cookies.set(SESSION_TOKEN_COOKIE, signedToken, {
+				httpOnly: true,
+				secure: secureCookie,
+				sameSite: 'lax',
+				path: '/',
+				maxAge: maxAge,
+			});
+		}
 
 		// Set client-accessible cookies agar role, id & nama tersedia instan tanpa flash
 		response.cookies.set('user_id', userProfile.id_user, {
