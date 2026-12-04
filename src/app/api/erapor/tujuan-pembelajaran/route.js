@@ -9,7 +9,7 @@ import {
 	requireERaporRole,
 	requireERaporWriteAccess,
 } from '@/lib/eraporAuth';
-import { computeNextTpCode, fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
+import { computeNextTpCode, fetchPeriodKbmAndJadwal, fetchScopedRaporTp, isMissingColumnError } from '@/lib/eraporServerUtils';
 
 async function checkTeacherMapelTingkat(supabase, { userId, mapelId, tingkatNum, tahunAjar = '', semester = null }) {
 	const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
@@ -55,6 +55,37 @@ async function checkTeacherMapelTingkat(supabase, { userId, mapelId, tingkatNum,
 	return { ok: true, myMapelNames: [...myMapelNames], myTingkats: [...myTingkats] };
 }
 
+async function verifyTpOwnership(supabase, { id, userId, actionLabel }) {
+	const { data: existingTp, error: existingTpErr } = await supabase
+		.from('rapor_tp')
+		.select('id, id_user, mapel_id, tingkat')
+		.eq('id', id)
+		.maybeSingle();
+
+	if (existingTpErr && isMissingColumnError(existingTpErr, 'id_user')) {
+		return {
+			ok: false,
+			response: NextResponse.json(
+				{ error: 'Kolom kepemilikan TP (id_user) belum tersedia di database.' },
+				{ status: 500 }
+			),
+		};
+	}
+	if (existingTpErr) throw existingTpErr;
+
+	if (!existingTp || existingTp.id_user !== userId) {
+		return {
+			ok: false,
+			response: NextResponse.json(
+				{ error: `Akses Ditolak: Anda hanya dapat ${actionLabel} TP yang Anda buat sendiri.` },
+				{ status: 403 }
+			),
+		};
+	}
+
+	return { ok: true, existingTp };
+}
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
@@ -68,15 +99,13 @@ export async function GET(request) {
 		const tahunAjarParam = searchParams.get('tahun_ajaran') || searchParams.get('tahun_ajar') || '';
 		const semesterParam = searchParams.get('semester') ? parseInt(searchParams.get('semester'), 10) : null;
 
-		let query = supabase
-			.from('rapor_tp')
-			.select('*, mapel:mapel_id(id, mapel, nama_resmi)')
-			.order('tingkat', { ascending: true })
-			.order('created_at', { ascending: true });
-
 		let allowedPairs = null;
+		let myMapelIds = null;
+		let myTingkats = null;
+		let ownerUserId = null;
 
 		if (!PRIVILEGED_ROLES.has(auth.role)) {
+			ownerUserId = auth.userId;
 			const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
 				tahunAjar: tahunAjarParam,
 				semester: semesterParam,
@@ -85,7 +114,7 @@ export async function GET(request) {
 			});
 			const myCombined = [...kbmRows, ...jadwalRows];
 			const myMapelNames = [...new Set(myCombined.map((r) => r.mapel).filter(Boolean))];
-			const myTingkats = [...new Set(myCombined.map((r) => extractTingkat(r.kelas)).filter(Boolean))];
+			myTingkats = [...new Set(myCombined.map((r) => extractTingkat(r.kelas)).filter(Boolean))];
 
 			if (myMapelNames.length > 0 && myTingkats.length > 0) {
 				const { data: allMapels } = await supabase.from('mapel').select('id, mapel, nama_resmi');
@@ -106,42 +135,28 @@ export async function GET(request) {
 					}
 				});
 
-				const myMapelIds = [...new Set(myMapelNames.flatMap((nm) => nameToIds.get(nm) || []))];
+				myMapelIds = [...new Set(myMapelNames.flatMap((nm) => nameToIds.get(nm) || []))];
 				if (myMapelIds.length === 0) return NextResponse.json([]);
-				query = query.in('mapel_id', myMapelIds);
-
-				if (!tingkat || tingkat === 'all') {
-					query = query.in('tingkat', myTingkats);
+				if (mapelId && mapelId !== 'all' && !myMapelIds.includes(mapelId)) {
+					return NextResponse.json([]);
 				}
 			} else {
 				return NextResponse.json([]);
 			}
 		}
 
-		if (mapelId && mapelId !== 'all') {
-			query = query.eq('mapel_id', mapelId);
-		}
-
-		if (tingkat && tingkat !== 'all') {
-			query = query.eq('tingkat', parseInt(tingkat, 10));
-		}
-
-		let { data, error } = await query;
-
-		if (error && error.message?.includes('id_user')) {
-			let fallbackQuery = supabase
-				.from('rapor_tp')
-				.select('*, mapel:mapel_id(id, mapel, nama_resmi)')
-				.order('tingkat', { ascending: true })
-				.order('created_at', { ascending: true });
-
-			if (mapelId && mapelId !== 'all') fallbackQuery = fallbackQuery.eq('mapel_id', mapelId);
-			if (tingkat && tingkat !== 'all') fallbackQuery = fallbackQuery.eq('tingkat', parseInt(tingkat, 10));
-
-			const res = await fallbackQuery;
-			data = res.data;
-			error = res.error;
-		}
+		let { data, error } = await fetchScopedRaporTp(supabase, {
+			selectCols: '*, mapel:mapel_id(id, mapel, nama_resmi)',
+			mapelId,
+			mapelIds: myMapelIds,
+			tingkat,
+			tingkats: myTingkats,
+			ownerUserId,
+			orderBy: [
+				{ col: 'tingkat', ascending: true },
+				{ col: 'created_at', ascending: true },
+			],
+		});
 
 		if (error) throw error;
 
@@ -240,7 +255,7 @@ export async function POST(request) {
 			}));
 
 			let { data, error } = await supabase.from('rapor_tp').insert(rows).select();
-			if (error && error.message?.includes('id_user')) {
+			if (error && isMissingColumnError(error, 'id_user')) {
 				const fallbackRows = rows.map(({ id_user: _, ...rest }) => rest);
 				const res = await supabase.from('rapor_tp').insert(fallbackRows).select();
 				data = res.data;
@@ -265,11 +280,14 @@ export async function POST(request) {
 
 		let finalKodeTp = kode_tp?.trim();
 		if (!finalKodeTp || finalKodeTp === '-') {
-			const { data: existingTps } = await supabase
-				.from('rapor_tp')
-				.select('kode_tp')
-				.eq('mapel_id', mapel_id)
-				.eq('tingkat', tingkatNum);
+			const { data: existingTps, error: existingTpErr } = await fetchScopedRaporTp(supabase, {
+				selectCols: 'kode_tp, id_user',
+				fallbackSelectCols: 'kode_tp',
+				mapelId: mapel_id,
+				tingkat: tingkatNum,
+				ownerUserId: !EDIT_PRIVILEGED_ROLES.has(auth.role) ? auth.userId : null,
+			});
+			if (existingTpErr) throw existingTpErr;
 			finalKodeTp = computeNextTpCode(existingTps || []);
 		}
 
@@ -287,7 +305,7 @@ export async function POST(request) {
 			.select()
 			.single();
 
-		if (error && error.message?.includes('id_user')) {
+		if (error && isMissingColumnError(error, 'id_user')) {
 			const { id_user: _, ...fallbackPayload } = insertPayload;
 			const res = await supabase.from('rapor_tp').insert(fallbackPayload).select().single();
 			data = res.data;
@@ -333,27 +351,17 @@ export async function PUT(request) {
 		}
 
 		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
-			const { data: existingTp } = await supabase
-				.from('rapor_tp')
-				.select('id, id_user, mapel_id, tingkat')
-				.eq('id', id)
-				.maybeSingle();
-
-			const isCreator =
-				existingTp &&
-				(existingTp.id_user === auth.userId || (!existingTp.id_user && (auth.role === 'Guru' || auth.role === 'Wali Kelas')));
-
-			if (!isCreator) {
-				return NextResponse.json(
-					{ error: 'Akses Ditolak: Anda hanya dapat mengubah TP yang Anda buat sendiri.' },
-					{ status: 403 }
-				);
-			}
+			const ownership = await verifyTpOwnership(supabase, {
+				id,
+				userId: auth.userId,
+				actionLabel: 'mengubah',
+			});
+			if (!ownership.ok) return ownership.response;
 
 			const checkTarget = await checkTeacherMapelTingkat(supabase, {
 				userId: auth.userId,
-				mapelId: mapel_id || existingTp.mapel_id || null,
-				tingkatNum: tingkat ? parseInt(tingkat, 10) : existingTp.tingkat || null,
+				mapelId: mapel_id || ownership.existingTp.mapel_id || null,
+				tingkatNum: tingkat ? parseInt(tingkat, 10) : ownership.existingTp.tingkat || null,
 				tahunAjar: tahun_ajaran || tahun_ajar || null,
 				semester: semester || null,
 			});
@@ -409,33 +417,12 @@ export async function DELETE(request) {
 		}
 
 		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
-			const { data: existingTp } = await supabase
-				.from('rapor_tp')
-				.select('id, id_user, mapel_id, tingkat')
-				.eq('id', id)
-				.maybeSingle();
-
-			const isCreator =
-				existingTp &&
-				(existingTp.id_user === auth.userId || (!existingTp.id_user && (auth.role === 'Guru' || auth.role === 'Wali Kelas')));
-
-			if (!isCreator) {
-				return NextResponse.json(
-					{ error: 'Akses Ditolak: Anda hanya dapat menghapus TP yang Anda buat sendiri.' },
-					{ status: 403 }
-				);
-			}
-
-			if (!existingTp.id_user && existingTp.mapel_id && existingTp.tingkat) {
-				const checkTarget = await checkTeacherMapelTingkat(supabase, {
-					userId: auth.userId,
-					mapelId: existingTp.mapel_id,
-					tingkatNum: existingTp.tingkat,
-				});
-				if (!checkTarget.ok) {
-					return NextResponse.json({ error: checkTarget.error }, { status: 403 });
-				}
-			}
+			const ownership = await verifyTpOwnership(supabase, {
+				id,
+				userId: auth.userId,
+				actionLabel: 'menghapus',
+			});
+			if (!ownership.ok) return ownership.response;
 		}
 
 		const { error } = await supabase.from('rapor_tp').delete().eq('id', id);

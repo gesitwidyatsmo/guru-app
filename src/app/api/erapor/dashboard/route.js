@@ -3,7 +3,7 @@ import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
-import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
+import { fetchPeriodKbmAndJadwal, fetchScopedRaporTp, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
 import { extractTingkat } from '@/utils/erapor';
 
 export async function GET(request) {
@@ -314,10 +314,12 @@ export async function GET(request) {
 			tpCount = count || 0;
 		} else if (taughtTpPairKeys.size > 0) {
 			const taughtMapelIds = [...new Set([...taughtTpPairKeys].map((k) => k.split('::')[0]))];
-			const { data: tpRows } = await supabase
-				.from('rapor_tp')
-				.select('id, mapel_id, tingkat')
-				.in('mapel_id', taughtMapelIds);
+			const { data: tpRows } = await fetchScopedRaporTp(supabase, {
+				selectCols: 'id, mapel_id, tingkat, id_user',
+				fallbackSelectCols: 'id, mapel_id, tingkat',
+				mapelIds: taughtMapelIds,
+				ownerUserId: userId,
+			});
 			tpCount = (tpRows || []).filter((tp) => taughtTpPairKeys.has(`${tp.mapel_id}::${tp.tingkat}`)).length;
 		} else if (userId) {
 			const { count } = await supabase

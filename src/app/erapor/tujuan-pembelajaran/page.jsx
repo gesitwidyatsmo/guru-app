@@ -522,8 +522,7 @@ export default function TujuanPembelajaranPage() {
 							</thead>
 							<tbody className='divide-y-2 divide-black text-xs font-bold text-gray-900'>
 								{filteredList.map((tp, idx) => {
-									const isMyTp =
-										tp.id_user === userId || (!tp.id_user && userRole === 'Guru');
+									const isMyTp = Boolean(tp.id_user && tp.id_user === userId);
 									const canModifyTp = (isMyTp || isAdminOrKurikulum) && !isGlobalWriteLocked;
 									const pembuatNama =
 										tp.pembuat?.nama_lengkap ||

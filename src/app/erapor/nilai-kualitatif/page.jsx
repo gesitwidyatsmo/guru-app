@@ -804,13 +804,22 @@ export default function NilaiKualitatifPage() {
 										<th
 											key={tp.id}
 											className='p-2.5 w-24 text-center border-r-2 border-black group relative'
-											title={tp.deskripsi}>
+											title={
+												tp.pembuat?.nama_lengkap
+													? `${tp.deskripsi} (Pembuat: ${tp.pembuat.nama_lengkap})`
+													: tp.deskripsi
+											}>
 											<div className='text-[11px] font-black'>
 												{tp.kode_tp && tp.kode_tp !== '-' ? tp.kode_tp : `TP ${tpIdx + 1}`}
 											</div>
 											<div className='text-[9px] font-normal normal-case truncate max-w-[90px] mx-auto text-gray-700'>
 												{tp.deskripsi}
 											</div>
+											{tp.pembuat?.nama_lengkap && (
+												<div className='text-[8px] font-bold normal-case truncate max-w-[90px] mx-auto text-indigo-700'>
+													{tp.pembuat.nama_lengkap}
+												</div>
+											)}
 										</th>
 									))}
 									<th className='p-3.5 min-w-[280px] border-r-2 border-black'>

@@ -593,3 +593,78 @@ export async function validateStudentIdsBelongToKelas(
 		allowedSet,
 	};
 }
+
+/**
+ * Mengambil data `rapor_tp` dengan isolasi opsional per guru pembuat (`id_user`)
+ * serta fallback aman bila kolom `id_user` belum dimigrasi di database.
+ */
+export async function fetchScopedRaporTp(
+	db,
+	{
+		selectCols = '*',
+		fallbackSelectCols = '',
+		mapelId = null,
+		mapelIds = null,
+		tingkat = null,
+		tingkats = null,
+		ownerUserId = null,
+		orderBy = [],
+	} = {}
+) {
+	const buildQuery = (cols, withOwnerFilter) => {
+		let q = db.from('rapor_tp').select(cols);
+		if (mapelId && mapelId !== 'all') {
+			q = q.eq('mapel_id', mapelId);
+		} else if (Array.isArray(mapelIds) && mapelIds.length > 0) {
+			q = q.in('mapel_id', mapelIds);
+		}
+
+		if (tingkat !== null && tingkat !== undefined && tingkat !== '' && tingkat !== 'all') {
+			const parsedTingkat = parseInt(tingkat, 10);
+			if (!Number.isNaN(parsedTingkat)) {
+				q = q.eq('tingkat', parsedTingkat);
+			}
+		} else if (Array.isArray(tingkats) && tingkats.length > 0) {
+			q = q.in('tingkat', tingkats);
+		}
+
+		if (withOwnerFilter && ownerUserId) {
+			q = q.eq('id_user', ownerUserId);
+		}
+
+		(orderBy || []).forEach(({ col, ascending = true }) => {
+			q = q.order(col, { ascending });
+		});
+
+		return q;
+	};
+
+	let { data, error } = await buildQuery(selectCols, Boolean(ownerUserId));
+	let usedMissingIdUserFallback = false;
+
+	if (error && isMissingColumnError(error, 'id_user')) {
+		usedMissingIdUserFallback = true;
+		const fbCols = fallbackSelectCols || selectCols;
+		const res = await buildQuery(fbCols, false);
+		data = res.data;
+		error = res.error;
+	}
+
+	if (error) {
+		return { data: null, error, usedMissingIdUserFallback };
+	}
+
+	let rows = Array.isArray(data) ? data : [];
+	const selectsOwner = selectCols
+		.split(',')
+		.some((part) => {
+			const token = part.trim();
+			return token === '*' || token === 'id_user';
+		});
+
+	if (ownerUserId && !usedMissingIdUserFallback && selectsOwner) {
+		rows = rows.filter((row) => row?.id_user === ownerUserId);
+	}
+
+	return { data: rows, error: null, usedMissingIdUserFallback };
+}

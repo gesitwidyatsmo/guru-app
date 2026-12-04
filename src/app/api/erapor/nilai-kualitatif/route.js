@@ -16,7 +16,7 @@ import {
 	requireERaporWriteAccess,
 	verifyTeacherMapelKelasAccess,
 } from '@/lib/eraporAuth';
-import { validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
+import { fetchScopedRaporTp, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
 export async function GET(request) {
 	try {
@@ -70,14 +70,34 @@ export async function GET(request) {
 		});
 		if (siswaErr) throw siswaErr;
 
-		// 4. Ambil Tujuan Pembelajaran (TP) untuk mapel dan tingkat ini (mendukung TP Kurikulum & tim guru mapel)
-		const { data: tpList, error: tpErr } = await supabase
-			.from('rapor_tp')
-			.select('id, kode_tp, deskripsi, tingkat')
-			.eq('mapel_id', mapelId)
-			.eq('tingkat', tingkat)
-			.order('created_at', { ascending: true });
+		// 4. Ambil Tujuan Pembelajaran (TP) untuk mapel dan tingkat ini
+		// Untuk Guru/Wali Kelas, batasi ketat hanya TP yang dibuat sendiri oleh guru bersangkutan
+		const { data: rawTpList, error: tpErr } = await fetchScopedRaporTp(supabase, {
+			selectCols: 'id, kode_tp, deskripsi, tingkat, id_user',
+			fallbackSelectCols: 'id, kode_tp, deskripsi, tingkat',
+			mapelId,
+			tingkat,
+			ownerUserId: !PRIVILEGED_ROLES.has(auth.role) ? auth.userId : null,
+			orderBy: [{ col: 'created_at', ascending: true }],
+		});
 		if (tpErr) throw tpErr;
+
+		let tpList = rawTpList || [];
+		if (PRIVILEGED_ROLES.has(auth.role) && tpList.length > 0) {
+			const tpUserIds = [...new Set(tpList.map((tp) => tp.id_user).filter(Boolean))];
+			let userMap = {};
+			if (tpUserIds.length > 0) {
+				const { data: usersData } = await supabase
+					.from('users')
+					.select('id_user, nama_lengkap, username')
+					.in('id_user', tpUserIds);
+				userMap = Object.fromEntries((usersData || []).map((u) => [u.id_user, u]));
+			}
+			tpList = tpList.map((tp) => ({
+				...tp,
+				pembuat: tp.id_user ? userMap[tp.id_user] || null : null,
+			}));
+		}
 
 		const siswaIds = (siswaList || []).map((s) => s.id);
 		const tpIds = (tpList || []).map((tp) => tp.id);
@@ -253,11 +273,15 @@ export async function POST(request) {
 		}
 
 		// Ambil daftar TP sah untuk (mapel_id, tingkat) agar tidak dapat memodifikasi TP mapel/tingkat lain
-		const { data: validTpList } = await supabase
-			.from('rapor_tp')
-			.select('id')
-			.eq('mapel_id', mapel_id)
-			.eq('tingkat', tingkat);
+		// Untuk Guru/Wali Kelas, batasi ketat hanya TP yang dibuat sendiri oleh guru bersangkutan
+		const { data: validTpList, error: validTpErr } = await fetchScopedRaporTp(supabase, {
+			selectCols: 'id, id_user',
+			fallbackSelectCols: 'id',
+			mapelId: mapel_id,
+			tingkat,
+			ownerUserId: !EDIT_PRIVILEGED_ROLES.has(auth.role) ? auth.userId : null,
+		});
+		if (validTpErr) throw validTpErr;
 		const validTpIds = (validTpList || []).map((t) => String(t.id));
 		const validTpSet = new Set(validTpIds);
 

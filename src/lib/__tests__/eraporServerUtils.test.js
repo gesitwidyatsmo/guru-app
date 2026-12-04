@@ -5,6 +5,7 @@ import {
 	computeStudentAggregate,
 	computeTotalAndAverage,
 	fetchPeriodKbmAndJadwal,
+	fetchScopedRaporTp,
 	fetchStudentsForKelasPeriod,
 	persistKuantitatifGrades,
 	resolveSemesterDateRange,
@@ -357,6 +358,83 @@ describe('eraporServerUtils', () => {
 			expect(res.isArchive).toBe(true);
 			expect(res.data).toEqual([{ id: 's-arch-1', nama_lengkap: 'Alumni VII.A' }]);
 			expect(siswaQueries[0].ins).toContainEqual(['id', ['s-arch-1']]);
+		});
+	});
+
+	describe('fetchScopedRaporTp', () => {
+		it('mengisolasi hasil rapor_tp ketat berdasarkan ownerUserId dan fallback jika kolom id_user belum ada', async () => {
+			const queries = [];
+			const rows = [
+				{ id: 'tp-a1', mapel_id: 'MP-IPS', tingkat: 9, id_user: 'guru-a', deskripsi: 'TP A' },
+				{ id: 'tp-b1', mapel_id: 'MP-IPS', tingkat: 9, id_user: 'guru-b', deskripsi: 'TP B' },
+				{ id: 'tp-null', mapel_id: 'MP-IPS', tingkat: 9, id_user: null, deskripsi: 'TP Legacy' },
+			];
+
+			const makeDb = (missingIdUser = false) => ({
+				from: jest.fn(() => {
+					const st = { cols: '', eqs: [], ins: [] };
+					const chain = {
+						select: (cols) => {
+							st.cols = cols;
+							return chain;
+						},
+						eq: (c, v) => {
+							st.eqs.push([c, v]);
+							return chain;
+						},
+						in: (c, v) => {
+							st.ins.push([c, v]);
+							return chain;
+						},
+						order: () => chain,
+						then: (resolve, reject) => {
+							queries.push(st);
+							if (missingIdUser && (st.cols.includes('id_user') || st.eqs.some(([c]) => c === 'id_user'))) {
+								return Promise.resolve({
+									data: null,
+									error: { code: '42703', message: 'column rapor_tp.id_user does not exist' },
+								}).then(resolve, reject);
+							}
+							let out = [...rows];
+							st.eqs.forEach(([c, v]) => {
+								out = out.filter((r) => r[c] === v);
+							});
+							return Promise.resolve({ data: out, error: null }).then(resolve, reject);
+						},
+					};
+					return chain;
+				}),
+			});
+
+			const scopedB = await fetchScopedRaporTp(makeDb(false), {
+				selectCols: 'id, deskripsi, id_user',
+				fallbackSelectCols: 'id, deskripsi',
+				mapelId: 'MP-IPS',
+				tingkat: 9,
+				ownerUserId: 'guru-b',
+			});
+			expect(scopedB.error).toBeNull();
+			expect(scopedB.usedMissingIdUserFallback).toBe(false);
+			expect(scopedB.data.map((r) => r.id)).toEqual(['tp-b1']);
+
+			const allAdmin = await fetchScopedRaporTp(makeDb(false), {
+				selectCols: 'id, deskripsi, id_user',
+				mapelId: 'MP-IPS',
+				tingkat: 9,
+				ownerUserId: null,
+			});
+			expect(allAdmin.data.map((r) => r.id)).toEqual(['tp-a1', 'tp-b1', 'tp-null']);
+
+			const fallbackRes = await fetchScopedRaporTp(makeDb(true), {
+				selectCols: 'id, deskripsi, id_user',
+				fallbackSelectCols: 'id, deskripsi',
+				mapelId: 'MP-IPS',
+				tingkat: 9,
+				ownerUserId: 'guru-b',
+			});
+			expect(fallbackRes.usedMissingIdUserFallback).toBe(true);
+			expect(fallbackRes.data).toHaveLength(3);
+			expect(queries[queries.length - 1].cols).toBe('id, deskripsi');
 		});
 	});
 });
