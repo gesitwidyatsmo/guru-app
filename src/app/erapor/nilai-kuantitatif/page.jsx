@@ -232,7 +232,7 @@ export default function NilaiKuantitatifPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/nilai-kuantitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				const studentData = json.students || [];

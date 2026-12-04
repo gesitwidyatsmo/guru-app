@@ -133,7 +133,7 @@ export default function EkstrakurikulerPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/ekstrakurikuler?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setStudents(json.students || []);

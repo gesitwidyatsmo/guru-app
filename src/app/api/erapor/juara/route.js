@@ -20,6 +20,8 @@ function detectTingkat(namaKelas = '') {
 	return 'Lainnya';
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());

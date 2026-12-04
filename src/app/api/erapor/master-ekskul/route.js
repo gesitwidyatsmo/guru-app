@@ -14,6 +14,8 @@ const DEFAULT_EKSKUL = [
 	{ id: 6, nama_ekskul: 'Seni Baca Al-Qur\'an (Tilawah)', kategori: 'Pilihan', deskripsi_standar: 'Mampu melantunkan ayat suci Al-Qur\'an dengan kaidah tajwid dan nagham yang indah.', urutan: 6, is_aktif: true, tingkat: [7, 8, 9] },
 ];
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());

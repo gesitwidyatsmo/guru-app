@@ -46,9 +46,9 @@ export default function ERaporJuaraPage() {
 		try {
 			setLoading(true);
 			const [resJuara, pProfile, resEraporSettings] = await Promise.all([
-				fetch(`/api/erapor/juara?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`),
+				fetch(`/api/erapor/juara?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`, { cache: 'no-store' }),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
-				fetch(`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`).catch(() => null),
+				fetch(`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`, { cache: 'no-store' }).catch(() => null),
 			]);
 
 			const eraporSettings = resEraporSettings && resEraporSettings.ok ? await resEraporSettings.json().catch(() => ({})) : {};

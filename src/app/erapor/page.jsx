@@ -43,7 +43,7 @@ export default function ERaporDashboard() {
 				const params = new URLSearchParams();
 				if (selectedTahunAjar) params.set('tahun_ajaran', selectedTahunAjar);
 				if (selectedSemester) params.set('semester', String(selectedSemester));
-				const resStats = await fetch(`/api/erapor/dashboard?${params.toString()}`);
+				const resStats = await fetch(`/api/erapor/dashboard?${params.toString()}`, { cache: 'no-store' });
 				if (resStats.ok) {
 					const dataS = await resStats.json();
 					setStats(dataS);

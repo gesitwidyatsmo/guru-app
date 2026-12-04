@@ -18,6 +18,8 @@ import {
 	isMatchingEkskulMapel,
 } from '@/lib/eraporEkskulUtils';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
@@ -548,36 +550,43 @@ export async function GET(request) {
 			};
 		});
 
-		return NextResponse.json({
-			total_siswa: students.length,
-			students,
-			data: students,
-			sekolah: {
-				nama_sekolah: namaSekolah,
-				npsn: profil.npsn || '69953165',
-				nis_nss_nds: profil.nis_nss_nds || setRapor.nis_nss_nds || '-',
-				alamat: alamatSekolah,
-				kelurahan_desa: profil.kelurahan_desa || 'Kuala Gading',
-				kecamatan: profil.kecamatan || 'Batang Cenaku',
-				kota_kabupaten: profil.kota_kabupaten || 'Indragiri Hulu',
-				provinsi: profil.provinsi || 'Riau',
-				website: profil.website || 'www.tebuireng4.com',
-				email: profil.email || 'tebuireng4_alishlah@yahoo.com',
-				telepon: profil.telepon || '082131028161',
-				kementerian: resolveRaporCoverMinistry(profil),
-				kementerian_rapor: resolveRaporCoverMinistry(profil),
-				yayasan: profil.kementerian || '',
-				tempat_rapor: tempatRapor,
-				tanggal_rapor: tanggalRapor,
-				is_titimangsa_official: isTitimangsaOfficial,
-				nama_kepsek: kepsekNama,
-				kepsek: kepsekNama,
-				nip_kepsek: kepsekNip,
-				logo_kiri: profil.logo_kiri || '',
-				logo_kanan: profil.logo_kanan || '',
+		return NextResponse.json(
+			{
+				total_siswa: students.length,
+				students,
+				data: students,
+				sekolah: {
+					nama_sekolah: namaSekolah,
+					npsn: profil.npsn || '69953165',
+					nis_nss_nds: profil.nis_nss_nds || setRapor.nis_nss_nds || '-',
+					alamat: alamatSekolah,
+					kelurahan_desa: profil.kelurahan_desa || 'Kuala Gading',
+					kecamatan: profil.kecamatan || 'Batang Cenaku',
+					kota_kabupaten: profil.kota_kabupaten || 'Indragiri Hulu',
+					provinsi: profil.provinsi || 'Riau',
+					website: profil.website || 'www.tebuireng4.com',
+					email: profil.email || 'tebuireng4_alishlah@yahoo.com',
+					telepon: profil.telepon || '082131028161',
+					kementerian: resolveRaporCoverMinistry(profil),
+					kementerian_rapor: resolveRaporCoverMinistry(profil),
+					yayasan: profil.kementerian || '',
+					tempat_rapor: tempatRapor,
+					tanggal_rapor: tanggalRapor,
+					is_titimangsa_official: isTitimangsaOfficial,
+					nama_kepsek: kepsekNama,
+					kepsek: kepsekNama,
+					nip_kepsek: kepsekNip,
+					logo_kiri: profil.logo_kiri || '',
+					logo_kanan: profil.logo_kanan || '',
+				},
+				semester_label: semester === 1 ? '1 (Ganjil)' : '2 (Genap)',
 			},
-			semester_label: semester === 1 ? '1 (Ganjil)' : '2 (Genap)',
-		});
+			{
+				headers: {
+					'Cache-Control': 'no-store, no-cache, must-revalidate',
+				},
+			}
+		);
 	} catch (error) {
 		console.error('Error GET rapor_cetak:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });

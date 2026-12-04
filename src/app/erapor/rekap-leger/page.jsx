@@ -141,7 +141,8 @@ export default function RekapLegerPage() {
 		async function loadPeriodSettings() {
 			try {
 				const res = await fetch(
-					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`,
+					{ cache: 'no-store' }
 				);
 				if (!res.ok || cancelled) return;
 				const eraporSettings = await res.json().catch(() => ({}));
@@ -168,7 +169,7 @@ export default function RekapLegerPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/leger?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setLegerData(json);
@@ -188,7 +189,8 @@ export default function RekapLegerPage() {
 		if (!selectedKelasId) return;
 		try {
 			const res = await fetch(
-				`/api/erapor/lock-kelas?kelas_id=${selectedKelasId}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+				`/api/erapor/lock-kelas?kelas_id=${selectedKelasId}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`,
+				{ cache: 'no-store' }
 			);
 			if (res.ok) {
 				const data = await res.json();

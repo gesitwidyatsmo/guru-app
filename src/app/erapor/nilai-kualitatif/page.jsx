@@ -30,6 +30,19 @@ import {
 	getPlaceholderNarasiEkskul,
 } from '@/lib/eraporEkskulUtils';
 
+function resolveAutoCapaianDeskripsi(tpList, tpScores, descTertinggi, descTerendah, isEkskul) {
+	const hasScore = Object.values(tpScores || {}).some((v) => v !== '' && v !== null && v !== undefined);
+	if (isEkskul || descTertinggi || descTerendah || !tpList?.length || !hasScore) {
+		return { deskripsi_tertinggi: descTertinggi || '', deskripsi_terendah: descTerendah || '', updated: false };
+	}
+	const generated = generateCapaianDeskripsi(tpList, tpScores || {});
+	return {
+		deskripsi_tertinggi: generated.deskripsi_tertinggi,
+		deskripsi_terendah: generated.deskripsi_terendah,
+		updated: Boolean(generated.deskripsi_tertinggi || generated.deskripsi_terendah),
+	};
+}
+
 export default function NilaiKualitatifPage() {
 	const { userRole } = useERaporAuth();
 	const { tahunAjar, semester: academicSemester } = useAcademic();
@@ -157,7 +170,7 @@ export default function NilaiKualitatifPage() {
 	}, [mapelList, allKelasList]);
 
 	// Fetch data penilaian
-	const fetchKualitatifData = useCallback(async () => {
+	const fetchKualitatifData = useCallback(async (showLoading = true) => {
 		if (!selectedKelasId || !selectedMapelId) {
 			setStudents([]);
 			setTps([]);
@@ -174,9 +187,9 @@ export default function NilaiKualitatifPage() {
 			}
 		}
 		try {
-			setLoading(true);
+			if (showLoading) setLoading(true);
 			const url = `/api/erapor/nilai-kualitatif?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				const studentList = json.students || [];
@@ -201,14 +214,19 @@ export default function NilaiKualitatifPage() {
 				const isEks = isEkskulMapel(selectedMapelId, selectedMapelObj);
 				studentList.forEach((s) => {
 					let descTertinggi = s.deskripsi_tertinggi || '';
+					let descTerendah = s.deskripsi_terendah || '';
 					if (isEks && !descTertinggi && s.nilai_kuantitatif !== null && s.nilai_kuantitatif !== undefined && s.nilai_kuantitatif !== '') {
 						const pred = getPredikatFromNilai(Number(s.nilai_kuantitatif));
 						descTertinggi = getDefaultNarasiEkskul(selectedMapelObj || selectedMapelId, pred);
+					} else {
+						const resolved = resolveAutoCapaianDeskripsi(tpList, s.tp_scores, descTertinggi, descTerendah, isEks);
+						descTertinggi = resolved.deskripsi_tertinggi;
+						descTerendah = resolved.deskripsi_terendah;
 					}
 					initGrades[s.siswa_id] = {
 						tp_scores: { ...s.tp_scores },
 						deskripsi_tertinggi: descTertinggi,
-						deskripsi_terendah: s.deskripsi_terendah || '',
+						deskripsi_terendah: descTerendah,
 					};
 				});
 				setGrades(initGrades);
@@ -225,7 +243,7 @@ export default function NilaiKualitatifPage() {
 		} catch (err) {
 			console.error('Error fetching kualitatif data:', err);
 		} finally {
-			setLoading(false);
+			if (showLoading) setLoading(false);
 		}
 	}, [selectedKelasId, selectedMapelId, semester, tahunAjaran, mapelList, allKelasList, selectedMapelObj]);
 
@@ -299,12 +317,38 @@ export default function NilaiKualitatifPage() {
 
 		try {
 			setSaving(true);
-			const payload = students.map((s) => ({
-				siswa_id: s.siswa_id,
-				tp_scores: grades[s.siswa_id]?.tp_scores || {},
-				deskripsi_tertinggi: grades[s.siswa_id]?.deskripsi_tertinggi || '',
-				deskripsi_terendah: grades[s.siswa_id]?.deskripsi_terendah || '',
-			}));
+			const autoPatched = {};
+			const payload = students.map((s) => {
+				const current = grades[s.siswa_id] || { tp_scores: {}, deskripsi_tertinggi: '', deskripsi_terendah: '' };
+				const tpScores = current.tp_scores || {};
+				const resolved = resolveAutoCapaianDeskripsi(
+					tps,
+					tpScores,
+					current.deskripsi_tertinggi || '',
+					current.deskripsi_terendah || '',
+					isEkskulMode
+				);
+
+				if (resolved.updated) {
+					autoPatched[s.siswa_id] = {
+						...current,
+						tp_scores: tpScores,
+						deskripsi_tertinggi: resolved.deskripsi_tertinggi,
+						deskripsi_terendah: resolved.deskripsi_terendah,
+					};
+				}
+
+				return {
+					siswa_id: s.siswa_id,
+					tp_scores: tpScores,
+					deskripsi_tertinggi: resolved.deskripsi_tertinggi,
+					deskripsi_terendah: resolved.deskripsi_terendah,
+				};
+			});
+
+			if (Object.keys(autoPatched).length > 0) {
+				setGrades((prev) => ({ ...prev, ...autoPatched }));
+			}
 
 			const res = await fetch('/api/erapor/nilai-kualitatif', {
 				method: 'POST',
@@ -321,6 +365,7 @@ export default function NilaiKualitatifPage() {
 			const json = await res.json();
 			if (!res.ok) throw new Error(json.error || 'Gagal menyimpan penilaian');
 
+			await fetchKualitatifData(false);
 			Swal.fire({
 				icon: 'success',
 				title: 'Tersimpan',
@@ -328,7 +373,6 @@ export default function NilaiKualitatifPage() {
 				timer: 1500,
 				showConfirmButton: false,
 			});
-			fetchKualitatifData();
 		} catch (err) {
 			Swal.fire({ icon: 'error', title: 'Gagal', text: err.message });
 		} finally {

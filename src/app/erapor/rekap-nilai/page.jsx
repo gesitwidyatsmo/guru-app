@@ -318,7 +318,7 @@ export default function RekapNilaiPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/rekap-nilai?kelas_id=${selectedKelasId}&mapel_id=${selectedMapelId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setStudents(json.students || []);

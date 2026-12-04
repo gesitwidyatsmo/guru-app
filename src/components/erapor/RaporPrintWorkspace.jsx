@@ -65,12 +65,12 @@ export default function RaporPrintWorkspace({
 			try {
 				let listK = [];
 				if (isKurikulumMode) {
-					const resKelas = await fetch('/api/kelas?all=true');
+					const resKelas = await fetch('/api/kelas?all=true', { cache: 'no-store' });
 					if (resKelas.ok) listK = (await resKelas.json()) || [];
 				} else {
 					const [resKelas, resMyClass] = await Promise.all([
-						fetch('/api/kelas?only_wali=true'),
-						fetch('/api/wali-kelas/my-class').catch(() => null),
+						fetch('/api/kelas?only_wali=true', { cache: 'no-store' }),
+						fetch('/api/wali-kelas/my-class', { cache: 'no-store' }).catch(() => null),
 					]);
 					if (resKelas.ok) listK = (await resKelas.json()) || [];
 					if (listK.length === 0 && resMyClass && resMyClass.ok) {
@@ -98,7 +98,7 @@ export default function RaporPrintWorkspace({
 			setLoading(true);
 			setErrorMsg('');
 			const url = `/api/erapor/cetak?kelas_id=${encodeURIComponent(selectedKelasId)}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setBundleData(json);

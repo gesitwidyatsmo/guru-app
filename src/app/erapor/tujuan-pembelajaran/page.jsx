@@ -138,7 +138,7 @@ export default function TujuanPembelajaranPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/tujuan-pembelajaran?mapel_id=${filterMapel}&tingkat=${filterTingkat}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const data = await res.json();
 				setTpList(data || []);

@@ -6,6 +6,8 @@ import { checkClassLock, DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess, verifyWaliKelasAccess } from '@/lib/eraporAuth';
 import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());

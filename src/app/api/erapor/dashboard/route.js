@@ -6,6 +6,8 @@ import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRo
 import { fetchPeriodKbmAndJadwal, fetchScopedRaporTp, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
 import { extractTingkat } from '@/utils/erapor';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());

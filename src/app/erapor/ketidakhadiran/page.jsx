@@ -103,7 +103,8 @@ export default function KetidakhadiranPage() {
 		async function loadPeriodSettings() {
 			try {
 				const res = await fetch(
-					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+					`/api/erapor/settings?tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`,
+					{ cache: 'no-store' }
 				);
 				if (!res.ok || cancelled) return;
 				const eraporSettings = await res.json().catch(() => ({}));
@@ -129,7 +130,7 @@ export default function KetidakhadiranPage() {
 		try {
 			setLoading(true);
 			const url = `/api/erapor/ketidakhadiran?kelas_id=${selectedKelasId}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
-			const res = await fetch(url);
+			const res = await fetch(url, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setStudents(json.students || []);
@@ -161,7 +162,8 @@ export default function KetidakhadiranPage() {
 		if (!selectedKelasId) return;
 		try {
 			const res = await fetch(
-				`/api/erapor/lock-kelas?kelas_id=${selectedKelasId}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`
+				`/api/erapor/lock-kelas?kelas_id=${selectedKelasId}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}&semester=${semester}`,
+				{ cache: 'no-store' }
 			);
 			if (res.ok) {
 				const data = await res.json();

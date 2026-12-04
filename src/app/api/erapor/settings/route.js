@@ -59,6 +59,8 @@ async function syncSettingsToRaporPengaturan(supabase, payload, isLockedChangedO
 	}
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());

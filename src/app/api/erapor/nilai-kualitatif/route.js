@@ -18,6 +18,8 @@ import {
 } from '@/lib/eraporAuth';
 import { fetchScopedRaporTp, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request) {
 	try {
 		const supabase = supabaseAdmin || (await createClient());
@@ -178,17 +180,24 @@ export async function GET(request) {
 
 		const lockInfo = await checkClassLock(supabase, { kelasId, tahunAjaran, semester });
 
-		return NextResponse.json({
-			kelas: kelasData,
-			mapel: mapelData,
-			tingkat,
-			kkm,
-			is_locked: lockInfo.isLocked,
-			is_locked_global: lockInfo.isGlobal,
-			locked_by_name: lockInfo.lockedByName,
-			tujuan_pembelajaran: tpList || [],
-			students: studentResults,
-		});
+		return NextResponse.json(
+			{
+				kelas: kelasData,
+				mapel: mapelData,
+				tingkat,
+				kkm,
+				is_locked: lockInfo.isLocked,
+				is_locked_global: lockInfo.isGlobal,
+				locked_by_name: lockInfo.lockedByName,
+				tujuan_pembelajaran: tpList || [],
+				students: studentResults,
+			},
+			{
+				headers: {
+					'Cache-Control': 'no-store, no-cache, must-revalidate',
+				},
+			}
+		);
 	} catch (error) {
 		console.error('Error GET rapor_nilai_kualitatif:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });
