@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getERaporAuth } from '@/lib/eraporAuth';
 import {
+	computeNormalizedTutorialOrder,
+	computeTutorialOrderUpdates,
 	getVideoEmbedInfo,
 	normalizeTutorialSteps,
 	normalizeTutorialVideos,
@@ -78,9 +80,29 @@ async function handleUpdate(req, context) {
 			updates.videos = videos;
 		}
 
+		let otherOrderUpdates = [];
+
 		if (body.urutan !== undefined) {
-			const parsedUrutan = Number.parseInt(body.urutan, 10);
-			updates.urutan = Number.isFinite(parsedUrutan) ? parsedUrutan : 0;
+			const { data: allRows, error: fetchAllError } = await supabaseAdmin
+				.from('tutorials')
+				.select('id, urutan, created_at')
+				.order('urutan', { ascending: true })
+				.order('created_at', { ascending: true });
+
+			if (fetchAllError) throw fetchAllError;
+
+			const existsInRows = (allRows || []).some((row) => String(row.id) === String(id));
+			if (!existsInRows) {
+				return NextResponse.json({ error: 'Tutorial tidak ditemukan.' }, { status: 404 });
+			}
+
+			const { finalTargetUrutan, changedItems } = computeTutorialOrderUpdates(
+				allRows || [],
+				id,
+				body.urutan
+			);
+			updates.urutan = finalTargetUrutan;
+			otherOrderUpdates = changedItems.filter((item) => String(item.id) !== String(id));
 		}
 
 		if (body.is_published !== undefined) {
@@ -101,6 +123,19 @@ async function handleUpdate(req, context) {
 		if (error) throw error;
 		if (!data) {
 			return NextResponse.json({ error: 'Tutorial tidak ditemukan.' }, { status: 404 });
+		}
+
+		if (otherOrderUpdates.length > 0) {
+			const reorderResults = await Promise.all(
+				otherOrderUpdates.map((item) =>
+					supabaseAdmin
+						.from('tutorials')
+						.update({ urutan: item.urutan })
+						.eq('id', item.id)
+				)
+			);
+			const reorderErr = reorderResults.find((r) => r.error)?.error;
+			if (reorderErr) throw reorderErr;
 		}
 
 		return NextResponse.json({ tutorial: formatTutorialRow(data) }, { status: 200 });
@@ -149,6 +184,28 @@ export async function DELETE(req, context) {
 		if (error) throw error;
 		if (!data) {
 			return NextResponse.json({ error: 'Tutorial tidak ditemukan.' }, { status: 404 });
+		}
+
+		const { data: remainingRows, error: remainingError } = await supabaseAdmin
+			.from('tutorials')
+			.select('id, urutan, created_at')
+			.order('urutan', { ascending: true })
+			.order('created_at', { ascending: true });
+
+		if (remainingError) throw remainingError;
+
+		const normalizeUpdates = computeNormalizedTutorialOrder(remainingRows || []);
+		if (normalizeUpdates.length > 0) {
+			const reorderResults = await Promise.all(
+				normalizeUpdates.map((item) =>
+					supabaseAdmin
+						.from('tutorials')
+						.update({ urutan: item.urutan })
+						.eq('id', item.id)
+				)
+			);
+			const reorderErr = reorderResults.find((r) => r.error)?.error;
+			if (reorderErr) throw reorderErr;
 		}
 
 		return NextResponse.json({ success: true, id: data.id }, { status: 200 });

@@ -27,6 +27,7 @@ import {
 	Eye,
 	EyeOff,
 	Lock,
+	Trash2,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { useAcademic } from '@/context/AcademicContext';
@@ -82,6 +83,14 @@ const REKAP_CATEGORY_COLUMNS = [
 		avgTdClass: 'bg-rose-50/50',
 	},
 ];
+
+const escapeHtml = (str) =>
+	String(str ?? '')
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 
 // Komponen Tooltip Edukatif untuk Penjelasan Parameter Konversi Nilai
 function CardInfoTooltip({ title, description, side = 'right' }) {
@@ -148,11 +157,14 @@ export default function RekapNilaiPage() {
 	const [loading, setLoading] = useState(true);
 	const [loadingKelas, setLoadingKelas] = useState(false);
 	const [saving, setSaving] = useState(false);
+	const [clearingRapor, setClearingRapor] = useState(false);
+	const [deletingStudentId, setDeletingStudentId] = useState(null);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [expandedIncompleteKey, setExpandedIncompleteKey] = useState('');
 	const [showTaskDetails, setShowTaskDetails] = useState(false);
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
 	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
+	const isBusy = saving || clearingRapor || deletingStudentId !== null;
 
 	// State Bobot Nilai
 	const [calcMethod, setCalcMethod] = useState('persentase'); // 'persentase' | 'sederhana'
@@ -675,6 +687,115 @@ export default function RekapNilaiPage() {
 		);
 	}, [studentGrades, searchQuery]);
 
+	const savedRaporCount = useMemo(
+		() =>
+			studentGrades.filter(
+				(s) => s.rapor_nilai_kuantitatif !== null && s.rapor_nilai_kuantitatif !== undefined
+			).length,
+		[studentGrades]
+	);
+
+	// --- 9. Hapus / Bersihkan Nilai Rapor Tersimpan (Per Baris atau Sekaligus) ---
+	const handleClearRaporGrades = async (targetStudent = null) => {
+		if (!selectedKelasId || !selectedMapelId || isWriteLocked || isBusy) return;
+
+		const isSingle = Boolean(targetStudent?.siswa_id);
+		if (isSingle) {
+			if (
+				targetStudent.rapor_nilai_kuantitatif === null ||
+				targetStudent.rapor_nilai_kuantitatif === undefined
+			) {
+				return;
+			}
+		} else if (savedRaporCount === 0) {
+			Swal.fire('Info', 'Belum ada nilai rekap yang tersimpan di rapor untuk kelas & mapel ini.', 'info');
+			return;
+		}
+
+		const currentKelas = kelasList.find((k) => k.id === selectedKelasId);
+		const currentMapel = mapelList.find((m) => m.id === selectedMapelId);
+		const namaKelas = escapeHtml(currentKelas?.kelas || currentKelas?.nama_kelas || 'Kelas terpilih');
+		const namaMapel = escapeHtml(currentMapel?.mapel || 'Mapel terpilih');
+
+		const confirmResult = await Swal.fire({
+			title: isSingle ? 'Hapus Nilai Rapor Siswa?' : 'Bersihkan Semua Nilai Rapor?',
+			html: isSingle
+				? `
+					<div class="text-left text-xs space-y-2 text-gray-700">
+						<p>Nilai rapor tersimpan untuk siswa berikut akan dihapus dari modul <b>Nilai Kuantitatif E-Rapor</b>:</p>
+						<div class="p-2.5 bg-rose-50 border-2 border-black rounded-lg">
+							<div>• Siswa: <b class="text-black">${escapeHtml(targetStudent.nama_lengkap)}</b></div>
+							<div>• Mapel / Kelas: <b class="text-black">${namaMapel} (${namaKelas})</b></div>
+							<div>• Nilai Rapor Tersimpan: <b class="text-rose-700">${escapeHtml(targetStudent.rapor_nilai_kuantitatif)}</b></div>
+						</div>
+						<p class="text-[11px] text-gray-500 italic">Nilai tugas harian, sumatif, dan SAS asli tetap aman dan dapat diterapkan kembali kapan saja.</p>
+					</div>
+				`
+				: `
+					<div class="text-left text-xs space-y-2 text-gray-700">
+						<p>Seluruh nilai yang sudah masuk ke <b>Nilai Kuantitatif E-Rapor</b> untuk kelas &amp; mapel ini akan dihapus:</p>
+						<div class="p-2.5 bg-rose-50 border-2 border-black rounded-lg">
+							<div>• Mapel / Kelas: <b class="text-black">${namaMapel} (${namaKelas})</b></div>
+							<div>• Nilai Rapor Dihapus: <b class="text-rose-700">${savedRaporCount} Siswa</b></div>
+						</div>
+						<p class="text-[11px] text-gray-500 italic">Nilai tugas harian, sumatif, dan SAS asli tetap aman dan dapat diterapkan kembali kapan saja.</p>
+					</div>
+				`,
+			icon: 'warning',
+			showCancelButton: true,
+			confirmButtonColor: '#e11d48',
+			cancelButtonColor: '#6b7280',
+			confirmButtonText: isSingle ? 'Ya, Hapus Nilai' : 'Ya, Bersihkan Semua',
+			cancelButtonText: 'Batal',
+		});
+
+		if (!confirmResult.isConfirmed) return;
+
+		try {
+			if (isSingle) {
+				setDeletingStudentId(targetStudent.siswa_id);
+			} else {
+				setClearingRapor(true);
+			}
+
+			const res = await fetch('/api/erapor/rekap-nilai', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					kelas_id: selectedKelasId,
+					mapel_id: selectedMapelId,
+					semester,
+					tahun_ajaran: tahunAjaran,
+					...(isSingle ? { siswa_ids: [targetStudent.siswa_id] } : { clear_all: true }),
+				}),
+			});
+
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(json.error || 'Gagal membersihkan nilai rapor');
+
+			await Swal.fire({
+				icon: 'success',
+				title: 'Berhasil Dibersihkan!',
+				text: json.message || 'Nilai rapor kuantitatif berhasil dihapus.',
+				timer: 2000,
+				showConfirmButton: false,
+				timerProgressBar: true,
+			});
+
+			await fetchRekapData();
+		} catch (err) {
+			console.error('Error clearing rapor grades:', err);
+			Swal.fire({
+				icon: 'error',
+				title: 'Gagal Membersihkan',
+				text: err.message,
+			});
+		} finally {
+			setClearingRapor(false);
+			setDeletingStudentId(null);
+		}
+	};
+
 	const totalBobot = bobot.harian + bobot.sumatif + bobot.uas;
 
 	return (
@@ -704,7 +825,7 @@ export default function RekapNilaiPage() {
 					<button
 						type='button'
 						onClick={handleApplyToKuantitatif}
-						disabled={saving || loading || students.length === 0 || isWriteLocked}
+						disabled={isBusy || loading || students.length === 0 || isWriteLocked}
 						className='flex-1 sm:flex-initial px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'
 						title={
 							isReadOnlyKepsek
@@ -716,6 +837,29 @@ export default function RekapNilaiPage() {
 						{isWriteLocked ? <Lock className='w-4 h-4' /> : saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
 						<span>{isReadOnlyKepsek ? 'Mode Supervisi' : isWriteLocked ? 'Rombel Terkunci' : saving ? 'Menerapkan...' : 'Terapkan ke Nilai Rapor'}</span>
 					</button>
+
+					{!isReadOnlyKepsek && (
+						<button
+							type='button'
+							data-testid='clear-all-rapor-btn'
+							onClick={() => handleClearRaporGrades(null)}
+							disabled={isBusy || loading || savedRaporCount === 0 || isWriteLocked}
+							className='flex-1 sm:flex-initial px-4 py-2.5 bg-rose-100 hover:bg-rose-200 text-rose-900 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5 cursor-pointer'
+							title={
+								isWriteLocked
+									? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
+									: savedRaporCount === 0
+									? 'Belum ada nilai yang tersimpan di rapor untuk dibersihkan'
+									: `Hapus ${savedRaporCount} nilai yang sudah masuk ke rapor`
+							}>
+							{clearingRapor ? <Loader2 className='w-4 h-4 animate-spin' /> : <Trash2 className='w-4 h-4 text-rose-700' />}
+							<span>
+								{clearingRapor
+									? 'Membersihkan...'
+									: `Bersihkan Nilai Rapor${savedRaporCount > 0 ? ` (${savedRaporCount})` : ''}`}
+							</span>
+						</button>
+					)}
 
 					<Link
 						href='/erapor/nilai-kuantitatif'
@@ -1665,10 +1809,28 @@ export default function RekapNilaiPage() {
 														<td className='p-3 text-center'>
 															{isSavedInRapor ? (
 																<div className='flex flex-col items-center justify-center gap-0.5'>
-																	<span className='inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-lg text-[10px] font-black'>
-																		<CheckCircle2 className='w-3 h-3 text-emerald-600' />
-																		<span>Tersimpan: {s.rapor_nilai_kuantitatif}</span>
-																	</span>
+																	<div className='inline-flex items-center gap-1'>
+																		<span className='inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-lg text-[10px] font-black'>
+																			<CheckCircle2 className='w-3 h-3 text-emerald-600' />
+																			<span>Tersimpan: {s.rapor_nilai_kuantitatif}</span>
+																		</span>
+																		{!isWriteLocked && (
+																			<button
+																				type='button'
+																				data-testid={`delete-rapor-row-${s.siswa_id}`}
+																				onClick={() => handleClearRaporGrades(s)}
+																				disabled={isBusy}
+																				className='p-1 rounded-lg bg-rose-50 hover:bg-rose-200 text-rose-700 border border-rose-400 hover:border-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+																				title={`Hapus nilai rapor tersimpan untuk ${s.nama_lengkap}`}
+																				aria-label={`Hapus nilai rapor ${s.nama_lengkap}`}>
+																				{deletingStudentId === s.siswa_id ? (
+																					<Loader2 className='w-3 h-3 animate-spin' />
+																				) : (
+																					<Trash2 className='w-3 h-3' />
+																				)}
+																			</button>
+																		)}
+																	</div>
 																	{isDiffFromSaved && (
 																		<span className='text-[9px] text-amber-700 font-bold'>
 																			(Perlu disinkron ulang)

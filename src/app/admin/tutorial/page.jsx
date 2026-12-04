@@ -21,14 +21,19 @@ import {
 	Database,
 	Tag,
 	RotateCcw,
+	Sparkles,
+	ClipboardPaste,
 } from 'lucide-react';
 import { useAdminAuth } from '../AdminLayoutClient';
 import TutorialVideoPlayer from '@/app/components/TutorialVideoPlayer';
 import {
 	TUTORIAL_CATEGORIES,
 	TUTORIAL_TARGET_ROLES,
+	TUTORIAL_TEMPLATES,
+	buildTutorialFormFromTemplate,
 	ensureOptionIncluded,
 	getVideoEmbedInfo,
+	parseBulkTutorialSteps,
 	sanitizeOptionList,
 } from '@/lib/tutorialUtils';
 import {
@@ -244,6 +249,9 @@ export default function AdminTutorialPage() {
 	const [form, setForm] = useState(createEmptyForm(1));
 	const [isSaving, setIsSaving] = useState(false);
 	const [previewVideoIdx, setPreviewVideoIdx] = useState(null);
+	const [activeTemplateId, setActiveTemplateId] = useState(null);
+	const [showBulkPaste, setShowBulkPaste] = useState(false);
+	const [bulkStepsText, setBulkStepsText] = useState('');
 
 	const fetchTutorials = useCallback(async () => {
 		try {
@@ -296,6 +304,9 @@ export default function AdminTutorialPage() {
 			)
 		);
 		setPreviewVideoIdx(null);
+		setActiveTemplateId(null);
+		setShowBulkPaste(false);
+		setBulkStepsText('');
 		setIsModalOpen(true);
 	};
 
@@ -417,12 +428,58 @@ export default function AdminTutorialPage() {
 			})),
 		});
 		setPreviewVideoIdx(null);
+		setActiveTemplateId(null);
+		setShowBulkPaste(false);
+		setBulkStepsText('');
 		setIsModalOpen(true);
 	};
 
 	const closeModal = () => {
 		setIsModalOpen(false);
 		setPreviewVideoIdx(null);
+		setActiveTemplateId(null);
+		setShowBulkPaste(false);
+		setBulkStepsText('');
+	};
+
+	const applyTemplate = (template) => {
+		setForm((prev) =>
+			buildTutorialFormFromTemplate(template, prev, { categories, targetRoles })
+		);
+		setActiveTemplateId(template.id);
+	};
+
+	const resetToEmptyForm = () => {
+		const maxUrutan = tutorials.reduce((m, t) => Math.max(m, Number(t.urutan) || 0), 0);
+		setForm((prev) => ({
+			...createEmptyForm(
+				prev.urutan ?? maxUrutan + 1,
+				categories[0] || 'Umum',
+				targetRoles[0] || 'Semua'
+			),
+			id: prev.id,
+			videos: prev.videos,
+		}));
+		setActiveTemplateId(null);
+	};
+
+	const applyBulkSteps = (mode = 'replace') => {
+		const parsed = parseBulkTutorialSteps(bulkStepsText);
+		if (parsed.length === 0) {
+			swalError('Teks Kosong', 'Tempelkan daftar langkah terlebih dahulu sebelum menerapkan.');
+			return;
+		}
+		setForm((prev) => {
+			const existingFilled = prev.langkah.filter(
+				(s) => String(s.judul || '').trim() || String(s.deskripsi || '').trim()
+			);
+			return {
+				...prev,
+				langkah: mode === 'append' && existingFilled.length > 0 ? [...existingFilled, ...parsed] : parsed,
+			};
+		});
+		setBulkStepsText('');
+		setShowBulkPaste(false);
 	};
 
 	// Builder Langkah
@@ -795,6 +852,61 @@ export default function AdminTutorialPage() {
 						</div>
 
 						<form onSubmit={handleSubmit} className='p-5 sm:p-6 space-y-6'>
+							{/* Template Input Cepat (Mode Tambah Baru) */}
+							{!form.id && (
+								<div className='bg-[#FFFBEB] border-2 border-black rounded-xl p-4 space-y-3 shadow-[3px_3px_0px_0px_#0D0D0D]'>
+									<div className='flex flex-wrap items-center justify-between gap-2'>
+										<div className='space-y-0.5'>
+											<h3 className='text-xs sm:text-sm font-black uppercase tracking-wide flex items-center gap-1.5 text-black'>
+												<Sparkles className='w-4 h-4 text-amber-600' />
+												<span>Template Input Cepat</span>
+											</h3>
+											<p className='text-[11px] font-medium text-gray-600'>
+												Pilih salah satu template di bawah untuk mengisi judul, kategori, peran, dan langkah secara otomatis lalu tinggal sesuaikan.
+											</p>
+										</div>
+										{activeTemplateId && (
+											<button
+												type='button'
+												onClick={resetToEmptyForm}
+												className='inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-gray-100 border-2 border-black rounded-lg text-[11px] font-black uppercase cursor-pointer'>
+												<RotateCcw className='w-3 h-3' />
+												<span>Kosongkan</span>
+											</button>
+										)}
+									</div>
+
+									<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2'>
+										{TUTORIAL_TEMPLATES.map((tpl) => {
+											const isActive = activeTemplateId === tpl.id;
+											return (
+												<button
+													key={tpl.id}
+													type='button'
+													onClick={() => applyTemplate(tpl)}
+													className={`text-left p-2.5 border-2 border-black rounded-xl transition-all cursor-pointer ${
+														isActive
+															? 'bg-[#F5C518] shadow-[2px_2px_0px_0px_#0D0D0D]'
+															: 'bg-white hover:bg-yellow-100 shadow-[2px_2px_0px_0px_#0D0D0D]'
+													}`}>
+													<div className='flex items-center justify-between gap-1.5 mb-1'>
+														<span className='px-1.5 py-0.5 bg-black text-white text-[9px] font-black uppercase rounded'>
+															{tpl.badge}
+														</span>
+														<span className='text-[10px] font-bold text-gray-700'>
+															{tpl.langkah.length} Langkah
+														</span>
+													</div>
+													<p className='text-xs font-black text-black leading-snug line-clamp-1'>
+														{tpl.nama}
+													</p>
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							)}
+
 							{/* Info Dasar */}
 							<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
 								<div className='sm:col-span-2'>
@@ -854,11 +966,14 @@ export default function AdminTutorialPage() {
 									</label>
 									<input
 										type='number'
-										min={0}
+										min={1}
 										value={form.urutan}
 										onChange={(e) => setForm({ ...form, urutan: e.target.value })}
 										className='w-full bg-[#FFF5F0] border-2 border-black rounded-xl px-3.5 py-2 text-sm font-bold focus:bg-white focus:outline-none'
 									/>
+									<p className='text-[10px] font-medium text-gray-600 mt-1'>
+										Otomatis menggeser nomor urut lain saat disimpan agar tidak ganda.
+									</p>
 								</div>
 
 								<div className='flex items-end pb-1'>
@@ -880,19 +995,83 @@ export default function AdminTutorialPage() {
 
 							{/* Builder Langkah-Langkah */}
 							<div className='space-y-3 border-t-2 border-black pt-5'>
-								<div className='flex items-center justify-between gap-2'>
+								<div className='flex flex-wrap items-center justify-between gap-2'>
 									<h3 className='text-sm font-black uppercase tracking-wide flex items-center gap-2'>
 										<ListOrdered className='w-4 h-4' />
 										<span>Langkah-Langkah Teks ({form.langkah.length})</span>
 									</h3>
-									<button
-										type='button'
-										onClick={addStep}
-										className='inline-flex items-center gap-1 px-3 py-1.5 bg-yellow-300 hover:bg-yellow-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_#0D0D0D] cursor-pointer'>
-										<Plus className='w-3.5 h-3.5' />
-										<span>Tambah Langkah</span>
-									</button>
+									<div className='flex flex-wrap items-center gap-2'>
+										<button
+											type='button'
+											onClick={() => setShowBulkPaste((prev) => !prev)}
+											className={`inline-flex items-center gap-1 px-3 py-1.5 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_#0D0D0D] cursor-pointer ${
+												showBulkPaste
+													? 'bg-[#2F80ED] text-white'
+													: 'bg-white hover:bg-blue-50 text-black'
+											}`}>
+											<ClipboardPaste className='w-3.5 h-3.5' />
+											<span>Tempel Langkah Massal</span>
+										</button>
+										<button
+											type='button'
+											onClick={addStep}
+											className='inline-flex items-center gap-1 px-3 py-1.5 bg-yellow-300 hover:bg-yellow-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_#0D0D0D] cursor-pointer'>
+											<Plus className='w-3.5 h-3.5' />
+											<span>Tambah Langkah</span>
+										</button>
+									</div>
 								</div>
+
+								{showBulkPaste && (
+									<div className='bg-[#EFF6FF] border-2 border-black rounded-xl p-3.5 space-y-2.5'>
+										<div className='flex items-start justify-between gap-2'>
+											<div className='space-y-0.5'>
+												<p className='text-xs font-black uppercase text-black'>
+													Tempel Daftar Langkah Sekaligus
+												</p>
+												<p className='text-[11px] font-medium text-gray-700'>
+													Format cepat: tulis 1 langkah per baris dengan pemisah{' '}
+													<code className='px-1 bg-white border border-black rounded'>|</code>{' '}
+													(contoh:{' '}
+													<code className='px-1 bg-white border border-black rounded'>
+														1. Buka Menu Penilaian | Klik Penilaian di Beranda
+													</code>
+													) atau pisahkan tiap blok langkah dengan baris kosong.
+												</p>
+											</div>
+											<button
+												type='button'
+												onClick={() => setShowBulkPaste(false)}
+												className='p-1 bg-white border border-black rounded cursor-pointer'
+												title='Tutup'>
+												<X className='w-3.5 h-3.5' />
+											</button>
+										</div>
+
+										<textarea
+											rows={5}
+											value={bulkStepsText}
+											onChange={(e) => setBulkStepsText(e.target.value)}
+											placeholder={`1. Buka Menu Penilaian | Klik menu Penilaian di Beranda\n2. Pilih Kelas & Mapel | Pilih kelas dan mata pelajaran yang diampu\n3. Simpan Semua Nilai | Klik tombol Simpan Semua Nilai di bagian bawah`}
+											className='w-full bg-white border-2 border-black rounded-lg px-3 py-2 text-xs font-medium focus:outline-none'
+										/>
+
+										<div className='flex flex-wrap items-center justify-end gap-2'>
+											<button
+												type='button'
+												onClick={() => applyBulkSteps('append')}
+												className='px-3 py-1.5 bg-white hover:bg-yellow-100 border-2 border-black rounded-lg text-xs font-black uppercase cursor-pointer'>
+												+ Tambahkan di Bawah
+											</button>
+											<button
+												type='button'
+												onClick={() => applyBulkSteps('replace')}
+												className='px-3 py-1.5 bg-[#00A693] hover:bg-teal-700 text-white border-2 border-black rounded-lg text-xs font-black uppercase cursor-pointer'>
+												Terapkan (Ganti Langkah)
+											</button>
+										</div>
+									</div>
+								)}
 
 								<div className='space-y-3'>
 									{form.langkah.map((step, sIdx) => (

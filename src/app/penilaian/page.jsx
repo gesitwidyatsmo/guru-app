@@ -22,9 +22,11 @@ import {
 	resolveTaskKkm,
 } from '@/lib/penilaianUtils';
 import {
-	fetchTaskSidebarList,
-	recalculateTaskScoresFromJumlahBenar,
-	verifyGuruTaskPermission,
+	fetchTaskSidebarListFromApi,
+	fetchTaskDetailFromApi,
+	createTugasViaApi,
+	updateTugasViaApi,
+	patchStudentGradeViaApi,
 	deleteTugasById,
 	resolveClientUserContext,
 	syncOnlineTaskParent,
@@ -196,21 +198,18 @@ export default function PenilaianPage() {
 		const fetchTugas = async () => {
 			try {
 				setLoadingTugas(true);
-				const supabase = createClient();
-				const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
-				if (cancelled) return;
-				if (role && !userRole) setUserRole(role);
-				if (userId && !currentUserId) setCurrentUserId(userId);
-
-				const mappedTugas = await fetchTaskSidebarList(supabase, {
+				const mappedTugas = await fetchTaskSidebarListFromApi({
 					kelas: selectedKelas,
 					mapel: selectedMapel,
 					tahunAjar,
 					semester,
-					role,
-					userId,
 					siswaList,
 					kktpMap,
+					onAuthResolved: ({ role, userId }) => {
+						if (cancelled) return;
+						if (role && !userRole) setUserRole(role);
+						if (userId && !currentUserId) setCurrentUserId(userId);
+					},
 				});
 
 				if (!cancelled) setDaftarTugas(mappedTugas);
@@ -252,9 +251,7 @@ export default function PenilaianPage() {
 		let cancelled = false;
 		const loadNilaiTugas = async () => {
 			try {
-				const supabase = createClient();
-				
-				const { data: headerData } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', selectedTugasId).single();
+				const { header: headerData, scores: siswaData } = await fetchTaskDetailFromApi(selectedTugasId);
 				if (cancelled) return;
 				if (headerData) {
 					const isOnline = isOnlineTaskId(headerData.tugas_id || selectedTugasId);
@@ -268,8 +265,6 @@ export default function PenilaianPage() {
 					setPembulatan(headerData.pembulatan || 'decimal_1');
 				}
 
-				const { data: siswaData } = await supabase.from('nilai_siswa').select('siswa_id, nilai, jumlah_benar').eq('tugas_id', selectedTugasId);
-				if (cancelled) return;
 				if (siswaData) {
 					const existingIds = siswaData.map((item) => item.siswa_id);
 					setInitialSiswaIds(existingIds);
@@ -467,8 +462,7 @@ export default function PenilaianPage() {
 		setRefreshTrigger(prev => prev + 1);
 		if (!tugasId) return;
 		try {
-			const supabase = createClient();
-			const { data: siswaData } = await supabase.from('nilai_siswa').select('siswa_id, nilai, jumlah_benar').eq('tugas_id', tugasId);
+			const { scores: siswaData } = await fetchTaskDetailFromApi(tugasId);
 			if (siswaData) {
 				const existingIds = siswaData.map((item) => item.siswa_id);
 				setInitialSiswaIds(existingIds);
@@ -596,22 +590,10 @@ export default function PenilaianPage() {
 			allowOutsideClick: () => !Swal.isLoading(),
 			preConfirm: async () => {
 				try {
-					const supabase = createClient();
-					const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
-
-					// Validate
-					if (role === 'Guru' && userId) {
-						const isAllowed = await verifyGuruTaskPermission(supabase, userId, selectedKelas, selectedMapel);
-						if (!isAllowed) throw new Error('Akses Ditolak: Anda tidak mengajar mapel ini di kelas tersebut.');
-					}
-
-					// Generate ID
 					const tugasId = `TGS-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-					const { error: insertHeaderError } = await supabase.from('nilai_tugas').insert({
-						tugas_id: tugasId,
-						guru_id: userId,
-						kategori: judul,
+					const res = await createTugasViaApi({
+						tugasId,
+						judul: judul.trim(),
 						type,
 						deskripsi,
 						kelas: selectedKelas,
@@ -622,30 +604,10 @@ export default function PenilaianPage() {
 						mode_penilaian: modePenilaian,
 						total_soal: payload.total_soal,
 						skala_maks: payload.skala_maks,
-						pembulatan: pembulatan,
+						pembulatan,
+						nilai: payload.nilai,
 					});
-					if (insertHeaderError) throw insertHeaderError;
-
-					// Insert hanya nilai yang benar-benar diisi (termasuk 0)
-					const validGrades = payload.nilai.map(n => {
-						const siswa = getSiswaById(n.siswa_id);
-						return {
-							tugas_id: tugasId,
-							siswa_id: n.siswa_id,
-							nama_siswa: siswa?.nama_lengkap || 'Unknown',
-							nilai: clampScore(Number(n.nilai), 0, 100),
-							jumlah_benar: n.jumlah_benar,
-						};
-					});
-
-					if (validGrades.length > 0) {
-						const { error: insertScoreError } = await supabase.from('nilai_siswa').insert(validGrades);
-						if (insertScoreError) {
-							await supabase.from('nilai_tugas').delete().eq('tugas_id', tugasId);
-							throw insertScoreError;
-						}
-					}
-					return tugasId;
+					return res?.tugasId || tugasId;
 				} catch (err) {
 					Swal.showValidationMessage(err.message || 'Gagal menyimpan nilai');
 					return false;
@@ -780,48 +742,19 @@ export default function PenilaianPage() {
 				}
 
 				try {
-					const supabase = createClient();
+					const res = await patchStudentGradeViaApi({
+						tugasId: selectedTugasId,
+						siswaId,
+						nilai: finalScore,
+						jumlah_benar: jumlahBenar,
+						isDelete,
+					});
 
-					// Validate
-					const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
-
-					const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', selectedTugasId).single();
-					if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
-
-					if (role === 'Guru' && userId) {
-						if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
-							throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
-						}
-						const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
-						if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
-					}
-
-					if (isDelete) {
-						const { error: delErr } = await supabase.from('nilai_siswa').delete().eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId);
-						if (delErr) throw delErr;
-						return { isDelete: true };
-					}
-
-					// Check existing
-					const { data: existingNilai } = await supabase.from('nilai_siswa').select('id').eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId).maybeSingle();
-					if (existingNilai) {
-						const { error: updErr } = await supabase.from('nilai_siswa').update({
-							nilai: finalScore,
-							jumlah_benar: jumlahBenar,
-						}).eq('tugas_id', selectedTugasId).eq('siswa_id', siswaId);
-						if (updErr) throw updErr;
-					} else {
-						const { error: insErr } = await supabase.from('nilai_siswa').insert({
-							tugas_id: selectedTugasId,
-							siswa_id: siswaId,
-							nama_siswa: siswa.nama_lengkap,
-							nilai: finalScore,
-							jumlah_benar: jumlahBenar,
-						});
-						if (insErr) throw insErr;
-					}
-
-					return { finalScore, jumlahBenar, isDelete: false };
+					return {
+						finalScore: res?.finalScore ?? finalScore,
+						jumlahBenar: res?.jumlahBenar ?? jumlahBenar,
+						isDelete: Boolean(res?.isDelete),
+					};
 				} catch (err) {
 					Swal.showValidationMessage(err.message || 'Gagal menyimpan nilai');
 					return false;
@@ -911,53 +844,29 @@ export default function PenilaianPage() {
 		if (userRole === 'Kepala Sekolah') return;
 		if (!selectedTugasId) return;
 		if (!judul.trim()) {
-			require('sweetalert2').fire('Error', 'Judul tidak boleh kosong', 'error');
+			Swal.fire('Error', 'Judul tidak boleh kosong', 'error');
 			return;
 		}
 
 		setSaving(true);
 		try {
-			const supabase = createClient();
-			const { role, userId } = await resolveClientUserContext(supabase, userRole, currentUserId);
-
-			const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id, kelas, mapel').eq('tugas_id', selectedTugasId).single();
-			if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
-
-			if (role === 'Guru' && userId) {
-				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
-					throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
-				}
-				const isAllowed = await verifyGuruTaskPermission(supabase, userId, existingTugas.kelas, existingTugas.mapel);
-				if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
-			}
-
 			const safeTotalSoal = Math.max(1, parseInt(totalSoal) || 100);
 			const safeSkalaMaks = clampScore(parseInt(skalaMaks) || 100, 1, 100);
-
 			const isOnline = isOnlineTaskId(selectedTugasId);
-			const updates = isOnline
-				? {
-						kategori: type || 'Formatif',
-						deskripsi: judul.trim(),
-						tanggal: tanggal,
-						type,
-						mode_penilaian: modePenilaian,
-						total_soal: safeTotalSoal,
-						skala_maks: safeSkalaMaks,
-						pembulatan,
-				  }
-				: {
-						kategori: judul,
-						tanggal: tanggal,
-						deskripsi,
-						type,
-						mode_penilaian: modePenilaian,
-						total_soal: safeTotalSoal,
-						skala_maks: safeSkalaMaks,
-						pembulatan,
-				  };
-			const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', selectedTugasId);
-			if (updateError) throw updateError;
+
+			await updateTugasViaApi({
+				tugasId: selectedTugasId,
+				judul: judul.trim(),
+				type,
+				deskripsi,
+				kelas: selectedKelas,
+				mapel: selectedMapel,
+				tanggal,
+				mode_penilaian: modePenilaian,
+				total_soal: safeTotalSoal,
+				skala_maks: safeSkalaMaks,
+				pembulatan,
+			});
 
 			if (isOnline) {
 				await syncOnlineTaskParent({
@@ -969,7 +878,6 @@ export default function PenilaianPage() {
 			}
 
 			if (modePenilaian === 'jumlah_benar') {
-				await recalculateTaskScoresFromJumlahBenar(supabase, selectedTugasId, safeTotalSoal, safeSkalaMaks, pembulatan);
 				await refreshCurrentTugasData(selectedTugasId);
 			}
 
@@ -986,20 +894,18 @@ export default function PenilaianPage() {
 			});
 
 			// Refresh sidebar sesuai periode aktif yang sedang dibuka
-			const mappedTugas = await fetchTaskSidebarList(supabase, {
+			const mappedTugas = await fetchTaskSidebarListFromApi({
 				kelas: selectedKelas,
 				mapel: selectedMapel,
 				tahunAjar,
 				semester,
-				role,
-				userId,
 				siswaList,
 				kktpMap,
 			});
 			setDaftarTugas(mappedTugas);
 		} catch (err) {
 			console.error(err);
-			require('sweetalert2').fire('Error', 'Terjadi kesalahan saat menyimpan', 'error');
+			Swal.fire('Error', err.message || 'Terjadi kesalahan saat menyimpan', 'error');
 		} finally {
 			setSaving(false);
 		}

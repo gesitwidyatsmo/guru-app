@@ -1,7 +1,13 @@
 import {
+	createTugasViaApi,
+	fetchTaskDetailFromApi,
 	fetchTaskSidebarList,
+	fetchTaskSidebarListFromApi,
+	patchStudentGradeViaApi,
 	recalculateTaskScoresFromJumlahBenar,
+	resolveClientUserContext,
 	syncTaskStudentGradesBatch,
+	updateTugasViaApi,
 } from '../penilaianClient';
 
 function createMockSupabase({ tugasData = [], nilaiData = [] }) {
@@ -226,6 +232,123 @@ describe('penilaianClient', () => {
 			expect(count).toBe(2);
 			expect(supabase.calls.upserted).toHaveLength(1);
 			expect(supabase.calls.upserted[0].payload.map((p) => p.nilai)).toEqual([80, 0]);
+		});
+	});
+
+	describe('API client wrappers & resolveClientUserContext fallback', () => {
+		const originalFetch = global.fetch;
+
+		afterEach(() => {
+			global.fetch = originalFetch;
+		});
+
+		it('fetchTaskSidebarListFromApi mengambil tasks & scores via /api/nilai dan meneruskan auth', async () => {
+			global.fetch = jest.fn(() =>
+				Promise.resolve({
+					ok: true,
+					json: () =>
+						Promise.resolve({
+							tasks: [
+								{
+									tugas_id: 'TGS-1',
+									kategori: 'UH 1',
+									type: 'Formatif',
+									tanggal: '2026-12-01',
+									kelas: 'XA',
+									mapel: 'Fiqih',
+									guru_id: 'UID-1',
+								},
+							],
+							scores: [{ tugas_id: 'TGS-1', siswa_id: 'S1', nilai: 85 }],
+							auth: { role: 'Guru', userId: 'UID-1' },
+						}),
+				})
+			);
+
+			const authCallback = jest.fn();
+			const list = await fetchTaskSidebarListFromApi({
+				kelas: 'XA',
+				mapel: 'Fiqih',
+				tahunAjar: '2026/2027',
+				semester: 1,
+				siswaList: [{ id: 'S1', nama_lengkap: 'Dafa winanda', kelas: 'XA', status: 'Aktif' }],
+				onAuthResolved: authCallback,
+			});
+
+			expect(global.fetch).toHaveBeenCalledWith(
+				expect.stringContaining('/api/nilai?mode=tasks'),
+				expect.objectContaining({ method: 'GET' })
+			);
+			expect(authCallback).toHaveBeenCalledWith({ role: 'Guru', userId: 'UID-1' });
+			expect(list).toHaveLength(1);
+			expect(list[0]).toMatchObject({
+				tugas_id: 'TGS-1',
+				jumlahSiswaMengumpulkan: 1,
+				totalSiswa: 1,
+			});
+		});
+
+		it('createTugasViaApi, updateTugasViaApi, patchStudentGradeViaApi, dan fetchTaskDetailFromApi memanggil /api/nilai dan melempar error server yang jelas', async () => {
+			global.fetch = jest
+				.fn()
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () => Promise.resolve({ success: true, tugasId: 'TGS-NEW' }),
+				})
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () => Promise.resolve({ success: true, updatedCount: 1 }),
+				})
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () => Promise.resolve({ success: true, finalScore: 92 }),
+				})
+				.mockResolvedValueOnce({
+					ok: true,
+					json: () => Promise.resolve({ header: { tugas_id: 'TGS-NEW' }, scores: [] }),
+				})
+				.mockResolvedValueOnce({
+					ok: false,
+					json: () => Promise.resolve({ error: 'Unauthorized: Sesi login tidak valid' }),
+				});
+
+			const created = await createTugasViaApi({ judul: 'UH 1', kelas: 'XA', mapel: 'Fiqih', tanggal: '2026-12-04' });
+			expect(created.tugasId).toBe('TGS-NEW');
+			expect(global.fetch).toHaveBeenNthCalledWith(1, '/api/nilai', expect.objectContaining({ method: 'POST' }));
+
+			const updated = await updateTugasViaApi({ tugasId: 'TGS-NEW', judul: 'UH 1 Rev', tanggal: '2026-12-04' });
+			expect(updated.updatedCount).toBe(1);
+			expect(global.fetch).toHaveBeenNthCalledWith(2, '/api/nilai', expect.objectContaining({ method: 'PUT' }));
+
+			const patched = await patchStudentGradeViaApi({ tugasId: 'TGS-NEW', siswaId: 'S1', nilai: 92 });
+			expect(patched.finalScore).toBe(92);
+			expect(global.fetch).toHaveBeenNthCalledWith(3, '/api/nilai', expect.objectContaining({ method: 'PATCH' }));
+
+			const detail = await fetchTaskDetailFromApi('TGS-NEW');
+			expect(detail.header.tugas_id).toBe('TGS-NEW');
+			expect(global.fetch).toHaveBeenNthCalledWith(
+				4,
+				'/api/nilai?mode=detail&tugasId=TGS-NEW',
+				expect.objectContaining({ method: 'GET' })
+			);
+
+			await expect(createTugasViaApi({ judul: 'Fail' })).rejects.toThrow('Unauthorized: Sesi login tidak valid');
+		});
+
+		it('resolveClientUserContext fallback ke /api/auth/me ketika sesi auth browser kosong', async () => {
+			const supabaseExpired = {
+				auth: {
+					getUser: jest.fn().mockResolvedValue({ data: { user: null } }),
+				},
+			};
+			global.fetch = jest.fn().mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ user: { id: 'UID-SRV', role: 'Guru' } }),
+			});
+
+			const ctx = await resolveClientUserContext(supabaseExpired);
+			expect(ctx).toEqual({ role: 'Guru', userId: 'UID-SRV' });
+			expect(global.fetch).toHaveBeenCalledWith('/api/auth/me', { cache: 'no-store' });
 		});
 	});
 });

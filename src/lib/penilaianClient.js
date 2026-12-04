@@ -28,50 +28,31 @@ export async function verifyGuruTaskPermission(supabase, userId, kelas, mapel) {
 }
 
 /**
- * Mengambil daftar tugas untuk sidebar lengkap dengan jumlah siswa aktif ternilai,
- * daftar siswa yang belum dinilai, serta siswa aktif yang masih di bawah KKM.
+ * Mengubah daftar tugas mentah dan baris nilai siswa menjadi item ringkasan sidebar yang terurut terbaru.
  * Siswa boyong/non-aktif dikecualikan; untuk Tugas Online (`TGS-ONLINE-...`), judul diambil dari `deskripsi`.
  *
- * @param {object} supabase
  * @param {object} params
- * @returns {Promise<Array<object>>}
+ * @returns {Array<object>}
  */
-export async function fetchTaskSidebarList(
-	supabase,
-	{ kelas, mapel, tahunAjar, semester, role, userId, siswaList = [], kktpList = [], kktpMap = null }
-) {
-	let query = supabase
-		.from('nilai_tugas')
-		.select('tugas_id, kategori, deskripsi, type, tanggal, kelas, mapel, guru_id')
-		.eq('kelas', kelas)
-		.eq('mapel', mapel);
-
-	if (tahunAjar) query = query.eq('tahun_ajar', tahunAjar);
-	if (semester !== undefined && semester !== null) query = query.eq('semester', semester);
-	if (role === 'Guru' && userId) query = query.eq('guru_id', userId);
-
-	const { data: tugasData } = await query;
+export function buildTaskSidebarItems({
+	tugasData = [],
+	scoresData = [],
+	kelas,
+	mapel,
+	siswaList = [],
+	kktpList = [],
+	kktpMap = null,
+}) {
 	const list = tugasData || [];
-	const tugasIds = list.map((t) => t.tugas_id);
-
-	// Hanya hitung siswa aktif di kelas ini (siswa boyong / non-aktif dikecualikan meski punya nilai 0 lama)
 	const activeStudentsInClass = (siswaList || []).filter(
 		(s) => s.kelas === kelas && (!s.status || s.status === 'Aktif')
 	);
 	const scoresByTugas = {};
 
-	if (tugasIds.length > 0) {
-		const { data: siswaData } = await supabase
-			.from('nilai_siswa')
-			.select('tugas_id, siswa_id, nilai')
-			.in('tugas_id', tugasIds);
-		if (siswaData) {
-			siswaData.forEach((s) => {
-				if (!scoresByTugas[s.tugas_id]) scoresByTugas[s.tugas_id] = [];
-				scoresByTugas[s.tugas_id].push(s);
-			});
-		}
-	}
+	(scoresData || []).forEach((s) => {
+		if (!scoresByTugas[s.tugas_id]) scoresByTugas[s.tugas_id] = [];
+		scoresByTugas[s.tugas_id].push(s);
+	});
 
 	const taskKkm = resolveTaskKkm({ kelas, mapel, kktpList, kktpMap });
 
@@ -104,6 +85,53 @@ export async function fetchTaskSidebarList(
 			};
 		})
 		.sort((a, b) => new Date(b.tanggal) - new Date(a.tanggal));
+}
+
+/**
+ * Mengambil daftar tugas untuk sidebar lengkap dengan jumlah siswa aktif ternilai,
+ * daftar siswa yang belum dinilai, serta siswa aktif yang masih di bawah KKM.
+ * Siswa boyong/non-aktif dikecualikan; untuk Tugas Online (`TGS-ONLINE-...`), judul diambil dari `deskripsi`.
+ *
+ * @param {object} supabase
+ * @param {object} params
+ * @returns {Promise<Array<object>>}
+ */
+export async function fetchTaskSidebarList(
+	supabase,
+	{ kelas, mapel, tahunAjar, semester, role, userId, siswaList = [], kktpList = [], kktpMap = null }
+) {
+	let query = supabase
+		.from('nilai_tugas')
+		.select('tugas_id, kategori, deskripsi, type, tanggal, kelas, mapel, guru_id')
+		.eq('kelas', kelas)
+		.eq('mapel', mapel);
+
+	if (tahunAjar) query = query.eq('tahun_ajar', tahunAjar);
+	if (semester !== undefined && semester !== null) query = query.eq('semester', semester);
+	if (role === 'Guru' && userId) query = query.eq('guru_id', userId);
+
+	const { data: tugasData } = await query;
+	const list = tugasData || [];
+	const tugasIds = list.map((t) => t.tugas_id);
+
+	let scoresData = [];
+	if (tugasIds.length > 0) {
+		const { data: siswaData } = await supabase
+			.from('nilai_siswa')
+			.select('tugas_id, siswa_id, nilai')
+			.in('tugas_id', tugasIds);
+		scoresData = siswaData || [];
+	}
+
+	return buildTaskSidebarItems({
+		tugasData: list,
+		scoresData,
+		kelas,
+		mapel,
+		siswaList,
+		kktpList,
+		kktpMap,
+	});
 }
 
 /**
@@ -258,6 +286,131 @@ export async function syncOnlineTaskParent({ tugasId, judul, type, kategori } = 
 	}
 }
 
+async function requestNilaiApi(url, { method = 'GET', body, timeoutMs = 20000, fallbackError = 'Permintaan gagal diproses' } = {}) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const fetchOptions = {
+			method,
+			cache: 'no-store',
+			signal: controller.signal,
+		};
+		if (body !== undefined) {
+			fetchOptions.headers = { 'Content-Type': 'application/json' };
+			fetchOptions.body = JSON.stringify(body);
+		}
+		const res = await fetch(url, fetchOptions);
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) {
+			throw new Error(data.error || data.details || fallbackError);
+		}
+		return data;
+	} catch (err) {
+		if (err.name === 'AbortError') {
+			throw new Error('Permintaan terlalu lama (timeout). Periksa koneksi lalu coba lagi.');
+		}
+		throw err;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Mengambil daftar tugas beserta ringkasan penyelesaian siswa melalui API server `/api/nilai`.
+ *
+ * @param {object} params
+ * @returns {Promise<Array<object>>}
+ */
+export async function fetchTaskSidebarListFromApi({
+	kelas,
+	mapel,
+	tahunAjar,
+	semester,
+	siswaList = [],
+	kktpList = [],
+	kktpMap = null,
+	onAuthResolved = null,
+}) {
+	const params = new URLSearchParams({ mode: 'tasks' });
+	if (kelas) params.set('kelas', kelas);
+	if (mapel) params.set('mapel', mapel);
+	if (tahunAjar) params.set('tahun_ajar', tahunAjar);
+	if (semester !== undefined && semester !== null) params.set('semester', String(semester));
+
+	const data = await requestNilaiApi(`/api/nilai?${params.toString()}`, {
+		fallbackError: 'Gagal memuat daftar tugas',
+	});
+
+	if (typeof onAuthResolved === 'function' && data?.auth) {
+		onAuthResolved(data.auth);
+	}
+
+	return buildTaskSidebarItems({
+		tugasData: data?.tasks || [],
+		scoresData: data?.scores || [],
+		kelas,
+		mapel,
+		siswaList,
+		kktpList,
+		kktpMap,
+	});
+}
+
+/**
+ * Mengambil detail header tugas dan daftar nilai siswa melalui API server `/api/nilai`.
+ *
+ * @param {string} tugasId
+ * @returns {Promise<{ header: object, scores: Array<object>, auth?: object }>}
+ */
+export async function fetchTaskDetailFromApi(tugasId) {
+	if (!tugasId) throw new Error('tugasId wajib diisi');
+	return requestNilaiApi(`/api/nilai?mode=detail&tugasId=${encodeURIComponent(tugasId)}`, {
+		fallbackError: 'Gagal memuat detail tugas',
+	});
+}
+
+/**
+ * Membuat tugas penilaian baru beserta nilai siswa melalui API server `/api/nilai`.
+ *
+ * @param {object} payload
+ * @returns {Promise<object>}
+ */
+export async function createTugasViaApi(payload) {
+	return requestNilaiApi('/api/nilai', {
+		method: 'POST',
+		body: payload,
+		fallbackError: 'Gagal menyimpan nilai',
+	});
+}
+
+/**
+ * Memperbarui informasi/konfigurasi tugas (dan opsional batch nilai siswa) melalui API server `/api/nilai`.
+ *
+ * @param {object} payload
+ * @returns {Promise<object>}
+ */
+export async function updateTugasViaApi(payload) {
+	return requestNilaiApi('/api/nilai', {
+		method: 'PUT',
+		body: payload,
+		fallbackError: 'Gagal memperbarui tugas',
+	});
+}
+
+/**
+ * Menyimpan, memperbarui, atau menghapus nilai satu siswa pada tugas melalui API server `/api/nilai`.
+ *
+ * @param {object} payload
+ * @returns {Promise<object>}
+ */
+export async function patchStudentGradeViaApi(payload) {
+	return requestNilaiApi('/api/nilai', {
+		method: 'PATCH',
+		body: payload,
+		fallbackError: 'Gagal menyimpan nilai siswa',
+	});
+}
+
 /**
  * Menghapus tugas beserta seluruh nilai siswanya melalui API server `/api/nilai`
  * dengan batas timeout agar antarmuka tidak terjebak loading berkepanjangan.
@@ -269,31 +422,16 @@ export async function syncOnlineTaskParent({ tugasId, judul, type, kategori } = 
  */
 export async function deleteTugasById(tugasId, { timeoutMs = 20000 } = {}) {
 	if (!tugasId) throw new Error('tugasId wajib diisi');
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		const res = await fetch(`/api/nilai?tugasId=${encodeURIComponent(tugasId)}`, {
-			method: 'DELETE',
-			signal: controller.signal,
-		});
-		const data = await res.json().catch(() => ({}));
-		if (!res.ok) {
-			throw new Error(data.error || data.details || 'Gagal menghapus tugas');
-		}
-		return data;
-	} catch (err) {
-		if (err.name === 'AbortError') {
-			throw new Error('Permintaan hapus terlalu lama (timeout). Periksa koneksi lalu coba lagi.');
-		}
-		throw err;
-	} finally {
-		clearTimeout(timer);
-	}
+	return requestNilaiApi(`/api/nilai?tugasId=${encodeURIComponent(tugasId)}`, {
+		method: 'DELETE',
+		timeoutMs,
+		fallbackError: 'Gagal menghapus tugas',
+	});
 }
 
 /**
  * Mengembalikan pasangan `{ role, userId }` dari cache state bila sudah tersedia,
- * atau mengambilnya dari sesi Supabase Auth jika belum tersimpan di state.
+ * atau mengambilnya dari sesi Supabase Auth / `/api/auth/me` jika belum tersimpan di state.
  *
  * @param {object} supabase
  * @param {string} [cachedRole='']
@@ -304,17 +442,37 @@ export async function resolveClientUserContext(supabase, cachedRole = '', cached
 	if (cachedRole && cachedUserId) {
 		return { role: cachedRole, userId: cachedUserId };
 	}
-	const {
-		data: { user },
-	} = await supabase.auth.getUser();
-	if (!user) return { role: cachedRole || '', userId: cachedUserId || '' };
-	const { data: userData } = await supabase
-		.from('users')
-		.select('role, id_user')
-		.eq('auth_id', user.id)
-		.maybeSingle();
-	return {
-		role: userData?.role || cachedRole || '',
-		userId: userData?.id_user || cachedUserId || '',
-	};
+	let role = cachedRole || '';
+	let userId = cachedUserId || '';
+	try {
+		if (supabase?.auth?.getUser) {
+			const {
+				data: { user },
+			} = await supabase.auth.getUser();
+			if (user) {
+				const { data: userData } = await supabase
+					.from('users')
+					.select('role, id_user')
+					.eq('auth_id', user.id)
+					.maybeSingle();
+				role = userData?.role || role;
+				userId = userData?.id_user || userId;
+			}
+		}
+	} catch {
+		// Abaikan error client auth dan lanjutkan ke fallback server
+	}
+	if ((!role || !userId) && typeof fetch === 'function') {
+		try {
+			const res = await fetch('/api/auth/me', { cache: 'no-store' });
+			if (res.ok) {
+				const data = await res.json();
+				role = role || data?.user?.role || '';
+				userId = userId || data?.user?.id || '';
+			}
+		} catch {
+			// Abaikan jika offline / endpoint tidak tersedia di lingkungan test
+		}
+	}
+	return { role, userId };
 }

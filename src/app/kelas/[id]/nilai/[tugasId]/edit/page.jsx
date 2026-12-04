@@ -6,7 +6,7 @@ import SectionHeader from '@/app/components/SectionHeader';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
 import { calcNilaiFromBenar as calcNilaiFromBenarUtil, clampScore, buildTaskCompletionSummary, getTaskDisplayTitle, isOnlineTaskId, isValidScore, resolveTaskKkm } from '@/lib/penilaianUtils';
-import { syncOnlineTaskParent, syncTaskStudentGradesBatch, verifyGuruTaskPermission } from '@/lib/penilaianClient';
+import { fetchTaskDetailFromApi, syncOnlineTaskParent, updateTugasViaApi } from '@/lib/penilaianClient';
 import TaskCompletionPanel from '@/app/components/TaskCompletionPanel';
 
 export default function EditNilaiPage() {
@@ -39,59 +39,7 @@ export default function EditNilaiPage() {
 
 		const fetchDetailTugas = async () => {
 			try {
-				const supabase = createClient();
-				const { data: { user } } = await supabase.auth.getUser();
-				if (!user) throw new Error('Unauthenticated');
-
-				const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-				const role = userData?.role;
-				const userId = userData?.id_user;
-
-				let query = supabase.from('nilai_siswa').select(`
-					id,
-					tugas_id,
-					siswa_id,
-					nama_siswa,
-					nilai,
-					jumlah_benar,
-					nilai_tugas!inner (
-						guru_id,
-						kategori,
-						type,
-						deskripsi,
-						kelas,
-						mapel,
-						tanggal,
-						tahun_ajar,
-						semester,
-						mode_penilaian,
-						total_soal,
-						skala_maks,
-						pembulatan
-					)
-				`).eq('tugas_id', tugasId);
-
-				if (role === 'Guru' && userId) {
-					query = query.eq('nilai_tugas.guru_id', userId);
-				}
-
-				const { data: rawData, error } = await query;
-				if (error) throw error;
-
-				let tugasDetail = null;
-				let submittedSiswa = [];
-
-				if (rawData && rawData.length > 0) {
-					tugasDetail = rawData[0].nilai_tugas;
-					submittedSiswa = rawData;
-				} else {
-					// Fallback if no students inserted but task exists
-					const { data: tugasHead } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', tugasId).single();
-					if (tugasHead) {
-						if (role === 'Guru' && tugasHead.guru_id !== userId) throw new Error('Akses Ditolak');
-						tugasDetail = tugasHead;
-					}
-				}
+				const { header: tugasDetail, scores: submittedSiswa = [] } = await fetchTaskDetailFromApi(tugasId);
 
 				if (tugasDetail) {
 					const isOnline = isOnlineTaskId(tugasId);
@@ -116,27 +64,37 @@ export default function EditNilaiPage() {
 					} catch (e) {}
 					setTaskKkm(resolveTaskKkm({ kelas: tugasDetail.kelas, mapel: tugasDetail.mapel, kktpList }));
 
-					// Fetch all students for this class (urutkan nomor_absen lalu nama_lengkap, dengan fallback)
+					// Fetch all students for this class (via API server agar aman dari sesi client kedaluwarsa, dengan fallback Supabase)
 					let daftarSiswa = null;
-					let { data: dSiswa, error: errSiswa } = await supabase
-						.from('siswa')
-						.select('id, nama_lengkap, status, nomor_absen')
-						.eq('kelas', tugasDetail.kelas)
-						.order('nomor_absen', { ascending: true, nullsFirst: false })
-						.order('nama_lengkap', { ascending: true });
+					try {
+						const siswaRes = await fetch(`/api/siswa?kelas=${encodeURIComponent(tugasDetail.kelas)}`, { cache: 'no-store' });
+						if (siswaRes.ok) {
+							const siswaJson = await siswaRes.json();
+							if (Array.isArray(siswaJson)) daftarSiswa = siswaJson;
+						}
+					} catch (e) {}
 
-					if (errSiswa && (errSiswa.code === '42703' || errSiswa.message?.includes('nomor_absen'))) {
-						const fallback = await supabase
+					if (!daftarSiswa) {
+						const supabase = createClient();
+						let { data: dSiswa, error: errSiswa } = await supabase
 							.from('siswa')
-							.select('id, nama_lengkap, status')
+							.select('id, nama_lengkap, status, nomor_absen')
 							.eq('kelas', tugasDetail.kelas)
+							.order('nomor_absen', { ascending: true, nullsFirst: false })
 							.order('nama_lengkap', { ascending: true });
-						daftarSiswa = fallback.data;
-					} else {
-						daftarSiswa = dSiswa;
-					}
 
-					if (errSiswa && !daftarSiswa) console.error('Error fetching siswa', errSiswa);
+						if (errSiswa && (errSiswa.code === '42703' || errSiswa.message?.includes('nomor_absen'))) {
+							const fallback = await supabase
+								.from('siswa')
+								.select('id, nama_lengkap, status')
+								.eq('kelas', tugasDetail.kelas)
+								.order('nama_lengkap', { ascending: true });
+							daftarSiswa = fallback.data;
+						} else {
+							daftarSiswa = dSiswa;
+						}
+						if (errSiswa && !daftarSiswa) console.error('Error fetching siswa', errSiswa);
+					}
 
 					let finalSiswaList = [];
 
@@ -324,52 +282,33 @@ export default function EditNilaiPage() {
 		setSaving(true);
 
 		try {
-			const supabase = createClient();
-			const { data: { user } } = await supabase.auth.getUser();
-			const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-			const role = userData?.role;
-			const userId = userData?.id_user;
-
-			// Verify
-			const { data: existingTugas, error: fetchError } = await supabase.from('nilai_tugas').select('guru_id').eq('tugas_id', tugasId).single();
-			if (fetchError || !existingTugas) throw new Error('Tugas tidak ditemukan');
-
-			if (role === 'Guru' && userId) {
-				if (existingTugas.guru_id && existingTugas.guru_id !== userId) {
-					throw new Error('Akses Ditolak: Anda mencoba menyunting Tugas buatan kolega.');
-				}
-				const isAllowed = await verifyGuruTaskPermission(supabase, userId, kelas, mapel);
-				if (!isAllowed) throw new Error('Akses Ditolak: Modifikasi tugas di luar yurisdiksi kelas ini dilarang.');
-			}
-
 			const safeTotalSoal = Math.max(1, parseInt(totalSoal) || 100);
 			const safeSkalaMaks = clampScore(parseInt(skalaMaks) || 100, 1, 100);
-
-			// Update Header
 			const isOnline = isOnlineTaskId(tugasId);
-			const updates = isOnline
-				? {
-						kategori: type || 'Formatif',
-						deskripsi: judul.trim(),
-						tanggal: tanggal,
-						type,
-						mode_penilaian: modePenilaian,
-						total_soal: safeTotalSoal,
-						skala_maks: safeSkalaMaks,
-						pembulatan,
-				  }
-				: {
-						kategori: judul,
-						tanggal: tanggal,
-						type,
-						deskripsi,
-						mode_penilaian: modePenilaian,
-						total_soal: safeTotalSoal,
-						skala_maks: safeSkalaMaks,
-						pembulatan,
-				  };
-			const { error: updateError } = await supabase.from('nilai_tugas').update(updates).eq('tugas_id', tugasId);
-			if (updateError) throw updateError;
+
+			const nilaiPayload = siswaList
+				.filter((siswa) => !siswa.status || siswa.status === 'Aktif')
+				.map((siswa) => ({
+					siswa_id: siswa.id,
+					nama_siswa: siswa.nama_lengkap,
+					nilai: nilaiSiswa[siswa.id],
+					jumlah_benar: jumlahBenarSiswa[siswa.id],
+				}));
+
+			const batchRes = await updateTugasViaApi({
+				tugasId,
+				judul: judul.trim(),
+				type,
+				deskripsi,
+				kelas,
+				mapel,
+				tanggal,
+				mode_penilaian: modePenilaian,
+				total_soal: safeTotalSoal,
+				skala_maks: safeSkalaMaks,
+				pembulatan,
+				nilai: nilaiPayload,
+			});
 
 			if (isOnline) {
 				await syncOnlineTaskParent({
@@ -380,33 +319,7 @@ export default function EditNilaiPage() {
 				});
 			}
 
-			// Update nilai siswa aktif secara batch (siswa non-aktif/boyong dikecualikan agar tidak tertimpa/terhapus)
-			const entries = siswaList
-				.filter((siswa) => !siswa.status || siswa.status === 'Aktif')
-				.map((siswa) => {
-					const idSiswa = siswa.id;
-					const n = nilaiSiswa[idSiswa];
-					const b = jumlahBenarSiswa[idSiswa];
-					const hasValidBenar = isValidScore(b);
-					const hasValidScore = isValidScore(n);
-					const isValid = modePenilaian === 'jumlah_benar' ? hasValidBenar : hasValidScore;
-
-					return {
-						siswa_id: idSiswa,
-						nama_siswa: siswa.nama_lengkap,
-						status: siswa.status || 'Aktif',
-						isValid,
-						nilai: isValid
-							? (modePenilaian === 'jumlah_benar'
-									? Number(calcNilaiFromBenar(b, safeTotalSoal, safeSkalaMaks, pembulatan))
-									: clampScore(Number(n), 0, 100))
-							: null,
-						jumlah_benar: isValid && hasValidBenar ? parseFloat(b) : null,
-					};
-				});
-
-			const batchRes = await syncTaskStudentGradesBatch(supabase, { tugasId, entries });
-			const updatedCount = batchRes.updatedCount + batchRes.insertedCount;
+			const updatedCount = (batchRes?.updatedCount || 0) + (batchRes?.insertedCount || 0);
 
 			await Swal.fire({
 				icon: 'success',

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Loader from '@/app/components/loading';
@@ -54,10 +54,10 @@ function UrutanSiswaInner({
 	const searchParams = useSearchParams();
 	const router = useRouter();
 
-	const initialKelas = searchParams.get('kelas') || '';
+	const initialKelasRef = useRef(searchParams.get('kelas') || '');
 
 	const [kelasList, setKelasList] = useState([]);
-	const [selectedKelas, setSelectedKelas] = useState(initialKelas);
+	const [selectedKelas, setSelectedKelas] = useState(initialKelasRef.current);
 	const [siswaList, setSiswaList] = useState([]);
 	const [originalList, setOriginalList] = useState([]);
 	const [loadingKelas, setLoadingKelas] = useState(true);
@@ -93,9 +93,10 @@ function UrutanSiswaInner({
 					const list = Array.isArray(kData) ? kData : [];
 					setKelasList(list);
 
+					const requestedKelas = initialKelasRef.current;
 					const matchesInitial =
-						initialKelas &&
-						list.some((k) => (k.nama_kelas || k.kelas) === initialKelas);
+						requestedKelas &&
+						list.some((k) => (k.nama_kelas || k.kelas) === requestedKelas);
 
 					if (!matchesInitial && list.length > 0) {
 						setSelectedKelas(list[0].nama_kelas || list[0].kelas || '');
@@ -112,7 +113,7 @@ function UrutanSiswaInner({
 		};
 
 		initData();
-	}, [initialKelas, onlyWali]);
+	}, [onlyWali]);
 
 	// 2. Muat siswa di kelas terpilih
 	const fetchSiswa = useCallback(async (kelasNama) => {

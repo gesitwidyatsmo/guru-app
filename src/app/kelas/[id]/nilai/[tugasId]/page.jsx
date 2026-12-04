@@ -5,7 +5,7 @@ import { useEffect, useState, useCallback } from 'react';
 import SectionHeader from '@/app/components/SectionHeader';
 import Swal from 'sweetalert2';
 import { createClient } from '@/utils/supabase/client';
-import { deleteTugasById } from '@/lib/penilaianClient';
+import { deleteTugasById, fetchTaskDetailFromApi } from '@/lib/penilaianClient';
 import { buildTaskCompletionSummary, extractOnlineTaskPin, getTaskDisplayTitle, isOnlineTaskId, resolveTaskKkm } from '@/lib/penilaianUtils';
 import TaskCompletionPanel from '@/app/components/TaskCompletionPanel';
 import Link from 'next/link';
@@ -23,82 +23,40 @@ export default function DetailNilaiPage() {
 	const fetchDetailTugas = useCallback(async () => {
 		if (!tugasId) return;
 			try {
-				const supabase = createClient();
-				const { data: { user } } = await supabase.auth.getUser();
-				if (!user) throw new Error('Unauthenticated');
-
-				const { data: userData } = await supabase.from('users').select('role, id_user').eq('auth_id', user?.id).single();
-				const role = userData?.role;
-				const userId = userData?.id_user;
-
-				let query = supabase.from('nilai_siswa').select(`
-					id,
-					tugas_id,
-					siswa_id,
-					nama_siswa,
-					nilai,
-					jumlah_benar,
-					nilai_tugas!inner (
-						guru_id,
-						kategori,
-						type,
-						deskripsi,
-						kelas,
-						mapel,
-						tanggal,
-						tahun_ajar,
-						semester,
-						mode_penilaian,
-						total_soal,
-						skala_maks,
-						pembulatan
-					)
-				`).eq('tugas_id', tugasId);
-
-				if (role === 'Guru' && userId) {
-					query = query.eq('nilai_tugas.guru_id', userId);
-				}
-
-				const { data: rawData, error } = await query;
-				if (error) throw error;
-
-				let tugasDetail = null;
-				let submittedSiswa = [];
-
-				if (rawData && rawData.length > 0) {
-					tugasDetail = rawData[0].nilai_tugas;
-					submittedSiswa = rawData;
-				} else {
-					// Fallback if no students inserted but task exists
-					const { data: tugasHead } = await supabase.from('nilai_tugas').select('*').eq('tugas_id', tugasId).single();
-					if (tugasHead) {
-						if (role === 'Guru' && tugasHead.guru_id !== userId) throw new Error('Akses Ditolak');
-						tugasDetail = tugasHead;
-					}
-				}
+				const { header: tugasDetail, scores: submittedSiswa = [] } = await fetchTaskDetailFromApi(tugasId);
 
 				if (tugasDetail) {
-					// Fetch all students for this class (diurutkan berdasarkan nomor_absen resmi)
+					// Fetch all students for this class via server API (fallback ke Supabase client)
 					let daftarSiswa = null;
-					let { data: dSiswa, error: errSiswa } = await supabase
-						.from('siswa')
-						.select('id, nama_lengkap, status, nomor_absen')
-						.eq('kelas', tugasDetail.kelas)
-						.order('nomor_absen', { ascending: true, nullsFirst: false })
-						.order('nama_lengkap', { ascending: true });
-					
-					if (errSiswa && (errSiswa.code === '42703' || errSiswa.message?.includes('nomor_absen'))) {
-						const fallback = await supabase
+					try {
+						const siswaRes = await fetch(`/api/siswa?kelas=${encodeURIComponent(tugasDetail.kelas)}`, { cache: 'no-store' });
+						if (siswaRes.ok) {
+							const siswaJson = await siswaRes.json();
+							if (Array.isArray(siswaJson)) daftarSiswa = siswaJson;
+						}
+					} catch (e) {}
+
+					if (!daftarSiswa) {
+						const supabase = createClient();
+						let { data: dSiswa, error: errSiswa } = await supabase
 							.from('siswa')
-							.select('id, nama_lengkap, status')
+							.select('id, nama_lengkap, status, nomor_absen')
 							.eq('kelas', tugasDetail.kelas)
+							.order('nomor_absen', { ascending: true, nullsFirst: false })
 							.order('nama_lengkap', { ascending: true });
-						daftarSiswa = fallback.data;
-					} else {
-						daftarSiswa = dSiswa;
+
+						if (errSiswa && (errSiswa.code === '42703' || errSiswa.message?.includes('nomor_absen'))) {
+							const fallback = await supabase
+								.from('siswa')
+								.select('id, nama_lengkap, status')
+								.eq('kelas', tugasDetail.kelas)
+								.order('nama_lengkap', { ascending: true });
+							daftarSiswa = fallback.data;
+						} else {
+							daftarSiswa = dSiswa;
+						}
+						if (errSiswa && !daftarSiswa) console.error('Error fetching siswa', errSiswa);
 					}
-					
-					if (errSiswa && !daftarSiswa) console.error("Error fetching siswa", errSiswa);
 					
 					let finalSiswaList = [];
 

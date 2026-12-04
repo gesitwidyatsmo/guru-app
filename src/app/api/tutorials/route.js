@@ -4,6 +4,7 @@ import { getERaporAuth } from '@/lib/eraporAuth';
 import {
 	TUTORIAL_CATEGORIES,
 	TUTORIAL_TARGET_ROLES,
+	computeTutorialOrderUpdates,
 	getVideoEmbedInfo,
 	normalizeTutorialSteps,
 	normalizeTutorialVideos,
@@ -136,8 +137,27 @@ export async function POST(req) {
 		}
 
 		const parsedUrutan = Number.parseInt(body?.urutan, 10);
-		const urutan = Number.isFinite(parsedUrutan) ? parsedUrutan : 0;
+		const desiredUrutan = Number.isFinite(parsedUrutan) && parsedUrutan > 0 ? parsedUrutan : null;
 		const is_published = body?.is_published !== false;
+
+		const { data: existingRows, error: existingError } = await supabaseAdmin
+			.from('tutorials')
+			.select('id, urutan, created_at')
+			.order('urutan', { ascending: true })
+			.order('created_at', { ascending: true });
+
+		if (existingError) {
+			if (isMissingTableError(existingError)) {
+				return NextResponse.json(
+					{ error: 'Tabel tutorials belum dibuat. Jalankan migrasi SQL terlebih dahulu.' },
+					{ status: 503 }
+				);
+			}
+			throw existingError;
+		}
+
+		const safeExisting = Array.isArray(existingRows) ? existingRows : [];
+		const initialUrutan = safeExisting.length + 1;
 
 		const { data, error } = await supabaseAdmin
 			.from('tutorials')
@@ -149,7 +169,7 @@ export async function POST(req) {
 					deskripsi,
 					langkah,
 					videos,
-					urutan,
+					urutan: initialUrutan,
 					is_published,
 					created_by: auth.userId,
 				},
@@ -167,7 +187,29 @@ export async function POST(req) {
 			throw error;
 		}
 
-		return NextResponse.json({ tutorial: formatTutorialRow(data) }, { status: 201 });
+		const { finalTargetUrutan, changedItems } = computeTutorialOrderUpdates(
+			[...safeExisting, { id: data.id, urutan: data.urutan, created_at: data.created_at }],
+			data.id,
+			desiredUrutan ?? initialUrutan
+		);
+
+		if (changedItems.length > 0) {
+			const reorderResults = await Promise.all(
+				changedItems.map((item) =>
+					supabaseAdmin
+						.from('tutorials')
+						.update({ urutan: item.urutan })
+						.eq('id', item.id)
+				)
+			);
+			const reorderErr = reorderResults.find((r) => r.error)?.error;
+			if (reorderErr) throw reorderErr;
+		}
+
+		return NextResponse.json(
+			{ tutorial: formatTutorialRow({ ...data, urutan: finalTargetUrutan }) },
+			{ status: 201 }
+		);
 	} catch (error) {
 		console.error('POST /api/tutorials error:', error);
 		return NextResponse.json(
