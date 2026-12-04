@@ -93,17 +93,33 @@ export function extractYouTubeVideoId(rawUrl) {
 	const text = String(rawUrl || '').trim();
 	if (!text) return null;
 
-	const shortMatch = text.match(/youtu\.be\/([a-zA-Z0-9_-]{6,})/i);
+	const shortMatch = text.match(/(?:^|\/\/)(?:www\.)?youtu\.be\/([a-zA-Z0-9_-]{6,})/i);
 	if (shortMatch?.[1]) return shortMatch[1];
 
-	const watchMatch = text.match(/youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)([a-zA-Z0-9_-]{6,})/i);
+	const watchMatch = text.match(
+		/(?:youtube\.com|youtube-nocookie\.com)\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)([a-zA-Z0-9_-]{6,})/i
+	);
 	if (watchMatch?.[1]) return watchMatch[1];
 
 	return null;
 }
 
 /**
- * Mengubah URL video mentah (terutama Google Drive) menjadi informasi embed aman untuk iframe.
+ * Memformat durasi detik menjadi `MM:SS` atau `HH:MM:SS`.
+ * @param {number} totalSeconds
+ * @returns {string}
+ */
+export function formatVideoTime(totalSeconds) {
+	const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+	const h = Math.floor(sec / 3600);
+	const m = Math.floor((sec % 3600) / 60);
+	const s = sec % 60;
+	const pad = (n) => String(n).padStart(2, '0');
+	return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/**
+ * Mengubah URL video mentah (Google Drive atau YouTube) menjadi informasi embed aman untuk iframe.
  * @param {string} rawUrl
  * @returns {{ provider: 'gdrive'|'youtube'|'none'|'invalid', fileId: string|null, embedUrl: string, openUrl: string, isValid: boolean }}
  */
@@ -129,7 +145,7 @@ export function getVideoEmbedInfo(rawUrl) {
 		return {
 			provider: 'youtube',
 			fileId: ytId,
-			embedUrl: `https://www.youtube.com/embed/${ytId}`,
+			embedUrl: `https://www.youtube.com/embed/${ytId}?rel=0&modestbranding=1&playsinline=1&enablejsapi=1`,
 			openUrl: `https://www.youtube.com/watch?v=${ytId}`,
 			isValid: true,
 		};

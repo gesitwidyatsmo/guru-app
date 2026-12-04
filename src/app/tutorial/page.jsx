@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import {
 	ArrowLeft,
@@ -9,6 +10,7 @@ import {
 	ChevronUp,
 	Film,
 	ListOrdered,
+	Maximize2,
 	Play,
 	Search,
 	Settings,
@@ -57,8 +59,12 @@ export default function TutorialPage() {
 	const [activeVideoByTutorial, setActiveVideoByTutorial] = useState({});
 	// Menyimpan tutorial ID mana yang sedang menampilkan player inline
 	const [openPlayerByTutorial, setOpenPlayerByTutorial] = useState({});
+	// Pilihan mode putar video: 'fullscreen' (langsung layar penuh) atau 'inline' (di dalam halaman)
+	const [videoPlayMode, setVideoPlayMode] = useState('fullscreen');
 	// Modal fullscreen video player
 	const [modalPlayer, setModalPlayer] = useState(null);
+	const fullscreenModalRef = useRef(null);
+	const enteredNativeFsRef = useRef(false);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -115,8 +121,21 @@ export default function TutorialPage() {
 		const onKeyDown = (e) => {
 			if (e.key === 'Escape') setModalPlayer(null);
 		};
+		const onFsChange = () => {
+			const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+			if (!fsEl && enteredNativeFsRef.current) {
+				enteredNativeFsRef.current = false;
+				setModalPlayer(null);
+			}
+		};
 		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
+		document.addEventListener('fullscreenchange', onFsChange);
+		document.addEventListener('webkitfullscreenchange', onFsChange);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown);
+			document.removeEventListener('fullscreenchange', onFsChange);
+			document.removeEventListener('webkitfullscreenchange', onFsChange);
+		};
 	}, [modalPlayer]);
 
 	const categories = useMemo(() => {
@@ -177,9 +196,49 @@ export default function TutorialPage() {
 		setExpandedId((prev) => (prev === id ? null : id));
 	};
 
-	const handleOpenVideo = (tutorialId, videoIndex = 0) => {
-		setActiveVideoByTutorial((prev) => ({ ...prev, [tutorialId]: videoIndex }));
-		setOpenPlayerByTutorial((prev) => ({ ...prev, [tutorialId]: true }));
+	const openFullscreenVideoModal = async (title, videos, videoIndex = 0) => {
+		enteredNativeFsRef.current = false;
+		flushSync(() => {
+			setModalPlayer({
+				title,
+				videos,
+				selectedIndex: videoIndex,
+			});
+		});
+
+		const el = fullscreenModalRef.current;
+		const reqFs = el?.requestFullscreen || el?.webkitRequestFullscreen;
+		if (reqFs) {
+			try {
+				await reqFs.call(el);
+				enteredNativeFsRef.current = true;
+			} catch {
+				// Tetap tampil sebagai layar penuh penuh-viewport (mis. iOS Safari)
+			}
+		}
+	};
+
+	const closeFullscreenVideoModal = async () => {
+		enteredNativeFsRef.current = false;
+		const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+		if (fsEl) {
+			try {
+				if (document.exitFullscreen) await document.exitFullscreen();
+				else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+			} catch {
+				// Abaikan jika gagal keluar fullscreen
+			}
+		}
+		setModalPlayer(null);
+	};
+
+	const handleOpenVideo = (item, videoIndex = 0) => {
+		setActiveVideoByTutorial((prev) => ({ ...prev, [item.id]: videoIndex }));
+		if (videoPlayMode === 'fullscreen') {
+			openFullscreenVideoModal(item.judul, item.videos || [], videoIndex);
+			return;
+		}
+		setOpenPlayerByTutorial((prev) => ({ ...prev, [item.id]: true }));
 	};
 
 	const handleCloseVideo = (tutorialId) => {
@@ -453,15 +512,46 @@ export default function TutorialPage() {
 														</h3>
 													</div>
 
-													{isPlayerOpen && videos.length > 0 && (
-														<button
-															type='button'
-															onClick={() => handleCloseVideo(item.id)}
-															className='inline-flex items-center gap-1 px-3 py-1 bg-white hover:bg-rose-100 border-2 border-black rounded-lg text-xs font-black cursor-pointer'>
-															<X className='w-3.5 h-3.5' />
-															<span>Tutup Pemutar</span>
-														</button>
-													)}
+													<div className='flex flex-wrap items-center gap-2'>
+														{videos.length > 0 && (
+															<div
+																className='inline-flex items-center bg-white border-2 border-black rounded-xl p-0.5 shadow-[2px_2px_0px_0px_#0D0D0D]'
+																role='group'
+																aria-label='Mode putar video'>
+																<button
+																	type='button'
+																	onClick={() => setVideoPlayMode('fullscreen')}
+																	className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black uppercase transition-colors cursor-pointer ${
+																		videoPlayMode === 'fullscreen'
+																			? 'bg-[#F5C518] text-black'
+																			: 'text-gray-600 hover:text-black'
+																	}`}>
+																	<Maximize2 className='w-3 h-3' />
+																	<span>Layar Penuh</span>
+																</button>
+																<button
+																	type='button'
+																	onClick={() => setVideoPlayMode('inline')}
+																	className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black uppercase transition-colors cursor-pointer ${
+																		videoPlayMode === 'inline'
+																			? 'bg-black text-white'
+																			: 'text-gray-600 hover:text-black'
+																	}`}>
+																	<span>Di Halaman</span>
+																</button>
+															</div>
+														)}
+
+														{isPlayerOpen && videos.length > 0 && (
+															<button
+																type='button'
+																onClick={() => handleCloseVideo(item.id)}
+																className='inline-flex items-center gap-1 px-3 py-1 bg-white hover:bg-rose-100 border-2 border-black rounded-lg text-xs font-black cursor-pointer'>
+																<X className='w-3.5 h-3.5' />
+																<span>Tutup Pemutar</span>
+															</button>
+														)}
+													</div>
 												</div>
 
 												{videos.length === 0 ? (
@@ -478,7 +568,7 @@ export default function TutorialPage() {
 																	<button
 																		key={`${vid.url}-${vIdx}`}
 																		type='button'
-																		onClick={() => handleOpenVideo(item.id, vIdx)}
+																		onClick={() => handleOpenVideo(item, vIdx)}
 																		className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border-2 border-black text-xs sm:text-sm font-black transition-all cursor-pointer ${
 																			isSelected
 																				? 'bg-[#F5C518] text-black shadow-[3px_3px_0px_0px_#0D0D0D]'
@@ -488,6 +578,9 @@ export default function TutorialPage() {
 																		<span>
 																			{vid.judul || `Putar Video ${vIdx + 1}`}
 																		</span>
+																		{videoPlayMode === 'fullscreen' && (
+																			<Maximize2 className='w-3.5 h-3.5 opacity-90 shrink-0' />
+																		)}
 																	</button>
 																);
 															})}
@@ -498,13 +591,14 @@ export default function TutorialPage() {
 															<TutorialVideoPlayer
 																videos={videos}
 																selectedIndex={activeVideoIdx}
-																onSelectVideo={(vIdx) => handleOpenVideo(item.id, vIdx)}
+																onSelectVideo={(vIdx) => {
+																	setActiveVideoByTutorial((prev) => ({
+																		...prev,
+																		[item.id]: vIdx,
+																	}));
+																}}
 																onExpandModal={(vIdx) =>
-																	setModalPlayer({
-																		title: item.judul,
-																		videos,
-																		selectedIndex: vIdx,
-																	})
+																	openFullscreenVideoModal(item.judul, videos, vIdx)
 																}
 																showSelector={false}
 															/>
@@ -524,31 +618,37 @@ export default function TutorialPage() {
 			{/* Modal Pemutar Video Layar Penuh */}
 			{modalPlayer && (
 				<div
-					className='fixed inset-0 z-[150] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4'
-					onClick={() => setModalPlayer(null)}>
+					ref={fullscreenModalRef}
+					className='fixed inset-0 z-[150] bg-black flex flex-col p-3 sm:p-5 gap-3'
+					onClick={closeFullscreenVideoModal}>
 					<div
-						className='w-full max-w-4xl bg-[#FFF5F0] border-[3px] border-black rounded-2xl p-4 sm:p-5 shadow-[8px_8px_0px_0px_#F5C518] space-y-4'
+						className='w-full h-full flex flex-col gap-3'
 						onClick={(e) => e.stopPropagation()}>
-						<div className='flex items-center justify-between gap-3'>
-							<h3 className='text-base sm:text-lg font-black text-black truncate'>
+						<div className='flex items-center justify-between gap-3 shrink-0'>
+							<h3 className='text-sm sm:text-lg font-black text-white truncate'>
 								🎬 {modalPlayer.title}
 							</h3>
 							<button
 								type='button'
-								onClick={() => setModalPlayer(null)}
-								className='p-2 bg-[#E8451A] text-white border-2 border-black rounded-xl shadow-[2px_2px_0px_0px_#0D0D0D] hover:bg-rose-600 cursor-pointer'
-								title='Tutup (Esc)'>
+								onClick={closeFullscreenVideoModal}
+								className='inline-flex items-center gap-1.5 px-3 py-2 bg-[#E8451A] text-white border-2 border-white rounded-xl text-xs font-black uppercase hover:bg-rose-600 cursor-pointer shrink-0'
+								title='Tutup Layar Penuh (Esc)'>
 								<X className='w-4 h-4' />
+								<span>Tutup</span>
 							</button>
 						</div>
 
-						<TutorialVideoPlayer
-							videos={modalPlayer.videos}
-							selectedIndex={modalPlayer.selectedIndex}
-							onSelectVideo={(idx) =>
-								setModalPlayer((prev) => (prev ? { ...prev, selectedIndex: idx } : null))
-							}
-						/>
+						<div className='flex-1 min-h-0'>
+							<TutorialVideoPlayer
+								videos={modalPlayer.videos}
+								selectedIndex={modalPlayer.selectedIndex}
+								onSelectVideo={(idx) =>
+									setModalPlayer((prev) => (prev ? { ...prev, selectedIndex: idx } : null))
+								}
+								fillViewport={true}
+								showFullscreenButton={false}
+							/>
+						</div>
 					</div>
 				</div>
 			)}

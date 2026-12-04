@@ -1,6 +1,7 @@
 import {
 	extractGoogleDriveFileId,
 	extractYouTubeVideoId,
+	formatVideoTime,
 	getVideoEmbedInfo,
 	normalizeTutorialSteps,
 	normalizeTutorialVideos,
@@ -41,9 +42,20 @@ describe('Unit Test: tutorialUtils', () => {
 	});
 
 	describe('extractYouTubeVideoId', () => {
-		test('mengekstrak ID dari link watch dan youtu.be', () => {
+		test('mengekstrak ID dari link watch, youtu.be, shorts, live, dan nocookie', () => {
 			expect(extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
 			expect(extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?si=test')).toBe('dQw4w9WgXcQ');
+			expect(extractYouTubeVideoId('https://www.youtube.com/shorts/AbCdEf12345')).toBe('AbCdEf12345');
+			expect(extractYouTubeVideoId('https://www.youtube.com/live/ZyXwVu98765')).toBe('ZyXwVu98765');
+			expect(extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+		});
+	});
+
+	describe('formatVideoTime', () => {
+		test('memformat detik ke MM:SS dan HH:MM:SS', () => {
+			expect(formatVideoTime(0)).toBe('00:00');
+			expect(formatVideoTime(75)).toBe('01:15');
+			expect(formatVideoTime(3665)).toBe('1:01:05');
 		});
 	});
 

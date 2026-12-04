@@ -510,7 +510,7 @@ export default function AdminTutorialPage() {
 			if (!getVideoEmbedInfo(cleanVideos[i].url).isValid) {
 				swalError(
 					'Link Video Tidak Valid',
-					`Link pada Video ke-${i + 1} ("${cleanVideos[i].judul}") harus berupa link Google Drive (atau YouTube) yang valid.`
+					`Link pada Video ke-${i + 1} ("${cleanVideos[i].judul}") harus berupa link Google Drive atau YouTube yang valid.`
 				);
 				return;
 			}
@@ -726,7 +726,7 @@ export default function AdminTutorialPage() {
 										</span>
 										<span className='inline-flex items-center gap-1'>
 											<Film className='w-3.5 h-3.5' />
-											{item.videos?.length || 0} Video Drive
+											{item.videos?.length || 0} Video
 										</span>
 									</div>
 								</div>
@@ -951,16 +951,16 @@ export default function AdminTutorialPage() {
 								</div>
 							</div>
 
-							{/* Builder Pilihan Video Google Drive */}
+							{/* Builder Pilihan Video (Google Drive / YouTube) */}
 							<div className='space-y-3 border-t-2 border-black pt-5'>
 								<div className='flex flex-wrap items-center justify-between gap-2'>
 									<div>
 										<h3 className='text-sm font-black uppercase tracking-wide flex items-center gap-2'>
 											<Film className='w-4 h-4' />
-											<span>Pilihan Video Google Drive ({form.videos.length})</span>
+											<span>Pilihan Video Tutorial ({form.videos.length})</span>
 										</h3>
 										<p className='text-[11px] font-medium text-gray-600 mt-0.5'>
-											Tempelkan link share Google Drive (pastikan akses disetel ke &ldquo;Siapa saja yang memiliki link&rdquo;).
+											Tempelkan link <strong>Google Drive</strong> atau <strong>YouTube</strong> &mdash; sistem otomatis mengenali keduanya. Gunakan YouTube (Unlisted) jika ingin kontrol Play, Mundur/Maju 10d, Waktu &amp; Volume kustom.
 										</p>
 									</div>
 									<button
@@ -974,7 +974,7 @@ export default function AdminTutorialPage() {
 
 								{form.videos.length === 0 ? (
 									<div className='p-4 bg-[#FFF5F0] border-2 border-dashed border-gray-400 rounded-xl text-xs font-medium text-gray-600'>
-										Belum ada video ditambahkan. Klik &ldquo;Tambah Video&rdquo; untuk menyematkan link Google Drive.
+										Belum ada video ditambahkan. Klik &ldquo;Tambah Video&rdquo; untuk menyematkan link Google Drive atau YouTube.
 									</div>
 								) : (
 									<div className='space-y-3'>
@@ -986,9 +986,19 @@ export default function AdminTutorialPage() {
 													key={vIdx}
 													className='bg-[#FFF5F0] border-2 border-black rounded-xl p-3.5 space-y-2.5'>
 													<div className='flex items-center justify-between gap-2'>
-														<span className='px-2 py-0.5 bg-[#2F80ED] text-white text-xs font-black rounded'>
-															Video #{vIdx + 1}
-														</span>
+														<div className='flex items-center gap-2'>
+															<span className='px-2 py-0.5 bg-[#2F80ED] text-white text-xs font-black rounded'>
+																Video #{vIdx + 1}
+															</span>
+															{info.isValid && (
+																<span
+																	className={`px-2 py-0.5 text-white text-[10px] font-black uppercase rounded ${
+																		info.provider === 'youtube' ? 'bg-rose-600' : 'bg-[#00A693]'
+																	}`}>
+																	{info.provider === 'youtube' ? 'YouTube' : 'Google Drive'}
+																</span>
+															)}
+														</div>
 														<div className='flex items-center gap-2'>
 															{info.isValid && (
 																<button
@@ -1026,7 +1036,7 @@ export default function AdminTutorialPage() {
 														onChange={(e) =>
 															updateVideo(vIdx, 'url', e.target.value)
 														}
-														placeholder='https://drive.google.com/file/d/FILE_ID/view?usp=sharing'
+														placeholder='Link Google Drive (drive.google.com/file/d/...) atau YouTube (youtu.be/...)'
 														className='w-full bg-white border-2 border-black rounded-lg px-3 py-1.5 text-xs sm:text-sm font-mono focus:outline-none'
 													/>
 
@@ -1036,14 +1046,16 @@ export default function AdminTutorialPage() {
 																<>
 																	<CheckCircle2 className='w-3.5 h-3.5 text-emerald-600 shrink-0' />
 																	<span className='text-emerald-800'>
-																		Link {info.provider === 'gdrive' ? 'Google Drive' : 'YouTube'} valid &mdash; siap diputar di GuruApp.
+																		{info.provider === 'youtube'
+																			? 'Link YouTube terdeteksi — siap diputar dengan kontrol Play, -10d/+10d, Waktu & Volume.'
+																			: 'Link Google Drive terdeteksi — siap diputar di GuruApp.'}
 																	</span>
 																</>
 															) : (
 																<>
 																	<AlertTriangle className='w-3.5 h-3.5 text-rose-600 shrink-0' />
 																	<span className='text-rose-700'>
-																		Link belum dikenali sebagai link file Google Drive.
+																		Link belum dikenali sebagai tautan Google Drive atau YouTube yang valid.
 																	</span>
 																</>
 															)}

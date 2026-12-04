@@ -128,7 +128,7 @@ export async function POST(req) {
 			if (!embedInfo.isValid) {
 				return NextResponse.json(
 					{
-						error: `Link video ke-${i + 1} ("${videos[i].judul}") tidak dikenali. Gunakan link share Google Drive yang valid.`,
+						error: `Link video ke-${i + 1} ("${videos[i].judul}") tidak dikenali. Gunakan link Google Drive atau YouTube yang valid.`,
 					},
 					{ status: 400 }
 				);
