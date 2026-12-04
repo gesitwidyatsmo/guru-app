@@ -4,6 +4,8 @@ import { useState, useEffect, useMemo } from 'react';
 import Swal from 'sweetalert2';
 import { X, CalendarCheck2, ShieldAlert } from 'lucide-react';
 
+const EMPTY_KELAS_LIST = [];
+
 /**
  * Modal bersama untuk pengisian massal data "Diterima di sekolah ini" (Di kelas & Pada tanggal)
  * per rombel dengan perlindungan agar data siswa pindahan yang sudah diisi tidak tertimpa.
@@ -12,7 +14,7 @@ export default function ModalMassalDiterimaSiswa({
 	isOpen,
 	onClose,
 	onSuccess,
-	kelasList = [],
+	kelasList = EMPTY_KELAS_LIST,
 	defaultKelas = '',
 	students = [],
 	lockKelas = false,

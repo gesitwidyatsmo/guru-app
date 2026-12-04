@@ -1,14 +1,13 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Loader from '@/app/components/loading';
 import Swal from 'sweetalert2';
 import { swalProcess, swalSuccess, swalError } from '@/lib/swal';
 import * as XLSX from 'xlsx';
 import {
-	Users,
 	ArrowLeft,
 	Search,
 	UserPlus,
@@ -16,18 +15,22 @@ import {
 	Edit3,
 	Trash2,
 	MessageCircle,
-	ExternalLink,
 	RefreshCw,
 	SlidersHorizontal,
 	Eye,
-	CheckCircle,
 	CalendarCheck2,
+	ArrowUpDown,
 } from 'lucide-react';
 import ModalEditBiodataSiswa from '@/app/components/ModalEditBiodataSiswa';
 import ModalMassalDiterimaSiswa from '@/app/components/ModalMassalDiterimaSiswa';
 
-export default function WaliKelasBiodataPage() {
+const getPhone = (s) => s?.no_hp || s?.telepon_siswa || '';
+const getWaliName = (s) => s?.nama_wali || s?.wali_siswa || '';
+
+function WaliKelasBiodataContent() {
 	const router = useRouter();
+	const searchParams = useSearchParams();
+	const requestedKelasId = searchParams.get('id_kelas') || '';
 
 	const [dataHub, setDataHub] = useState(null);
 	const [loading, setLoading] = useState(true);
@@ -48,7 +51,10 @@ export default function WaliKelasBiodataPage() {
 	const fetchHubData = useCallback(async () => {
 		try {
 			setRefreshing(true);
-			const res = await fetch('/api/wali-kelas/my-class');
+			const url = requestedKelasId
+				? `/api/wali-kelas/my-class?id_kelas=${encodeURIComponent(requestedKelasId)}`
+				: '/api/wali-kelas/my-class';
+			const res = await fetch(url, { cache: 'no-store' });
 			if (!res.ok) {
 				if (res.status === 401) {
 					router.replace('/login');
@@ -69,7 +75,7 @@ export default function WaliKelasBiodataPage() {
 			setLoading(false);
 			setRefreshing(false);
 		}
-	}, [router]);
+	}, [router, requestedKelasId]);
 
 	useEffect(() => {
 		fetchHubData();
@@ -77,9 +83,15 @@ export default function WaliKelasBiodataPage() {
 
 	const kelas = dataHub?.kelas;
 	const isWaliKelas = Boolean(dataHub?.isWaliKelas);
+	const isReadOnly = dataHub?.userRole === 'Kepala Sekolah';
+
 	const allStudents = useMemo(() => {
 		return dataHub?.allSiswa || dataHub?.siswaList || [];
 	}, [dataHub]);
+
+	const activeStudents = useMemo(() => {
+		return allStudents.filter((s) => s.status === 'Aktif');
+	}, [allStudents]);
 
 	// Filtered students list
 	const filteredSiswa = useMemo(() => {
@@ -102,8 +114,14 @@ export default function WaliKelasBiodataPage() {
 		});
 	}, [allStudents, searchQuery, filterStatus, filterGender]);
 
+	const showIdentitas = viewMode === 'semua' || viewMode === 'identitas';
+	const showAlamat = viewMode === 'semua' || viewMode === 'alamat';
+	const showOrtu = viewMode === 'semua' || viewMode === 'ortu';
+	const totalColumns = 8 + (showIdentitas ? 9 : 0) + (showAlamat ? 7 : 0) + (showOrtu ? 14 : 0);
+
 	// Handler: Open Create Modal
 	const handleOpenCreate = () => {
+		if (isReadOnly) return;
 		setSelectedSiswa(null);
 		setIsCreateMode(true);
 		setIsModalOpen(true);
@@ -111,13 +129,14 @@ export default function WaliKelasBiodataPage() {
 
 	// Handler: Open Edit Modal
 	const handleOpenEdit = (siswa) => {
+		if (isReadOnly) return;
 		setSelectedSiswa(siswa);
 		setIsCreateMode(false);
 		setIsModalOpen(true);
 	};
 
-	// Handler: Submit Create / Edit
-	const handleSubmitBiodata = async (payload, isCreate) => {
+	// Handler: Submit Create / Edit / Status Update
+	const handleSubmitBiodata = async (payload, isCreate, customSuccessMsg = '') => {
 		try {
 			swalProcess('Menyimpan Data...', 'Mohon tunggu, sedang menghubungi server...');
 			const url = '/api/siswa';
@@ -129,21 +148,33 @@ export default function WaliKelasBiodataPage() {
 				body: JSON.stringify(payload),
 			});
 
-			const json = await res.json();
+			const rawText = await res.text();
+			let json = {};
+			try {
+				json = rawText ? JSON.parse(rawText) : {};
+			} catch {
+				json = {};
+			}
+
 			if (!res.ok) {
-				throw new Error(json.error || 'Gagal menyimpan biodata siswa.');
+				throw new Error(json.error || `Gagal menyimpan biodata siswa (HTTP ${res.status}).`);
 			}
 
 			setIsModalOpen(false);
 			await fetchHubData();
-			swalSuccess('Berhasil!', isCreate ? 'Siswa baru berhasil ditambahkan ke rombel.' : 'Biodata siswa berhasil diperbarui.', 2000);
+			swalSuccess(
+				'Berhasil!',
+				customSuccessMsg || (isCreate ? 'Siswa baru berhasil ditambahkan ke rombel.' : 'Biodata siswa berhasil diperbarui.'),
+				2000
+			);
 		} catch (err) {
 			swalError('Gagal Menyimpan', err.message);
 		}
 	};
 
-	// Handler: Quick Ubah Status
+	// Handler: Quick Ubah Status (hanya kirim id & status agar kolom lain termasuk legacy tidak tertimpa)
 	const handleUbahStatus = async (siswa) => {
+		if (isReadOnly) return;
 		const { value: statusPilihan } = await Swal.fire({
 			title: 'UBAH STATUS SISWA',
 			html: `Perbarui status akademik untuk <b>${siswa.nama_lengkap}</b>:`,
@@ -165,12 +196,17 @@ export default function WaliKelasBiodataPage() {
 		});
 
 		if (statusPilihan && statusPilihan !== siswa.status) {
-			await handleSubmitBiodata({ ...siswa, status: statusPilihan }, false);
+			await handleSubmitBiodata(
+				{ id: siswa.id, status: statusPilihan },
+				false,
+				`Status ${siswa.nama_lengkap} diperbarui menjadi ${statusPilihan}.`
+			);
 		}
 	};
 
 	// Handler: Hapus Siswa
 	const handleDeleteSiswa = async (siswa) => {
+		if (isReadOnly) return;
 		const result = await Swal.fire({
 			title: 'HAPUS SISWA?',
 			html: `Anda yakin ingin menghapus data siswa <b>${siswa.nama_lengkap}</b>?<br/><small class="text-red-600 font-bold">Perhatian: Gunakan fitur Ubah Status jika siswa pindah/lulus agar riwayat nilainya tetap aman.</small>`,
@@ -184,7 +220,7 @@ export default function WaliKelasBiodataPage() {
 			allowOutsideClick: () => !Swal.isLoading(),
 			preConfirm: async () => {
 				try {
-					const res = await fetch(`/api/siswa?id=${siswa.id}`, { method: 'DELETE' });
+					const res = await fetch(`/api/siswa?id=${encodeURIComponent(siswa.id)}`, { method: 'DELETE' });
 					const json = await res.json();
 
 					if (!res.ok) {
@@ -213,6 +249,7 @@ export default function WaliKelasBiodataPage() {
 
 		const dataToExport = filteredSiswa.map((s, idx) => ({
 			No: idx + 1,
+			'No. Absen': s.nomor_absen ?? '',
 			NIS: s.nis || '',
 			NISN: s.nisn || '',
 			NIK: s.nik || '',
@@ -237,7 +274,7 @@ export default function WaliKelasBiodataPage() {
 			Kecamatan: s.kecamatan || '',
 			'Kode Pos': s.kode_pos || '',
 			'Jenis Tinggal': s.jenis_tinggal || '',
-			'No HP / WA': s.no_hp || '',
+			'No HP / WA': getPhone(s),
 			'Nama Ayah': s.nama_ayah || '',
 			'Pendidikan Ayah': s.pendidikan_ayah || '',
 			'Pekerjaan Ayah': s.pekerjaan_ayah || '',
@@ -246,7 +283,7 @@ export default function WaliKelasBiodataPage() {
 			'Pekerjaan Ibu': s.pekerjaan_ibu || '',
 			'Alamat Orang Tua': s.alamat_orang_tua || '',
 			'Telp Orang Tua': s.telepon_orang_tua || '',
-			'Nama Wali': s.nama_wali || '',
+			'Nama Wali': getWaliName(s),
 			'Pendidikan Wali': s.pendidikan_wali || '',
 			'Pekerjaan Wali': s.pekerjaan_wali || '',
 			'Alamat Wali': s.alamat_wali || '',
@@ -300,13 +337,18 @@ export default function WaliKelasBiodataPage() {
 							<ArrowLeft className='w-5 h-5 text-black' strokeWidth={2.5} />
 						</Link>
 						<div>
-							<div className='flex items-center gap-2'>
+							<div className='flex items-center gap-2 flex-wrap'>
 								<span className='px-2.5 py-0.5 bg-[#0D0D0D] text-white text-[11px] font-black uppercase tracking-wider'>
 									Wali Kelas Hub
 								</span>
 								<span className='text-xs font-bold text-[#0D0D0D] uppercase'>
 									Rombel {kelas.nama_kelas}
 								</span>
+								{isReadOnly && (
+									<span className='px-2 py-0.5 bg-white text-black border border-black text-[10px] font-black uppercase'>
+										Mode Monitoring (Hanya-Baca)
+									</span>
+								)}
 							</div>
 							<h1 className='text-xl sm:text-2xl md:text-3xl font-black text-[#0D0D0D] uppercase tracking-tight mt-0.5'>
 								Manajemen & CRUD Biodata Siswa Sekaligus
@@ -315,24 +357,36 @@ export default function WaliKelasBiodataPage() {
 					</div>
 
 					<div className='flex flex-wrap items-center gap-2.5'>
-						<button
-							onClick={() => setIsMassalDiterimaOpen(true)}
-							className='px-3.5 py-2.5 bg-emerald-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
-							<CalendarCheck2 className='w-4 h-4' />
-							<span>Isi Massal Diterima</span>
-						</button>
+						{!isReadOnly && (
+							<>
+								<Link
+									href={`/wali-kelas/urutan?kelas=${encodeURIComponent(kelas.nama_kelas)}`}
+									className='px-3.5 py-2.5 bg-cyan-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5'>
+									<ArrowUpDown className='w-4 h-4' />
+									<span>Atur No. Absen</span>
+								</Link>
+								<button
+									onClick={() => setIsMassalDiterimaOpen(true)}
+									className='px-3.5 py-2.5 bg-emerald-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+									<CalendarCheck2 className='w-4 h-4' />
+									<span>Isi Massal Diterima</span>
+								</button>
+							</>
+						)}
 						<button
 							onClick={handleExportExcel}
-							className='px-3.5 py-2.5 bg-white text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5'>
+							className='px-3.5 py-2.5 bg-white text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
 							<Download className='w-4 h-4' />
 							<span>Download Excel</span>
 						</button>
-						<button
-							onClick={handleOpenCreate}
-							className='px-4 py-2.5 bg-[#A3E635] text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5'>
-							<UserPlus className='w-4 h-4' />
-							<span>Tambah Siswa</span>
-						</button>
+						{!isReadOnly && (
+							<button
+								onClick={handleOpenCreate}
+								className='px-4 py-2.5 bg-[#A3E635] text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+								<UserPlus className='w-4 h-4' />
+								<span>Tambah Siswa</span>
+							</button>
+						)}
 					</div>
 				</div>
 			</div>
@@ -341,27 +395,30 @@ export default function WaliKelasBiodataPage() {
 			<div className='max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6'>
 				{/* STATS & QUICK INFO CARDS */}
 				<div className='grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4'>
-					<div className='bg-white p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
-						<p className='text-[11px] font-black uppercase text-gray-500 tracking-wider'>Total Siswa Rombel</p>
-						<p className='text-2xl sm:text-3xl font-black text-[#0D0D0D] mt-0.5'>{allStudents.length}</p>
+					<div className='bg-emerald-50 p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
+						<p className='text-[11px] font-black uppercase text-emerald-900 tracking-wider'>Siswa Aktif Rombel</p>
+						<p className='text-2xl sm:text-3xl font-black text-emerald-950 mt-0.5'>{activeStudents.length}</p>
 					</div>
 					<div className='bg-blue-50 p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
-						<p className='text-[11px] font-black uppercase text-blue-900 tracking-wider'>Laki-Laki</p>
+						<p className='text-[11px] font-black uppercase text-blue-900 tracking-wider'>Laki-Laki (Aktif)</p>
 						<p className='text-2xl sm:text-3xl font-black text-blue-950 mt-0.5'>
-							{allStudents.filter((s) => s.jenis_kelamin === 'Laki-laki').length}
+							{activeStudents.filter((s) => s.jenis_kelamin === 'Laki-laki').length}
 						</p>
 					</div>
 					<div className='bg-pink-50 p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
-						<p className='text-[11px] font-black uppercase text-pink-900 tracking-wider'>Perempuan</p>
+						<p className='text-[11px] font-black uppercase text-pink-900 tracking-wider'>Perempuan (Aktif)</p>
 						<p className='text-2xl sm:text-3xl font-black text-pink-950 mt-0.5'>
-							{allStudents.filter((s) => s.jenis_kelamin === 'Perempuan').length}
+							{activeStudents.filter((s) => s.jenis_kelamin === 'Perempuan').length}
 						</p>
 					</div>
-					<div className='bg-emerald-50 p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
-						<p className='text-[11px] font-black uppercase text-emerald-900 tracking-wider'>Siswa Aktif</p>
-						<p className='text-2xl sm:text-3xl font-black text-emerald-950 mt-0.5'>
-							{allStudents.filter((s) => s.status === 'Aktif').length}
-						</p>
+					<div className='bg-white p-4 border-[3px] border-[#0D0D0D] shadow-[3px_3px_0_#000]'>
+						<p className='text-[11px] font-black uppercase text-gray-500 tracking-wider'>Total Data Tercatat</p>
+						<p className='text-2xl sm:text-3xl font-black text-[#0D0D0D] mt-0.5'>{allStudents.length}</p>
+						{allStudents.length > activeStudents.length && (
+							<p className='text-[10px] font-bold text-gray-500 mt-0.5'>
+								+{allStudents.length - activeStudents.length} mutasi / non-aktif
+							</p>
+						)}
 					</div>
 				</div>
 
@@ -382,7 +439,7 @@ export default function WaliKelasBiodataPage() {
 								<button
 									key={m.id}
 									onClick={() => setViewMode(m.id)}
-									className={`px-3 py-1.5 text-xs font-black uppercase tracking-wider border-[2px] border-[#0D0D0D] transition-all ${
+									className={`px-3 py-1.5 text-xs font-black uppercase tracking-wider border-[2px] border-[#0D0D0D] transition-all cursor-pointer ${
 										viewMode === m.id
 											? 'bg-[#FF90E8] text-[#0D0D0D] shadow-[2px_2px_0_#000]'
 											: 'bg-gray-100 hover:bg-gray-200 text-gray-700'
@@ -396,7 +453,7 @@ export default function WaliKelasBiodataPage() {
 						<button
 							onClick={fetchHubData}
 							disabled={refreshing}
-							className='self-start lg:self-auto px-3 py-1.5 bg-yellow-100 hover:bg-yellow-200 text-black text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5'>
+							className='self-start lg:self-auto px-3 py-1.5 bg-yellow-100 hover:bg-yellow-200 text-black text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5 cursor-pointer'>
 							<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
 							<span>Refresh</span>
 						</button>
@@ -453,7 +510,7 @@ export default function WaliKelasBiodataPage() {
 									setFilterStatus('Aktif');
 									setFilterGender('all');
 								}}
-								className='text-xs font-black text-rose-600 hover:underline'>
+								className='text-xs font-black text-rose-600 hover:underline cursor-pointer'>
 								✕ Reset Filter
 							</button>
 						)}
@@ -467,6 +524,7 @@ export default function WaliKelasBiodataPage() {
 							<thead className='bg-[#F5C518] text-[#0D0D0D] border-b-[3px] border-[#0D0D0D] sticky top-0 z-10 font-black uppercase tracking-wider text-[11px] shadow-sm'>
 								<tr>
 									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-10'>No</th>
+									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-16'>Absen</th>
 									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-36'>Aksi Cepat</th>
 									<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Lengkap</th>
 									<th className='p-3 border-r-2 border-[#0D0D0D]'>NIS</th>
@@ -474,18 +532,21 @@ export default function WaliKelasBiodataPage() {
 									<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>L/P</th>
 									<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Status</th>
 
-									{(viewMode === 'semua' || viewMode === 'identitas') && (
+									{showIdentitas && (
 										<>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>NIK</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Tempat, Tgl Lahir</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Agama</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Status Keluarga</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Anak Ke</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Saudara</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Sekolah Asal (SD/MI)</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Diterima Kelas</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Tgl Diterima</th>
 										</>
 									)}
 
-									{(viewMode === 'semua' || viewMode === 'alamat') && (
+									{showAlamat && (
 										<>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>RT/RW</th>
@@ -497,7 +558,7 @@ export default function WaliKelasBiodataPage() {
 										</>
 									)}
 
-									{(viewMode === 'semua' || viewMode === 'ortu') && (
+									{showOrtu && (
 										<>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>No. HP / WA</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ayah</th>
@@ -506,8 +567,13 @@ export default function WaliKelasBiodataPage() {
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ibu</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Ibu</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Ibu</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Orang Tua</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Orang Tua</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Wali</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Wali</th>
 											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Wali</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Wali</th>
+											<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Wali</th>
 										</>
 									)}
 								</tr>
@@ -516,7 +582,7 @@ export default function WaliKelasBiodataPage() {
 							<tbody className='divide-y-2 divide-black/10 bg-white font-bold'>
 								{filteredSiswa.length === 0 ? (
 									<tr>
-										<td colSpan={25} className='p-12 text-center'>
+										<td colSpan={totalColumns} className='p-12 text-center'>
 											<span className='text-4xl block mb-2'>🎒</span>
 											<p className='font-black text-sm text-black'>Tidak ada siswa yang sesuai filter</p>
 											<p className='text-xs text-gray-500 mt-1'>Coba sesuaikan pencarian atau pilih Semua Status.</p>
@@ -524,7 +590,8 @@ export default function WaliKelasBiodataPage() {
 									</tr>
 								) : (
 									filteredSiswa.map((siswa, idx) => {
-										const cleanWa = String(siswa.no_hp || '').replace(/[^0-9]/g, '');
+										const phoneRaw = getPhone(siswa);
+										const cleanWa = String(phoneRaw || '').replace(/[^0-9]/g, '');
 										const waNumber = cleanWa ? (cleanWa.startsWith('0') ? '62' + cleanWa.slice(1) : cleanWa.startsWith('62') ? cleanWa : '62' + cleanWa) : null;
 
 										return (
@@ -533,22 +600,30 @@ export default function WaliKelasBiodataPage() {
 													{idx + 1}
 												</td>
 
+												<td className='p-3 border-r border-black/10 text-center font-mono font-black text-black'>
+													{siswa.nomor_absen ?? '-'}
+												</td>
+
 												{/* AKSI CRUD BARIS */}
 												<td className='p-2.5 border-r border-black/10 text-center'>
 													<div className='inline-flex items-center gap-1.5'>
-														<button
-															onClick={() => handleOpenEdit(siswa)}
-															title='Edit Biodata Lengkap'
-															className='p-1.5 bg-yellow-300 hover:bg-yellow-400 border border-black rounded shadow-[1px_1px_0_#000] text-black'>
-															<Edit3 className='w-3.5 h-3.5' />
-														</button>
+														{!isReadOnly && (
+															<>
+																<button
+																	onClick={() => handleOpenEdit(siswa)}
+																	title='Edit Biodata Lengkap'
+																	className='p-1.5 bg-yellow-300 hover:bg-yellow-400 border border-black rounded shadow-[1px_1px_0_#000] text-black cursor-pointer'>
+																	<Edit3 className='w-3.5 h-3.5' />
+																</button>
 
-														<button
-															onClick={() => handleUbahStatus(siswa)}
-															title='Ubah Status / Mutasi'
-															className='px-1.5 py-1 bg-cyan-200 hover:bg-cyan-300 border border-black rounded text-[10px] font-black shadow-[1px_1px_0_#000] text-black'>
-															Status
-														</button>
+																<button
+																	onClick={() => handleUbahStatus(siswa)}
+																	title='Ubah Status / Mutasi'
+																	className='px-1.5 py-1 bg-cyan-200 hover:bg-cyan-300 border border-black rounded text-[10px] font-black shadow-[1px_1px_0_#000] text-black cursor-pointer'>
+																	Status
+																</button>
+															</>
+														)}
 
 														{waNumber && (
 															<a
@@ -568,12 +643,14 @@ export default function WaliKelasBiodataPage() {
 															<Eye className='w-3.5 h-3.5' />
 														</Link>
 
-														<button
-															onClick={() => handleDeleteSiswa(siswa)}
-															title='Hapus Siswa Salah Input'
-															className='p-1.5 bg-rose-400 hover:bg-rose-500 text-white border border-black rounded shadow-[1px_1px_0_#000]'>
-															<Trash2 className='w-3.5 h-3.5' />
-														</button>
+														{!isReadOnly && (
+															<button
+																onClick={() => handleDeleteSiswa(siswa)}
+																title='Hapus Siswa Salah Input'
+																className='p-1.5 bg-rose-400 hover:bg-rose-500 text-white border border-black rounded shadow-[1px_1px_0_#000] cursor-pointer'>
+																<Trash2 className='w-3.5 h-3.5' />
+															</button>
+														)}
 													</div>
 												</td>
 
@@ -622,7 +699,7 @@ export default function WaliKelasBiodataPage() {
 												</td>
 
 												{/* IDENTITAS POKOK */}
-												{(viewMode === 'semua' || viewMode === 'identitas') && (
+												{showIdentitas && (
 													<>
 														<td className='p-3 border-r border-black/10 font-mono text-gray-600'>
 															{siswa.nik || '-'}
@@ -633,6 +710,9 @@ export default function WaliKelasBiodataPage() {
 														</td>
 														<td className='p-3 border-r border-black/10 text-gray-800'>
 															{siswa.agama || 'Islam'}
+														</td>
+														<td className='p-3 border-r border-black/10 text-gray-700'>
+															{siswa.status_dalam_keluarga || 'Anak Kandung'}
 														</td>
 														<td className='p-3 border-r border-black/10 text-center'>
 															{siswa.anak_ke || '-'}
@@ -645,11 +725,17 @@ export default function WaliKelasBiodataPage() {
 														<td className='p-3 border-r border-black/10 text-gray-700'>
 															{siswa.sekolah_asal || '-'}
 														</td>
+														<td className='p-3 border-r border-black/10 text-gray-700'>
+															{siswa.diterima_di_kelas || '-'}
+														</td>
+														<td className='p-3 border-r border-black/10 font-mono text-gray-700'>
+															{siswa.diterima_pada_tanggal ? String(siswa.diterima_pada_tanggal).substring(0, 10) : '-'}
+														</td>
 													</>
 												)}
 
 												{/* ALAMAT & DOMISILI */}
-												{(viewMode === 'semua' || viewMode === 'alamat') && (
+												{showAlamat && (
 													<>
 														<td className='p-3 border-r border-black/10 max-w-xs truncate' title={siswa.alamat || ''}>
 															{siswa.alamat || '-'}
@@ -676,10 +762,10 @@ export default function WaliKelasBiodataPage() {
 												)}
 
 												{/* ORANG TUA & KONTAK */}
-												{(viewMode === 'semua' || viewMode === 'ortu') && (
+												{showOrtu && (
 													<>
 														<td className='p-3 border-r border-black/10 font-mono'>
-															{siswa.no_hp || '-'}
+															{phoneRaw || '-'}
 														</td>
 														<td className='p-3 border-r border-black/10 font-bold text-gray-900'>
 															{siswa.nama_ayah || '-'}
@@ -699,11 +785,26 @@ export default function WaliKelasBiodataPage() {
 														<td className='p-3 border-r border-black/10 text-gray-700'>
 															{siswa.pekerjaan_ibu || 'Ibu Rumah Tangga'}
 														</td>
+														<td className='p-3 border-r border-black/10 max-w-xs truncate' title={siswa.alamat_orang_tua || ''}>
+															{siswa.alamat_orang_tua || '-'}
+														</td>
+														<td className='p-3 border-r border-black/10 font-mono'>
+															{siswa.telepon_orang_tua || '-'}
+														</td>
 														<td className='p-3 border-r border-black/10 text-gray-800'>
-															{siswa.nama_wali || '-'}
+															{getWaliName(siswa) || '-'}
+														</td>
+														<td className='p-3 border-r border-black/10 text-gray-600'>
+															{siswa.pendidikan_wali || '-'}
 														</td>
 														<td className='p-3 border-r border-black/10 text-gray-700'>
 															{siswa.pekerjaan_wali || '-'}
+														</td>
+														<td className='p-3 border-r border-black/10 max-w-xs truncate' title={siswa.alamat_wali || ''}>
+															{siswa.alamat_wali || '-'}
+														</td>
+														<td className='p-3 border-r border-black/10 font-mono'>
+															{siswa.telepon_wali || '-'}
 														</td>
 													</>
 												)}
@@ -737,5 +838,13 @@ export default function WaliKelasBiodataPage() {
 				/>
 			</div>
 		</div>
+	);
+}
+
+export default function WaliKelasBiodataPage() {
+	return (
+		<Suspense fallback={<Loader />}>
+			<WaliKelasBiodataContent />
+		</Suspense>
 	);
 }

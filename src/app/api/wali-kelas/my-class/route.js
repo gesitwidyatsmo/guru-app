@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
 import { normStatus, evaluateDailyAttendance, calculateHariAlfa, isJumatOrLibur } from '@/lib/absensiUtils';
 import { getERaporAuth, getWaliClassesForUser } from '@/lib/eraporAuth';
+import { fetchSiswaSafe } from '@/utils/erapor';
 
 export async function GET(req) {
 	try {
@@ -53,12 +54,14 @@ export async function GET(req) {
 
 		const namaKelas = targetKelas.nama_kelas;
 
-		// 3. Ambil seluruh siswa aktif di kelas binaan ini beserta biodata lengkap
-		const { data: siswaRaw } = await supabaseAdmin
-			.from('siswa')
-			.select('*')
-			.eq('kelas', namaKelas)
-			.order('nama_lengkap', { ascending: true });
+		// 3. Ambil seluruh siswa di kelas binaan ini beserta biodata lengkap (urut nomor_absen lalu nama_lengkap)
+		const { data: siswaRaw, error: siswaErr } = await fetchSiswaSafe(supabaseAdmin, {
+			kelasNama: namaKelas,
+			status: null,
+			columns: ['*'],
+			orderByAbsen: true,
+		});
+		if (siswaErr) throw siswaErr;
 
 		const siswaList = (siswaRaw || []).filter((s) => s.status === 'Aktif');
 		const totalSiswa = siswaList.length;

@@ -22,12 +22,12 @@ const SISWA_FULL_READ_ROLES = new Set([
 	'Keamanan Putri',
 ]);
 
-async function mutateSiswaWithLegacyMirror(db, mode, payload, id = null) {
+async function mutateSiswaWithLegacyMirror(db, mode, payload, id = null, rawBody = null) {
 	const mirrored = { ...payload };
-	if ('no_hp' in mirrored) {
+	if ('no_hp' in mirrored && (mirrored.no_hp !== null || !rawBody?.telepon_siswa)) {
 		mirrored.telepon_siswa = mirrored.no_hp;
 	}
-	if ('nama_wali' in mirrored) {
+	if ('nama_wali' in mirrored && (mirrored.nama_wali !== null || !rawBody?.wali_siswa)) {
 		mirrored.wali_siswa = mirrored.nama_wali;
 	}
 
@@ -179,8 +179,8 @@ export async function POST(request) {
 			const newStudent = {
 				id: uniqueId,
 				nis: nis || null,
-				nama_lengkap,
-				kelas,
+				nama_lengkap: String(nama_lengkap).trim(),
+				kelas: String(kelas).trim(),
 				jenis_kelamin: jenis_kelamin || 'Laki-laki',
 				status: status || 'Aktif',
 			};
@@ -268,6 +268,20 @@ export async function PUT(req) {
 		});
 		if (writeErr) return writeErr;
 
+		// Jika kelas tujuan diubah, pastikan pengguna juga punya akses ke kelas tujuan
+		if (body.kelas !== undefined && String(body.kelas || '').trim() !== String(targetSiswa.kelas || '').trim()) {
+			const destKelas = String(body.kelas || '').trim();
+			if (!destKelas) {
+				return NextResponse.json({ error: 'Kelas tujuan tidak boleh kosong' }, { status: 400 });
+			}
+			const destWriteErr = await requireSiswaClassWriteAccess(db, auth, destKelas, {
+				allowKesiswaan: false,
+				forbiddenMessage:
+					'Akses Ditolak: Anda tidak memiliki izin memindahkan siswa ke kelas tujuan tersebut.',
+			});
+			if (destWriteErr) return destWriteErr;
+		}
+
 		const updates = {};
 		const allowedFields = [
 			'nomor_absen', 'nis', 'nisn', 'nik', 'nama_lengkap', 'kelas', 'jenis_kelamin', 'status',
@@ -292,13 +306,13 @@ export async function PUT(req) {
 			}
 		});
 
-		const error = await mutateSiswaWithLegacyMirror(db, 'update', updates, id);
+		const error = await mutateSiswaWithLegacyMirror(db, 'update', updates, id, body);
 		if (error) throw error;
 
 		return NextResponse.json({ success: true, message: 'Data berhasil diperbarui' });
 	} catch (error) {
 		console.error('PUT Error:', error);
-		return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+		return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
 	}
 }
 

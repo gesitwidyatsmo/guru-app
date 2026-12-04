@@ -1569,7 +1569,7 @@ Rekomendasi : ${item.rekomendasi_tindak_lanjut || 'Pembinaan Wali Kelas'}`;
 									/>
 								</div>
 								<Link
-									href={`/admin/siswa/urutan?kelas=${encodeURIComponent(kelas.nama_kelas)}`}
+									href={`/wali-kelas/urutan?kelas=${encodeURIComponent(kelas.nama_kelas)}`}
 									className='px-3 py-2 bg-cyan-300 hover:bg-cyan-400 text-black border-2 border-black rounded-xl text-xs font-black uppercase tracking-wide shadow-[2px_2px_0_#000] flex items-center gap-1.5 whitespace-nowrap hover:-translate-y-0.5 transition-all'
 									title='Atur Urutan Nomor Absen Siswa Rombel Ini'>
 									<span>⚡ Atur No. Absen</span>

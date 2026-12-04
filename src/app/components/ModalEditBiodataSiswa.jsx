@@ -4,8 +4,11 @@ import { useState, useEffect } from 'react';
 import Swal from 'sweetalert2';
 import { X, Edit3, UserPlus, Check } from 'lucide-react';
 
+const EMPTY_KELAS_LIST = [];
+
 const EMPTY_BIODATA_FORM = {
 	id: '',
+	nomor_absen: '',
 	nis: '',
 	nisn: '',
 	nik: '',
@@ -51,7 +54,7 @@ export default function ModalEditBiodataSiswa({
 	onClose,
 	onSubmit,
 	initialData = null,
-	kelasList = [],
+	kelasList = EMPTY_KELAS_LIST,
 	defaultKelas = '',
 	isCreate = false,
 }) {
@@ -68,6 +71,7 @@ export default function ModalEditBiodataSiswa({
 			if (initialData && !isCreate) {
 				setFormData({
 					id: initialData.id || '',
+					nomor_absen: initialData.nomor_absen !== null && initialData.nomor_absen !== undefined ? String(initialData.nomor_absen) : '',
 					nis: initialData.nis || '',
 					nisn: initialData.nisn || '',
 					nik: initialData.nik || '',
@@ -92,7 +96,7 @@ export default function ModalEditBiodataSiswa({
 					kecamatan: initialData.kecamatan || '',
 					kode_pos: initialData.kode_pos || '',
 					jenis_tinggal: initialData.jenis_tinggal || 'Bersama orang tua',
-					no_hp: initialData.no_hp || '',
+					no_hp: initialData.no_hp || initialData.telepon_siswa || '',
 					nama_ayah: initialData.nama_ayah || '',
 					pendidikan_ayah: initialData.pendidikan_ayah || '',
 					pekerjaan_ayah: initialData.pekerjaan_ayah || '',
@@ -101,7 +105,7 @@ export default function ModalEditBiodataSiswa({
 					pekerjaan_ibu: initialData.pekerjaan_ibu || 'Ibu Rumah Tangga',
 					alamat_orang_tua: initialData.alamat_orang_tua || '',
 					telepon_orang_tua: initialData.telepon_orang_tua || '',
-					nama_wali: initialData.nama_wali || '',
+					nama_wali: initialData.nama_wali || initialData.wali_siswa || '',
 					pendidikan_wali: initialData.pendidikan_wali || '',
 					pekerjaan_wali: initialData.pekerjaan_wali || '',
 					alamat_wali: initialData.alamat_wali || '',
@@ -124,6 +128,7 @@ export default function ModalEditBiodataSiswa({
 	const handleSubmit = async (e) => {
 		e.preventDefault();
 		if (!formData.nama_lengkap?.trim() || !formData.kelas) {
+			setActiveTab('akademik');
 			Swal.fire({
 				title: 'Peringatan',
 				text: 'Nama Lengkap dan Kelas wajib diisi!',
@@ -133,13 +138,20 @@ export default function ModalEditBiodataSiswa({
 			return;
 		}
 
+		const parseOptionalInt = (val) => {
+			if (val === '' || val === null || val === undefined) return null;
+			const parsed = parseInt(String(val).trim(), 10);
+			return Number.isNaN(parsed) ? null : parsed;
+		};
+
 		setLoading(true);
 		try {
 			const payload = {
 				...formData,
 				nama_lengkap: formData.nama_lengkap.trim(),
-				anak_ke: formData.anak_ke ? parseInt(formData.anak_ke, 10) : null,
-				jumlah_saudara: formData.jumlah_saudara ? parseInt(formData.jumlah_saudara, 10) : null,
+				nomor_absen: parseOptionalInt(formData.nomor_absen),
+				anak_ke: parseOptionalInt(formData.anak_ke),
+				jumlah_saudara: parseOptionalInt(formData.jumlah_saudara),
 			};
 			await onSubmit(payload, isCreate);
 		} finally {
@@ -158,8 +170,9 @@ export default function ModalEditBiodataSiswa({
 					</h2>
 					<button
 						type='button'
+						disabled={loading}
 						onClick={onClose}
-						className='w-9 h-9 flex items-center justify-center bg-[#E8451A] text-white border-[2.5px] border-[#0D0D0D] hover:-translate-y-0.5 active:translate-y-0 transition-all'>
+						className='w-9 h-9 flex items-center justify-center bg-[#E8451A] text-white border-[2.5px] border-[#0D0D0D] hover:-translate-y-0.5 active:translate-y-0 transition-all disabled:opacity-50'>
 						<X className='w-5 h-5' strokeWidth={3} />
 					</button>
 				</div>
@@ -175,8 +188,9 @@ export default function ModalEditBiodataSiswa({
 						<button
 							key={t.key}
 							type='button'
+							disabled={loading}
 							onClick={() => setActiveTab(t.key)}
-							className={`px-4 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-r-[3px] border-[#0D0D0D] transition-colors whitespace-nowrap ${
+							className={`px-4 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-r-[3px] border-[#0D0D0D] transition-colors whitespace-nowrap disabled:opacity-60 ${
 								activeTab === t.key ? 'bg-[#FF90E8] text-[#0D0D0D]' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
 							}`}>
 							{t.label}
@@ -202,7 +216,21 @@ export default function ModalEditBiodataSiswa({
 								/>
 							</div>
 
-							<div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+							<div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
+								<div>
+									<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1'>
+										No. Absen
+									</label>
+									<input
+										type='number'
+										min='1'
+										max='99'
+										placeholder='Urutan di kelas'
+										className='w-full px-3 py-2 bg-white border-[2.5px] border-[#0D0D0D] font-mono'
+										value={formData.nomor_absen}
+										onChange={(e) => setFormData({ ...formData, nomor_absen: e.target.value })}
+									/>
+								</div>
 								<div>
 									<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1'>
 										NIS (Lokal Sekolah)
@@ -217,7 +245,7 @@ export default function ModalEditBiodataSiswa({
 								</div>
 								<div>
 									<label className='block text-xs font-black text-[#0D0D0D] uppercase tracking-widest mb-1'>
-										NISN (Nomor Nasional Kemdikbud)
+										NISN (Nomor Nasional)
 									</label>
 									<input
 										type='text'
@@ -699,8 +727,9 @@ export default function ModalEditBiodataSiswa({
 					<div className='pt-4 border-t-[3px] border-[#0D0D0D] flex justify-end gap-3'>
 						<button
 							type='button'
+							disabled={loading}
 							onClick={onClose}
-							className='px-5 py-2.5 bg-white border-[2.5px] border-[#0D0D0D] font-black text-black uppercase tracking-wider hover:-translate-y-0.5 active:translate-y-0 shadow-[2px_2px_0_#000] transition-all'>
+							className='px-5 py-2.5 bg-white border-[2.5px] border-[#0D0D0D] font-black text-black uppercase tracking-wider hover:-translate-y-0.5 active:translate-y-0 shadow-[2px_2px_0_#000] transition-all disabled:opacity-50'>
 							Batal
 						</button>
 						<button
