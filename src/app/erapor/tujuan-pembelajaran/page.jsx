@@ -722,7 +722,7 @@ export default function TujuanPembelajaranPage() {
 											)}
 										</div>
 										<p className='text-[11px] text-emerald-900 leading-relaxed italic'>
-											&ldquo;Menunjukkan penguasaan sangat baik dalam{' '}
+											&ldquo;Menunjukkan penguasaan yang sangat baik dalam{' '}
 											<span className='font-black underline'>
 												{cleanTpDeskripsi(formDeskripsi) || '...'}
 											</span>

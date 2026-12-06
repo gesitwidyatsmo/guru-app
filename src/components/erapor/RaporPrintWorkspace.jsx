@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import Swal from 'sweetalert2';
 import {
@@ -14,13 +14,16 @@ import {
 	Check,
 	RotateCcw,
 	ArrowLeft,
+	FlaskConical,
+	Download,
+	Loader2,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 import { useAcademic } from '@/context/AcademicContext';
 import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
-	computeBalancedRowHeightPx,
+	buildRaporSimulationBundle,
 	formatBirthPlaceDate,
 	formatDateIndo,
 	formatGenderIndo,
@@ -28,8 +31,130 @@ import {
 	formatStudentWali,
 	getTingkatKelas,
 	paginateRaporSubjects,
+	RAPOR_FIT_STEPS,
 	resolveRaporCoverMinistry,
 } from '@/lib/eraporPrintUtils';
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function applyFitStep(sheet, stepIndex) {
+	const s = RAPOR_FIT_STEPS[stepIndex];
+	sheet.style.setProperty('--cap-fs', `${s.fs}pt`);
+	sheet.style.setProperty('--cap-lh', String(s.lh));
+	sheet.style.setProperty('--cap-py', `${s.py}px`);
+	sheet.style.setProperty('--mapel-fs', `${s.mapelFs}pt`);
+}
+
+// Regangan baris saat deskripsi sedikit: sisakan ~4mm cadangan, maks. tambahan ~12mm per baris.
+const FILL_RESERVE_PX = 16;
+const FILL_MAX_EXTRA_PER_ROW_PX = 45;
+
+/**
+ * Lembar Nilai berukuran tetap A4 (area konten 188mm x 278mm, identik antara preview & cetak).
+ * Header dan blok TTD/penutup tidak pernah menyusut; area tabel mapel yang menyesuaikan dengan
+ * menurunkan ukuran font kolom Capaian Kompetensi secara bertahap (9.5pt -> 7pt) berdasarkan
+ * pengukuran DOM nyata. Bila pada 7pt masih meluap, lembar kembali ke tinggi otomatis (tidak ada
+ * teks yang terpotong/tersembunyi) dan badge peringatan ditampilkan di preview.
+ */
+function FitGradeSheet({ fitKey, header, table, footer }) {
+	const sheetRef = useRef(null);
+	const areaRef = useRef(null);
+	const spacerRef = useRef(null);
+	const [fitState, setFitState] = useState({ step: 0, overflow: false });
+
+	const runFit = useCallback(() => {
+		const sheet = sheetRef.current;
+		const area = areaRef.current;
+		const spacer = spacerRef.current;
+		if (!sheet || !area) return;
+
+		// Reset regangan baris dari pengukuran sebelumnya
+		const rows = Array.from(area.querySelectorAll('tbody > tr'));
+		rows.forEach((r) => {
+			r.style.height = '';
+		});
+		sheet.classList.remove('rapor-fit-overflow');
+
+		// 1) Kecilkan font capaian bertahap sampai tabel muat di atas blok TTD
+		let chosen = RAPOR_FIT_STEPS.length - 1;
+		let fits = false;
+		for (let i = 0; i < RAPOR_FIT_STEPS.length; i++) {
+			applyFitStep(sheet, i);
+			if (area.scrollHeight <= area.clientHeight + 1) {
+				chosen = i;
+				fits = true;
+				break;
+			}
+		}
+		if (!fits) sheet.classList.add('rapor-fit-overflow');
+
+		// 2) Bila deskripsi sedikit, regangkan baris secukupnya (maks. ~12mm/baris) agar tabel tidak
+		//    terlihat "kosong"; sisa ruang ditaruh di bawah TTD (dasar halaman), bukan di antara tabel & TTD.
+		if (fits && spacer && rows.length > 0) {
+			const freePx = spacer.offsetHeight - FILL_RESERVE_PX;
+			const extraPerRow = Math.min(FILL_MAX_EXTRA_PER_ROW_PX, Math.floor(freePx / rows.length));
+			if (extraPerRow >= 2) {
+				const heights = rows.map((r) => r.offsetHeight);
+				rows.forEach((r, k) => {
+					r.style.height = `${heights[k] + extraPerRow}px`;
+				});
+			}
+		}
+
+		setFitState((prev) =>
+			prev.step === chosen && prev.overflow === !fits ? prev : { step: chosen, overflow: !fits }
+		);
+	}, []);
+
+	useIsoLayoutEffect(() => {
+		runFit();
+	}, [runFit, fitKey]);
+
+	useEffect(() => {
+		let cancelled = false;
+		if (typeof document !== 'undefined' && document.fonts?.ready) {
+			document.fonts.ready.then(() => {
+				if (!cancelled) runFit();
+			});
+		}
+		const onBeforePrint = () => {
+			if (typeof window !== 'undefined' && window.matchMedia?.('print')?.matches) return;
+			runFit();
+		};
+		window.addEventListener('beforeprint', onBeforePrint);
+		return () => {
+			cancelled = true;
+			window.removeEventListener('beforeprint', onBeforePrint);
+		};
+	}, [runFit, fitKey]);
+
+	const activeStep = RAPOR_FIT_STEPS[fitState.step];
+
+	return (
+		<div
+			ref={sheetRef}
+			className='rapor-sheet rapor-sheet-fixed bg-white mx-auto outline outline-4 outline-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a]'>
+			{(fitState.overflow || fitState.step > 0) && (
+				<div
+					className={`print:hidden absolute top-1.5 right-3 z-10 px-2 py-0.5 rounded-md border text-[9px] font-black font-sans ${
+						fitState.overflow
+							? 'bg-rose-100 text-rose-900 border-rose-500'
+							: 'bg-sky-50 text-sky-900 border-sky-300'
+					}`}>
+					{fitState.overflow
+						? '⚠ Deskripsi terlalu padat: tidak muat 1 lembar walau font 7pt — ringkas deskripsi capaian'
+						: `Auto-fit: font capaian ${activeStep.fs}pt`}
+				</div>
+			)}
+			<div className='rapor-fixed-head'>{header}</div>
+			<div ref={areaRef} className='rapor-grade-area'>
+				{table}
+			</div>
+			<div className='rapor-fixed-foot'>{footer}</div>
+			<div ref={spacerRef} className='rapor-fixed-spacer' aria-hidden='true' />
+		</div>
+	);
+}
 
 export default function RaporPrintWorkspace({
 	mode = 'wali',
@@ -53,6 +178,21 @@ export default function RaporPrintWorkspace({
 	const [customTanggalRapor, setCustomTanggalRapor] = useState('');
 	const [customTempatRapor, setCustomTempatRapor] = useState('');
 	const [isEditingTitimangsa, setIsEditingTitimangsa] = useState(false);
+
+	const [isSimulationMode, setIsSimulationMode] = useState(false);
+	const [simSelectedSiswaId, setSimSelectedSiswaId] = useState('SIM-3');
+	const [pdfActionLoading, setPdfActionLoading] = useState(null); // null | 'open' | 'download'
+
+	useEffect(() => {
+		if (typeof window !== 'undefined') {
+			const params = new URLSearchParams(window.location.search);
+			const simParam = params.get('simulasi');
+			if (simParam === '1' || simParam === 'true') {
+				setIsSimulationMode(true);
+				setActiveSheet('nilai');
+			}
+		}
+	}, []);
 
 	useEffect(() => {
 		setCustomTanggalRapor('');
@@ -142,25 +282,76 @@ export default function RaporPrintWorkspace({
 	);
 	const currentTingkat = getTingkatKelas(selectedKelasObj?.nama_kelas || selectedKelasObj?.kelas || '');
 
-	const students = useMemo(() => bundleData?.students || [], [bundleData]);
-	const sekolah = useMemo(() => bundleData?.sekolah || {}, [bundleData]);
+	const simulationBundle = useMemo(
+		() =>
+			isSimulationMode
+				? buildRaporSimulationBundle({
+						tahunAjaran,
+						semester,
+						baseSekolah: bundleData?.sekolah || null,
+				  })
+				: null,
+		[isSimulationMode, tahunAjaran, semester, bundleData?.sekolah]
+	);
+
+	const activeBundle = isSimulationMode ? simulationBundle : bundleData;
+	const isEffectiveLoading = isSimulationMode ? false : loading;
+	const effectiveErrorMsg = isSimulationMode ? '' : errorMsg;
+	const effectiveSiswaId = isSimulationMode ? simSelectedSiswaId : selectedSiswaId;
+
+	const students = useMemo(() => activeBundle?.students || [], [activeBundle]);
+	const sekolah = useMemo(() => activeBundle?.sekolah || {}, [activeBundle]);
 
 	const tempatRaporDisplay = customTempatRapor.trim() || sekolah.tempat_rapor || 'Kuala Gading';
 	const tanggalRaporDisplay = customTanggalRapor.trim() || sekolah.tanggal_rapor || '';
 	const isOfficialDate = Boolean(sekolah.is_titimangsa_official) && !customTanggalRapor.trim();
-	const semesterLabel = bundleData?.semester_label || (semester === 1 ? '1 (Ganjil)' : '2 (Genap)');
+	const semesterLabel = activeBundle?.semester_label || (semester === 1 ? '1 (Ganjil)' : '2 (Genap)');
 
 	const displayedBundles = useMemo(
-		() => (selectedSiswaId === 'ALL' ? students : students.filter((s) => s.siswa.id === selectedSiswaId)),
-		[selectedSiswaId, students]
+		() => (effectiveSiswaId === 'ALL' ? students : students.filter((s) => s.siswa.id === effectiveSiswaId)),
+		[effectiveSiswaId, students]
 	);
 
-	const getCapaianTextClass = (text, isDensePage = false) => {
-		const len = String(text || '').length;
-		if (isDensePage || len > 240) return 'text-[8pt] leading-[1.22] px-2 py-1';
-		if (len > 140) return 'text-[8.5pt] leading-[1.28] px-2 py-1.5';
-		return 'text-[9.5pt] leading-[1.35] px-2 py-1.5';
-	};
+	const handleGeneratePdf = useCallback(
+		async (action = 'open') => {
+			if (displayedBundles.length === 0 || pdfActionLoading) return;
+			try {
+				setPdfActionLoading(action);
+				const { generateRaporPDF } = await import('@/lib/pdfRapor');
+				await generateRaporPDF({
+					bundles: displayedBundles,
+					sekolah,
+					semester,
+					semesterLabel,
+					tahunAjaran,
+					tempatRapor: tempatRaporDisplay,
+					tanggalRapor: tanggalRaporDisplay,
+					activeSheet,
+					action,
+				});
+			} catch (err) {
+				console.error('Gagal membuat PDF rapor:', err);
+				Swal.fire({
+					icon: 'error',
+					title: 'Gagal Membuat PDF',
+					text: err?.message || 'Terjadi kesalahan saat menyusun dokumen PDF A4.',
+				});
+			} finally {
+				setPdfActionLoading(null);
+			}
+		},
+		[
+			displayedBundles,
+			pdfActionLoading,
+			sekolah,
+			semester,
+			semesterLabel,
+			tahunAjaran,
+			tempatRaporDisplay,
+			tanggalRaporDisplay,
+			activeSheet,
+		]
+	);
 
 	const renderCoverPage = (bundle) => (
 		<div className='rapor-sheet bg-white mx-auto border-4 border-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a] flex flex-col justify-between items-center text-center rapor-cover-sheet'>
@@ -481,15 +672,8 @@ export default function RaporPrintWorkspace({
 	};
 
 	const renderStudentHeader = (bundle, showTitle = false) => (
-		<div className='mb-3 text-[9.5pt] leading-tight text-black rapor-no-break'>
-			{showTitle && (
-				<div className='text-center mb-3 pb-1 border-b-2 border-black'>
-					<h2 className='text-[11.5pt] font-black uppercase tracking-wider m-0'>
-						LAPORAN HASIL BELAJAR (RAPOR)
-					</h2>
-				</div>
-			)}
-			<div className='flex justify-between items-start gap-4'>
+		<div className='mb-2.5 text-[9.5pt] leading-tight text-black rapor-no-break'>
+			<div className='flex justify-between items-start gap-4 pb-2 border-b-2 border-black'>
 				<table className='border-collapse' style={{ width: '58%' }}>
 					<tbody>
 						<tr>
@@ -546,16 +730,20 @@ export default function RaporPrintWorkspace({
 					</tbody>
 				</table>
 			</div>
+			{showTitle && (
+				<div className='text-center mt-2.5 mb-0.5'>
+					<h2 className='text-[11.5pt] font-black uppercase tracking-wider m-0'>
+						LAPORAN HASIL BELAJAR (RAPOR)
+					</h2>
+				</div>
+			)}
 		</div>
 	);
 
-	const renderGradeTable = (subjects, startNumber = 1, { compactRows = false } = {}) => {
-		const rowHeightPx = computeBalancedRowHeightPx(subjects, { compact: compactRows });
-		const totalPageChars = (subjects || []).reduce((sum, item) => sum + String(item?.capaian || '').length, 0);
-		const isDensePage = totalPageChars > 720;
-
+	const renderGradeTable = (subjects, startNumber = 1) => {
 		return (
 			<table
+				lang='id'
 				className='w-full border-collapse border border-black text-[9.5pt] mb-2.5'
 				style={{ tableLayout: 'fixed' }}>
 				<thead>
@@ -563,7 +751,7 @@ export default function RaporPrintWorkspace({
 						<th className='border border-black p-1 text-center' style={{ width: '36px' }}>
 							No
 						</th>
-						<th className='border border-black p-1.5 text-center' style={{ width: '165px' }}>
+						<th className='border border-black p-1.5 text-center' style={{ width: '142px' }}>
 							Mata Pelajaran
 						</th>
 						<th className='border border-black p-1 text-center' style={{ width: '54px' }}>
@@ -585,18 +773,17 @@ export default function RaporPrintWorkspace({
 						subjects.map((m, idx) => (
 							<tr
 								key={m.id || `${startNumber}-${idx}`}
-								className='rapor-no-break'
-								style={rowHeightPx ? { height: `${rowHeightPx}px` } : undefined}>
+								className='rapor-no-break'>
 								<td className='border border-black p-1 text-center align-middle font-bold'>
 									{startNumber + idx}.
 								</td>
-								<td className='border border-black p-1.5 align-middle font-semibold leading-snug'>
+								<td className='rapor-mapel-cell border border-black p-1.5 align-middle font-semibold leading-snug break-words'>
 									{m.nama_mapel || m.nama}
 								</td>
 								<td className='border border-black p-1 text-center align-middle font-bold text-[10pt]'>
 									{m.nilai !== undefined && m.nilai !== null ? m.nilai : '-'}
 								</td>
-								<td className={`border border-black align-middle text-justify ${getCapaianTextClass(m.capaian, isDensePage)}`}>
+								<td className='rapor-capaian-cell border border-black align-middle text-justify break-words whitespace-pre-line'>
 									{m.capaian || '-'}
 								</td>
 							</tr>
@@ -613,7 +800,7 @@ export default function RaporPrintWorkspace({
 				<p className='mb-0.5'>
 					{tempatRaporDisplay}, {tanggalRaporDisplay}
 				</p>
-				<p className='font-semibold' style={{ marginBottom: '3.4rem' }}>
+				<p className='font-semibold' style={{ marginBottom: '3rem' }}>
 					Wali Kelas,
 				</p>
 				<p className='font-bold underline'>{bundle.kelas.wali_nama}</p>
@@ -669,7 +856,7 @@ export default function RaporPrintWorkspace({
 											<td className='border border-black p-1 px-1.5 font-semibold'>
 												{ex.nama_kegiatan || ex.nama_ekskul}
 											</td>
-											<td className={`border border-black p-1 px-1.5 leading-snug ${summary.length > 140 ? 'text-[8.5pt]' : ''}`}>
+											<td className={`border border-black p-1 px-1.5 leading-snug break-words ${summary.length > 140 ? 'text-[8.5pt]' : ''}`}>
 												{summary}
 											</td>
 										</tr>
@@ -723,7 +910,7 @@ export default function RaporPrintWorkspace({
 				{/* Catatan Wali Kelas */}
 				<div className='rapor-no-break'>
 					<h4 className='font-bold mb-1 uppercase text-[9.5pt]'>Catatan Wali Kelas</h4>
-					<div className={`p-2 border border-black rounded min-h-[42px] ${denseCatatanClass}`}>
+					<div className={`p-2 border border-black rounded min-h-[42px] break-words whitespace-pre-line ${denseCatatanClass}`}>
 						{catatanWali || '-'}
 					</div>
 				</div>
@@ -835,6 +1022,20 @@ export default function RaporPrintWorkspace({
 					const renderClosingInline = includeClosing && isLastSubjectPage && !splitClosingToNewPage;
 					const endNumber = page.startNumber + Math.max(0, page.items.length - 1);
 					const rangeText = page.items.length > 0 ? `Mapel ${page.startNumber}–${endNumber}` : 'Nilai';
+					const fitKey = [
+						bundle.siswa.id,
+						pIdx,
+						renderClosingInline ? 'inline' : 'ttd',
+						semester,
+						tempatRaporDisplay,
+						tanggalRaporDisplay,
+						bundle.kelas.wali_nama,
+						String(bundle.ketidakhadiran?.catatan_wali_kelas || '').length,
+						(bundle.ekstrakurikuler || []).length,
+						...page.items.map(
+							(m) => `${m.id}:${m.nilai}:${String(m.capaian || '').length}:${String(m.nama_mapel || m.nama || '').length}`
+						),
+					].join('|');
 					list.push({
 						key: `${bundle.siswa.id}-nilai-${pIdx}`,
 						studentName: bundle.siswa.nama_lengkap,
@@ -842,17 +1043,18 @@ export default function RaporPrintWorkspace({
 						bundleIndex: bIdx,
 						kind: 'nilai',
 						node: (
-							<div className='rapor-sheet bg-white mx-auto border-4 border-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a] flex flex-col justify-between'>
-								<div>
-									{renderStudentHeader(bundle, pIdx === 0)}
-									{renderGradeTable(page.items, page.startNumber, { compactRows: renderClosingInline })}
-								</div>
-								{renderClosingInline ? (
-									<div className='mt-2'>{renderClosingSections(bundle)}</div>
-								) : (
-									renderWaliSignatureOnly(bundle)
-								)}
-							</div>
+							<FitGradeSheet
+								fitKey={fitKey}
+								header={renderStudentHeader(bundle, pIdx === 0)}
+								table={renderGradeTable(page.items, page.startNumber)}
+								footer={
+									renderClosingInline ? (
+										<div className='mt-1'>{renderClosingSections(bundle)}</div>
+									) : (
+										renderWaliSignatureOnly(bundle)
+									)
+								}
+							/>
 						),
 					});
 				});
@@ -898,7 +1100,7 @@ export default function RaporPrintWorkspace({
 	})();
 
 	return (
-		<div className='space-y-6'>
+		<div className='space-y-6 print:space-y-0'>
 			<style
 				dangerouslySetInnerHTML={{
 					__html: `
@@ -917,10 +1119,53 @@ export default function RaporPrintWorkspace({
 						.rapor-cover-sheet {
 							padding: 20mm 15mm 16mm;
 						}
+						/* Lembar Nilai ukuran tetap: area konten 188mm x 274mm (cadangan aman ~5mm di bawah area cetak A4) */
+						.rapor-sheet.rapor-sheet-fixed {
+							height: 297mm;
+							min-height: 297mm;
+							padding: 9mm 11mm 14mm;
+							display: flex;
+							flex-direction: column;
+							overflow: hidden;
+						}
+						.rapor-fixed-head,
+						.rapor-fixed-foot {
+							flex: 0 0 auto;
+						}
+						.rapor-grade-area {
+							/* Tinggi = isi tabel (TTD langsung menempel di bawah tabel); hanya menyusut bila meluap */
+							flex: 0 1 auto;
+							min-height: 0;
+							overflow: hidden;
+						}
+						.rapor-fixed-spacer {
+							/* Sisa ruang halaman dikumpulkan di bawah TTD */
+							flex: 1 1 0;
+							min-height: 0;
+						}
+						.rapor-sheet.rapor-sheet-fixed.rapor-fit-overflow {
+							height: auto;
+							overflow: visible;
+						}
+						.rapor-fit-overflow .rapor-grade-area {
+							flex: 0 0 auto;
+							overflow: visible;
+						}
+						.rapor-capaian-cell {
+							font-size: var(--cap-fs, 9.5pt);
+							line-height: var(--cap-lh, 1.35);
+							padding: var(--cap-py, 5px) 7px;
+							overflow-wrap: anywhere;
+							hyphens: auto;
+						}
+						.rapor-mapel-cell {
+							font-size: var(--mapel-fs, 9.5pt);
+							hyphens: auto;
+						}
 						@media print {
 							@page {
 								size: A4 portrait;
-								margin: 9mm 11mm;
+								margin: 0mm;
 							}
 							:root {
 								--background: transparent !important;
@@ -942,11 +1187,17 @@ export default function RaporPrintWorkspace({
 							body main {
 								background: transparent !important;
 								background-color: transparent !important;
+								margin: 0 !important;
+								padding: 0 !important;
+								min-height: 0 !important;
+								height: auto !important;
+								max-width: none !important;
 							}
 							.print\\:hidden,
 							header,
 							aside,
-							nav {
+							nav,
+							footer {
 								display: none !important;
 							}
 							#rapor-print-container {
@@ -964,20 +1215,40 @@ export default function RaporPrintWorkspace({
 								height: auto !important;
 								max-height: none !important;
 								margin: 0 !important;
-								padding: 0 !important;
+								padding: 11mm 13mm !important;
+								box-sizing: border-box !important;
 								border: none !important;
 								border-radius: 0 !important;
 								box-shadow: none !important;
+								outline: none !important;
 								overflow: visible !important;
 								background: transparent !important;
 								display: block !important;
 							}
+							.rapor-sheet.rapor-sheet-fixed,
+							.rapor-sheet.rapor-sheet-fixed.rapor-fit-overflow {
+								padding: 9mm 11mm 10mm !important;
+								box-sizing: border-box !important;
+								height: auto !important;
+								min-height: 0 !important;
+								max-height: none !important;
+								display: block !important;
+								overflow: visible !important;
+								outline: none !important;
+							}
+							.rapor-grade-area {
+								overflow: visible !important;
+							}
+							.rapor-fixed-spacer {
+								display: none !important;
+							}
 							.rapor-cover-sheet {
-								min-height: 266mm !important;
+								min-height: 290mm !important;
 								display: flex !important;
 								flex-direction: column !important;
 								justify-content: space-between !important;
-								padding: 8mm 4mm !important;
+								padding: 20mm 15mm 16mm !important;
+								box-sizing: border-box !important;
 							}
 							.rapor-no-break {
 								break-inside: avoid !important;
@@ -1035,40 +1306,129 @@ export default function RaporPrintWorkspace({
 				<div className='flex flex-wrap items-center gap-2.5'>
 					{isKurikulumMode && <AcademicPeriodChip />}
 					<button
-						onClick={() => window.print()}
-						disabled={loading || displayedBundles.length === 0}
-						className='px-5 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
-						<Printer className='w-4 h-4' />
+						type='button'
+						onClick={() => {
+							if (isSimulationMode) {
+								setIsSimulationMode(false);
+							} else {
+								setIsSimulationMode(true);
+								setActiveSheet('nilai');
+							}
+						}}
+						className={`px-3.5 py-2.5 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer ${
+							isSimulationMode
+								? 'bg-purple-300 hover:bg-purple-400 text-black'
+								: 'bg-white hover:bg-purple-100 text-black'
+						}`}>
+						<FlaskConical className='w-4 h-4' />
+						<span>{isSimulationMode ? 'Keluar Simulasi' : 'Simulasi Tata Letak'}</span>
+					</button>
+					<button
+						type='button'
+						onClick={() => handleGeneratePdf('open')}
+						disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
+						className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
+						{pdfActionLoading === 'open' ? (
+							<Loader2 className='w-4 h-4 animate-spin' />
+						) : (
+							<Printer className='w-4 h-4' />
+						)}
 						<span>
-							{selectedSiswaId === 'ALL'
-								? `Cetak Seluruh Rombel (${students.length} Siswa)`
+							{pdfActionLoading === 'open'
+								? 'Menyusun PDF A4...'
+								: effectiveSiswaId === 'ALL'
+								? `Cetak / Buka PDF (${students.length} Siswa)`
 								: activeSheet === 'semua'
-								? 'Cetak Buku Rapor Lengkap (A4)'
+								? 'Cetak / Buka PDF Rapor (A4)'
 								: activeSheet === 'semester'
-								? 'Cetak Nilai Semester (A4)'
+								? 'Cetak / Buka PDF Nilai Semester'
 								: activeSheet === 'nilai'
-								? 'Cetak Halaman Nilai (A4)'
+								? 'Cetak / Buka PDF Nilai (A4)'
 								: activeSheet === 'ekskul'
-								? 'Cetak Lembar Penutup (A4)'
+								? 'Cetak / Buka PDF Penutup'
 								: activeSheet === 'cover'
-								? 'Cetak Cover Rapor (A4)'
+								? 'Cetak / Buka PDF Cover'
 								: activeSheet === 'sekolah'
-								? 'Cetak Identitas Sekolah (A4)'
-								: 'Cetak Biodata Siswa (A4)'}
+								? 'Cetak / Buka PDF Data Sekolah'
+								: 'Cetak / Buka PDF Biodata'}
 						</span>
+					</button>
+					<button
+						type='button'
+						onClick={() => handleGeneratePdf('download')}
+						disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
+						className='px-3.5 py-2.5 bg-emerald-300 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
+						{pdfActionLoading === 'download' ? (
+							<Loader2 className='w-4 h-4 animate-spin' />
+						) : (
+							<Download className='w-4 h-4' />
+						)}
+						<span>{pdfActionLoading === 'download' ? 'Mengunduh...' : 'Unduh PDF'}</span>
+					</button>
+					<button
+						type='button'
+						onClick={() => window.print()}
+						disabled={isEffectiveLoading || displayedBundles.length === 0}
+						title='Alternatif cetak langsung HTML via dialog browser'
+						className='px-3 py-2.5 bg-white hover:bg-gray-100 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer'>
+						<Printer className='w-3.5 h-3.5' />
+						<span>Print Browser</span>
 					</button>
 				</div>
 			</div>
 
 			{/* Bar Filter */}
-			{!loading && kelasList.length > 0 && (
+			{!isEffectiveLoading && (kelasList.length > 0 || isSimulationMode) && (
 				<div className='print:hidden space-y-3'>
+					{isSimulationMode && (
+						<div className='p-4 bg-purple-100 border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] space-y-2.5'>
+							<div className='flex flex-wrap items-center justify-between gap-2'>
+								<div className='flex items-center gap-2 text-xs sm:text-sm font-black text-black'>
+									<FlaskConical className='w-4 h-4 text-purple-700 shrink-0' />
+									<span>Mode Simulasi Tata Letak (Data Dummy di Memori — Tidak Mengubah Database)</span>
+								</div>
+								<button
+									type='button'
+									onClick={() => setIsSimulationMode(false)}
+									className='px-2.5 py-1 bg-white hover:bg-gray-100 text-black border border-black rounded-lg text-[11px] font-black cursor-pointer'>
+									Kembali ke Data Asli
+								</button>
+							</div>
+							<div className='flex flex-wrap items-center gap-1.5'>
+								<span className='text-[11px] font-bold text-purple-950 mr-1'>Pilih Skenario:</span>
+								{[
+									{ id: 'SIM-1', label: '1. Pas (10 Mapel)' },
+									{ id: 'SIM-2', label: '2. Padat (12 Mapel)' },
+									{ id: 'SIM-3', label: '3. Sangat Panjang (13 Mapel)' },
+									{ id: 'SIM-4', label: '4. 3 Mapel + Penutup' },
+									{ id: 'SIM-5', label: '5. Kosong (-)' },
+									{ id: 'ALL', label: 'Semua (5 Siswa)' },
+								].map((sc) => (
+									<button
+										key={sc.id}
+										type='button'
+										onClick={() => setSimSelectedSiswaId(sc.id)}
+										className={`px-2.5 py-1 text-[11px] font-black rounded-lg border border-black transition-all cursor-pointer ${
+											simSelectedSiswaId === sc.id
+												? 'bg-black text-yellow-300'
+												: 'bg-white text-black hover:bg-yellow-100'
+										}`}>
+										{sc.label}
+									</button>
+								))}
+							</div>
+						</div>
+					)}
 					<div className='p-4 sm:p-5 bg-white border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] flex flex-wrap gap-4 items-center justify-between'>
 						<div className='flex flex-wrap items-center gap-3 w-full lg:w-auto'>
 							<div className='flex items-center gap-2'>
 								<Users className='w-4 h-4 text-emerald-700' />
 								<span className='text-xs font-black uppercase text-gray-600'>Kelas:</span>
-								{kelasList.length > 1 ? (
+								{isSimulationMode ? (
+									<span className='px-3 py-1 bg-purple-200 border border-black rounded-lg text-xs font-black'>
+										VII.SIMULASI (Dummy Memori)
+									</span>
+								) : kelasList.length > 1 ? (
 									<select
 										value={selectedKelasId}
 										onChange={(e) => {
@@ -1095,8 +1455,12 @@ export default function RaporPrintWorkspace({
 								<BookOpen className='w-4 h-4 text-blue-700' />
 								<span className='text-xs font-black uppercase text-gray-600'>Siswa:</span>
 								<select
-									value={selectedSiswaId}
-									onChange={(e) => setSelectedSiswaId(e.target.value)}
+									value={effectiveSiswaId}
+									onChange={(e) =>
+										isSimulationMode
+											? setSimSelectedSiswaId(e.target.value)
+											: setSelectedSiswaId(e.target.value)
+									}
 									className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold max-w-xs cursor-pointer'>
 									<option value='ALL'>Semua Siswa Rombel ({students.length} Siswa)</option>
 									{students.map((s) => (
@@ -1277,7 +1641,7 @@ export default function RaporPrintWorkspace({
 			)}
 
 			{/* Area Lembar Kertas A4 */}
-			{kelasList.length === 0 && !loading ? (
+			{!isSimulationMode && kelasList.length === 0 && !loading ? (
 				<div className='p-8 bg-white border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] text-center space-y-2 print:hidden'>
 					<AlertCircle className='w-8 h-8 mx-auto text-amber-500' />
 					<h3 className='text-base font-black text-black'>
@@ -1289,16 +1653,16 @@ export default function RaporPrintWorkspace({
 							: 'Hanya Wali Kelas atau Administrator yang berhak mencetak Rapor Pendidikan.'}
 					</p>
 				</div>
-			) : loading || (selectedKelasId && !bundleData && !errorMsg) ? (
+			) : !isSimulationMode && (loading || (selectedKelasId && !bundleData && !errorMsg)) ? (
 				<div className='p-16 text-center bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-4 print:hidden'>
 					<Loader />
 					<p className='text-sm font-black text-black'>Menyiapkan dokumen E-Rapor untuk dicetak...</p>
 				</div>
-			) : errorMsg ? (
+			) : effectiveErrorMsg ? (
 				<div className='p-10 text-center bg-white border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] space-y-3 print:hidden'>
 					<AlertCircle className='w-8 h-8 mx-auto text-rose-500' />
 					<h3 className='text-base font-black text-black'>Gagal Memuat Data Cetak Rapor</h3>
-					<p className='text-xs font-medium text-gray-600 max-w-md mx-auto'>{errorMsg}</p>
+					<p className='text-xs font-medium text-gray-600 max-w-md mx-auto'>{effectiveErrorMsg}</p>
 					<button
 						type='button'
 						onClick={fetchRaporData}
@@ -1316,7 +1680,7 @@ export default function RaporPrintWorkspace({
 				<>
 					<div className='print:hidden px-3.5 py-2 bg-sky-50 border-2 border-black rounded-xl text-[11px] font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2'>
 						<span>
-							💡 <strong>Tips Cetak Presisi A4 (Maks. 6 Mapel/Halaman):</strong> Gunakan ukuran kertas <strong>A4</strong>, Margin <strong>Default</strong>, Skala <strong>100%</strong>, dan <strong>matikan &quot;Headers and footers&quot;</strong> di dialog print browser agar TTD tidak terdorong ke halaman baru.
+							💡 <strong>Tips Cetak Presisi A4:</strong> Gunakan tombol <strong>Cetak / Buka PDF (A4)</strong> atau <strong>Unduh PDF</strong> agar ukuran kertas A4, margin, font, dan bebas URL <em>Headers &amp; Footers</em> terkunci seragam di semua browser (Chrome, Brave, Opera, HP). Untuk tombol cadangan <em>Print Browser</em>, pastikan Paper Size <strong>A4</strong> dan Skala <strong>100%</strong>.
 						</span>
 					</div>
 					<div id='rapor-print-container' className='block space-y-8 py-4 overflow-x-auto print:overflow-visible print:py-0 print:space-y-0'>

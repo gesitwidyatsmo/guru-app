@@ -98,8 +98,20 @@ describe('RaporPrintWorkspace', () => {
 		const { container } = render(<RaporPrintWorkspace mode='kurikulum' />);
 
 		await waitFor(() => {
-			expect(screen.getByText('LAPORAN HASIL BELAJAR (RAPOR)')).toBeInTheDocument();
+			expect(screen.getAllByText('LAPORAN HASIL BELAJAR (RAPOR)')).toHaveLength(1);
 		});
+
+		const firstGradeSheet = container.querySelector('.rapor-sheet-fixed');
+		expect(firstGradeSheet).toBeInTheDocument();
+		const identitasLabel = screen.getAllByText('Alamat Sekolah')[0];
+		const raporTitle = screen.getByText('LAPORAN HASIL BELAJAR (RAPOR)');
+		const tableHeader = screen.getAllByText('Mata Pelajaran')[0];
+		expect(
+			identitasLabel.compareDocumentPosition(raporTitle) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(
+			raporTitle.compareDocumentPosition(tableHeader) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
 
 		expect(screen.queryByText('Belum Ada Data Siswa untuk Dicetak')).not.toBeInTheDocument();
 		expect(container.querySelector('#rapor-print-container')).toBeInTheDocument();
@@ -112,6 +124,13 @@ describe('RaporPrintWorkspace', () => {
 		const styleTag = container.querySelector('style');
 		expect(styleTag?.textContent).toContain('--background: transparent !important');
 		expect(styleTag?.textContent).toContain('body > div');
+		expect(styleTag?.textContent).toContain('margin: 0mm');
+		expect(styleTag?.textContent).not.toContain('height: 278mm !important');
+		expect(styleTag?.textContent).toContain('.rapor-fixed-spacer');
+		expect(styleTag?.textContent).toContain('display: none !important');
+		expect(styleTag?.textContent).toContain('height: auto !important');
+		expect(screen.getByRole('button', { name: /Unduh PDF/i })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Print Browser/i })).toBeInTheDocument();
 	});
 
 	it('menampilkan pesan error API saat /api/erapor/cetak gagal alih-alih pesan kosong', async () => {
@@ -331,5 +350,45 @@ describe('RaporPrintWorkspace', () => {
 		// TTD Kepsek biodata untuk siswa kosong dan pindahan
 		expect(screen.getAllByText('Kuala Gading, -').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Kuala Gading, 5 Januari 2026').length).toBeGreaterThan(0);
+	});
+
+	it('dapat mengaktifkan Mode Simulasi Tata Letak tanpa data database dan berganti skenario deskripsi panjang', async () => {
+		global.fetch = jest.fn(async (url) => {
+			if (String(url).startsWith('/api/kelas')) {
+				return { ok: true, json: async () => [] };
+			}
+			return { ok: false, json: async () => ({}) };
+		});
+
+		const { container } = render(<RaporPrintWorkspace mode='wali' />);
+
+		await waitFor(() => {
+			expect(screen.getByText('Bukan Wali Kelas')).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: /Simulasi Tata Letak/i }));
+
+		await waitFor(() => {
+			expect(
+				screen.getByText(/Mode Simulasi Tata Letak \(Data Dummy di Memori/i)
+			).toBeInTheDocument();
+		});
+
+		// Default skenario 3 (13 mapel sangat panjang) dirender sebagai lembar nilai terpaginasi
+		expect(screen.getByText('VII.SIMULASI (Dummy Memori)')).toBeInTheDocument();
+		expect(container.querySelectorAll('.rapor-sheet').length).toBeGreaterThanOrEqual(3);
+		expect(screen.getByText('Pendidikan Agama dan Budi Pekerti')).toBeInTheDocument();
+
+		// Pindah ke skenario 1 (Pas, 10 mapel)
+		fireEvent.click(screen.getByRole('button', { name: /1\. Pas \(10 Mapel\)/i }));
+		await waitFor(() => {
+			expect(container.querySelectorAll('.rapor-sheet').length).toBe(2);
+		});
+
+		// Keluar simulasi kembali ke tampilan asli
+		fireEvent.click(screen.getByRole('button', { name: /Keluar Simulasi/i }));
+		await waitFor(() => {
+			expect(screen.getByText('Bukan Wali Kelas')).toBeInTheDocument();
+		});
 	});
 });

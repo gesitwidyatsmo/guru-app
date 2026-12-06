@@ -317,9 +317,9 @@ export default function KepsekLayoutClient({ children, initialName = 'Kepala Sek
 	);
 
 	return (
-		<div className='min-h-screen bg-[var(--background)] flex text-black font-sans'>
+		<div className='min-h-screen print:min-h-0 bg-[var(--background)] print:bg-transparent flex print:block text-black font-sans'>
 			{/* Desktop Sticky Sidebar (Left) */}
-			<aside className='hidden lg:flex flex-col w-72 bg-white border-r-2 border-black sticky top-0 h-screen z-30 shadow-[4px_0px_0px_0px_#0D0D0D] shrink-0'>
+			<aside className='hidden lg:flex print:hidden flex-col w-72 bg-white border-r-2 border-black sticky top-0 h-screen z-30 shadow-[4px_0px_0px_0px_#0D0D0D] shrink-0'>
 				{renderSidebarContent(false)}
 			</aside>
 
@@ -340,9 +340,9 @@ export default function KepsekLayoutClient({ children, initialName = 'Kepala Sek
 			)}
 
 			{/* Main Content Area (Right) */}
-			<div className='flex-1 flex flex-col min-w-0 min-h-screen'>
+			<div className='flex-1 flex flex-col min-w-0 min-h-screen print:min-h-0 print:block'>
 				{/* Top Status Header */}
-				<header className='bg-white border-b-2 border-black sticky top-0 z-20 shadow-[0_3px_0px_0px_#0D0D0D]'>
+				<header className='bg-white border-b-2 border-black sticky top-0 z-20 shadow-[0_3px_0px_0px_#0D0D0D] print:hidden'>
 					<div className='px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between'>
 						{/* Mobile Hamburger & Logo */}
 						<div className='flex items-center gap-3 lg:hidden'>
@@ -385,12 +385,12 @@ export default function KepsekLayoutClient({ children, initialName = 'Kepala Sek
 				</header>
 
 				{/* Main Content Render */}
-				<main className='flex-1 w-full relative py-6 sm:py-8'>
+				<main className='flex-1 w-full relative py-6 sm:py-8 print:p-0 print:m-0'>
 					{children}
 				</main>
 
 				{/* Footer */}
-				<footer className='border-t-2 border-black bg-white py-4 px-4 sm:px-6 lg:px-8 text-center text-xs font-bold text-black mt-auto'>
+				<footer className='border-t-2 border-black bg-white py-4 px-4 sm:px-6 lg:px-8 text-center text-xs font-bold text-black mt-auto print:hidden'>
 					<div className='flex flex-col sm:flex-row items-center justify-between gap-2 max-w-7xl mx-auto'>
 						<p>&copy; {new Date().getFullYear()} GuruApp Core &bull; Portal Monitoring Supervisi Kepala Sekolah</p>
 						<span className='text-[10px] font-mono text-gray-500'>GuruSmart System v1.0.0</span>

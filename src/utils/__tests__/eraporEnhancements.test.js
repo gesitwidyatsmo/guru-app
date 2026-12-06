@@ -2,6 +2,7 @@ import {
 	checkClassLock,
 	cleanTpDeskripsi,
 	generateCapaianDeskripsi,
+	isAutoCapaianMatch,
 	lowercaseFirstPreservingTerms,
 	syncEkskulFromKuantitatif,
 } from '@/utils/erapor';
@@ -81,8 +82,57 @@ describe('eraporEnhancements', () => {
 				{ id: 'tp2', deskripsi: '2. Menjelaskan hukum Archimedes.' },
 			];
 			const res = generateCapaianDeskripsi(tps, { tp1: 4, tp2: 1 });
-			expect(res.deskripsi_tertinggi).toBe('Menunjukkan penguasaan sangat baik dalam IPA terpadu tentang gaya dan gerak.');
+			expect(res.deskripsi_tertinggi).toBe('Menunjukkan penguasaan yang sangat baik dalam IPA terpadu tentang gaya dan gerak.');
 			expect(res.deskripsi_terendah).toBe('Perlu bimbingan lebih lanjut dalam menjelaskan hukum Archimedes.');
+		});
+
+		it('menghasilkan narasi baku PPA untuk seluruh poin skala 1-4 dan menggabungkan kelompok tinggi & rendah', () => {
+			const tps = [
+				{ id: 'tp4', deskripsi: 'Peserta didik mampu menganalisis teks berita' },
+				{ id: 'tp3', deskripsi: 'Siswa dapat menyusun teks prosedur' },
+				{ id: 'tp2', deskripsi: 'Menyunting ejaan dan tanda baca' },
+				{ id: 'tp1', deskripsi: 'Menceritakan kembali isi bacaan secara runtut' },
+			];
+			const res = generateCapaianDeskripsi(tps, { tp4: 4, tp3: 3, tp2: 2, tp1: 1 });
+			expect(res.deskripsi_tertinggi).toBe(
+				'Menunjukkan penguasaan yang sangat baik dalam menganalisis teks berita. Menunjukkan penguasaan yang baik dalam menyusun teks prosedur.'
+			);
+			expect(res.deskripsi_terendah).toBe(
+				'Perlu peningkatan dalam menyunting ejaan dan tanda baca. Perlu bimbingan lebih lanjut dalam menceritakan kembali isi bacaan secara runtut.'
+			);
+		});
+	});
+
+	describe('isAutoCapaianMatch', () => {
+		const tps = [
+			{ id: 'tp4', deskripsi: 'menganalisis teks berita' },
+			{ id: 'tp2', deskripsi: 'menyunting ejaan dan tanda baca' },
+		];
+		const scores = { tp4: 4, tp2: 2 };
+
+		it('mengenali teks kosong, format PPA terbaru, serta format legacy otomatis', () => {
+			expect(isAutoCapaianMatch('', tps, scores, 'tertinggi')).toBe(true);
+			expect(
+				isAutoCapaianMatch('Menunjukkan penguasaan yang sangat baik dalam menganalisis teks berita.', tps, scores, 'tertinggi')
+			).toBe(true);
+			expect(
+				isAutoCapaianMatch('Menunjukkan penguasaan sangat baik dalam menganalisis teks berita.', tps, scores, 'tertinggi')
+			).toBe(true);
+			expect(
+				isAutoCapaianMatch('Perlu peningkatan dalam menyunting ejaan dan tanda baca.', tps, scores, 'terendah')
+			).toBe(true);
+			expect(
+				isAutoCapaianMatch('Cukup mampu dalam menyunting ejaan dan tanda baca.', tps, scores, 'terendah')
+			).toBe(true);
+		});
+
+		it('menolak narasi kustom yang ditulis manual oleh guru', () => {
+			expect(
+				isAutoCapaianMatch('Ananda sangat aktif dalam diskusi berita.', tps, scores, 'tertinggi')
+			).toBe(false);
+			expect(
+				isAutoCapaianMatch('Perlu latihan tambahan di rumah.', tps, scores, 'terendah')
+			).toBe(false);
 		});
 	});
 

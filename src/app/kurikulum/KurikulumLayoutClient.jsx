@@ -229,7 +229,7 @@ export default function KurikulumLayoutClient({ children, initialRole = 'Kurikul
 
 	return (
 		<KurikulumAuthContext.Provider value={{ role: userRole, nama: userName }}>
-			<div className='min-h-screen bg-[#FFFDF0] print:bg-transparent flex text-black font-sans'>
+			<div className='min-h-screen print:min-h-0 bg-[#FFFDF0] print:bg-transparent flex print:block text-black font-sans'>
 				{/* Backdrop Mobile Drawer */}
 				{sidebarOpen && (
 					<div

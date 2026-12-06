@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { extractTingkat, lowercaseFirstPreservingTerms } from '@/utils/erapor';
+import { extractTingkat } from '@/utils/erapor';
 import { resolveRaporCoverMinistry } from '@/lib/eraporPrintUtils';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
@@ -402,7 +402,7 @@ export async function GET(request) {
 
 				let capaian = '-';
 				if (nKual.deskripsi_tertinggi && nKual.deskripsi_terendah) {
-					capaian = `${nKual.deskripsi_tertinggi} Namun ${lowercaseFirstPreservingTerms(nKual.deskripsi_terendah)}`;
+					capaian = `${nKual.deskripsi_tertinggi}\n${nKual.deskripsi_terendah}`;
 				} else if (nKual.deskripsi_tertinggi) {
 					capaian = nKual.deskripsi_tertinggi;
 				} else if (nKual.deskripsi_terendah) {

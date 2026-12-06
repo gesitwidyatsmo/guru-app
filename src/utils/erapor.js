@@ -129,50 +129,70 @@ export function cleanTpDeskripsi(text = '') {
 	return clean;
 }
 
+const CAPAIAN_TEMPLATES = {
+	current: {
+		4: 'Menunjukkan penguasaan yang sangat baik dalam',
+		3: 'Menunjukkan penguasaan yang baik dalam',
+		2: 'Perlu peningkatan dalam',
+		1: 'Perlu bimbingan lebih lanjut dalam',
+	},
+	legacy: {
+		4: 'Menunjukkan penguasaan sangat baik dalam',
+		3: 'Menunjukkan penguasaan baik dalam',
+		2: 'Cukup mampu dalam',
+		1: 'Perlu bimbingan lebih lanjut dalam',
+	},
+};
+
+function buildCapaianWithTemplate(tpList = [], scores = {}, template = CAPAIAN_TEMPLATES.current) {
+	const groups = { 4: [], 3: [], 2: [], 1: [] };
+
+	tpList.forEach((tp) => {
+		const val = Number(scores[tp.id]);
+		const cleanedDesc = cleanTpDeskripsi(tp.deskripsi);
+		if (!cleanedDesc || !groups[val]) return;
+		groups[val].push(cleanedDesc);
+	});
+
+	const joinGroup = (level) =>
+		groups[level].length > 0 ? `${template[level]} ${groups[level].join(', ')}. ` : '';
+
+	const tertinggi = `${joinGroup(4)}${joinGroup(3)}`.trim();
+	const terendah = `${joinGroup(2)}${joinGroup(1)}`.trim();
+
+	return {
+		deskripsi_tertinggi: tertinggi,
+		deskripsi_terendah: terendah,
+	};
+}
+
 /**
  * Generator narasi capaian kompetensi Kurikulum Merdeka berdasarkan rubrik TP (skala 1-4)
+ * sesuai pedoman PPA Kemendikdasmen & e-Rapor KM SMP.
  * @param {Array} tpList Daftar Tujuan Pembelajaran [{ id, deskripsi, kode_tp }]
  * @param {Object} scores Map skor TP siswa { [tpId]: number (1-4) }
  * @returns {{ deskripsi_tertinggi: string, deskripsi_terendah: string }}
  */
 export function generateCapaianDeskripsi(tpList = [], scores = {}) {
-	const tpsSangatBaik = [];
-	const tpsBaik = [];
-	const tpsCukup = [];
-	const tpsPerluBimbingan = [];
+	return buildCapaianWithTemplate(tpList, scores, CAPAIAN_TEMPLATES.current);
+}
 
-	tpList.forEach((tp) => {
-		const val = scores[tp.id];
-		const cleanedDesc = cleanTpDeskripsi(tp.deskripsi);
-		if (!cleanedDesc) return;
-
-		if (val === 4) tpsSangatBaik.push(cleanedDesc);
-		else if (val === 3) tpsBaik.push(cleanedDesc);
-		else if (val === 2) tpsCukup.push(cleanedDesc);
-		else if (val === 1) tpsPerluBimbingan.push(cleanedDesc);
-	});
-
-	let tertinggi = '';
-	let terendah = '';
-
-	if (tpsSangatBaik.length > 0) {
-		tertinggi += `Menunjukkan penguasaan sangat baik dalam ${tpsSangatBaik.join(', ')}. `;
-	}
-	if (tpsBaik.length > 0) {
-		tertinggi += `Menunjukkan penguasaan baik dalam ${tpsBaik.join(', ')}. `;
-	}
-
-	if (tpsCukup.length > 0) {
-		terendah += `Cukup mampu dalam ${tpsCukup.join(', ')}. `;
-	}
-	if (tpsPerluBimbingan.length > 0) {
-		terendah += `Perlu bimbingan lebih lanjut dalam ${tpsPerluBimbingan.join(', ')}. `;
-	}
-
-	return {
-		deskripsi_tertinggi: tertinggi.trim(),
-		deskripsi_terendah: terendah.trim(),
-	};
+/**
+ * Memeriksa apakah teks deskripsi saat ini masih berupa hasil generator otomatis
+ * (baik format PPA terbaru maupun format legacy sebelum penyesuaian) atau sudah diedit manual oleh guru.
+ * @param {string} currentText Teks deskripsi yang tersimpan
+ * @param {Array} tpList Daftar TP
+ * @param {Object} scores Map skor TP siswa
+ * @param {'tertinggi'|'terendah'} kind Jenis field deskripsi
+ * @returns {boolean}
+ */
+export function isAutoCapaianMatch(currentText = '', tpList = [], scores = {}, kind = 'tertinggi') {
+	const trimmed = String(currentText || '').trim();
+	if (!trimmed) return true;
+	const field = kind === 'terendah' ? 'deskripsi_terendah' : 'deskripsi_tertinggi';
+	const currentAuto = buildCapaianWithTemplate(tpList, scores, CAPAIAN_TEMPLATES.current)[field];
+	const legacyAuto = buildCapaianWithTemplate(tpList, scores, CAPAIAN_TEMPLATES.legacy)[field];
+	return trimmed === currentAuto || trimmed === legacyAuto;
 }
 
 /**

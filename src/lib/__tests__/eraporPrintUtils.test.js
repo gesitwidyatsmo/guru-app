@@ -1,5 +1,9 @@
 import {
+	buildRaporSimulationBundle,
 	computeBalancedRowHeightPx,
+	estimateFitStep,
+	estimateSubjectRowHeightMm,
+	RAPOR_FIT_STEPS,
 	formatBirthPlaceDate,
 	formatGenderIndo,
 	formatStudentPhone,
@@ -85,18 +89,28 @@ describe('eraporPrintUtils', () => {
 			expect(res.subjectPages.map((p) => p.startNumber)).toEqual([1, 7, 13]);
 		});
 
-		it('tetap memecah lebih awal bila 6 mapel memiliki deskripsi ekstrem agar TTD tidak terpotong', () => {
+		it('tetap 6 mapel per lembar walau deskripsi ekstrem (kepadatan ditangani auto-fit font) dan memisah penutup', () => {
 			const heavyMapels = Array.from({ length: 12 }, (_, i) => makeMapel(i + 1, 520));
 			const res = paginateRaporSubjects(heavyMapels, {
 				closingContext: { ekskuls: [], catatan: '', semester: 1 },
 			});
 
-			expect(res.subjectPages.length).toBeGreaterThanOrEqual(3);
-			res.subjectPages.forEach((p) => {
-				expect(p.items.length).toBeLessThanOrEqual(6);
-			});
+			expect(res.subjectPages.map((p) => p.items.length)).toEqual([6, 6]);
+			expect(res.splitClosingToNewPage).toBe(true);
 			const flattenedIds = res.subjectPages.flatMap((p) => p.items.map((x) => x.id));
 			expect(flattenedIds).toHaveLength(12);
+		});
+
+		it('estimateFitStep memilih font lebih kecil untuk deskripsi padat dan tetap muat di tahap terakhir', () => {
+			const six = (len) => Array.from({ length: 6 }, (_, i) => makeMapel(i + 1, len));
+			expect(estimateFitStep(six(100), 186)).toBe(0);
+			const mid = estimateFitStep(six(520), 186);
+			expect(mid).toBeGreaterThan(0);
+			expect(mid).toBeLessThan(RAPOR_FIT_STEPS.length);
+			expect(estimateFitStep(six(3000), 186)).toBe(RAPOR_FIT_STEPS.length - 1);
+			expect(estimateSubjectRowHeightMm(makeMapel(1, 520), 5)).toBeLessThan(
+				estimateSubjectRowHeightMm(makeMapel(1, 520), 0)
+			);
 		});
 
 		it('menyatukan blok penutup di halaman nilai terakhir bila <= 3 mapel dan ruang cukup', () => {
@@ -158,6 +172,41 @@ describe('eraporPrintUtils', () => {
 					kementerian_rapor: '',
 				})
 			).toBe('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH');
+		});
+	});
+
+	describe('buildRaporSimulationBundle', () => {
+		it('menghasilkan 5 skenario siswa simulasi tanpa menyentuh database termasuk kasus deskripsi ekstrem', () => {
+			const bundle = buildRaporSimulationBundle({
+				tahunAjaran: '2026/2027',
+				semester: 2,
+				baseSekolah: { nama_sekolah: 'SMP TEST', tempat_rapor: 'Rengat' },
+			});
+
+			expect(bundle.is_simulation).toBe(true);
+			expect(bundle.students).toHaveLength(5);
+			expect(bundle.sekolah.nama_sekolah).toBe('SMP TEST');
+			expect(bundle.sekolah.tempat_rapor).toBe('Rengat');
+
+			// Skenario 3 harus memiliki 13 mapel dengan deskripsi panjang > 400 karakter, maks 500 karakter, tanpa Catatan Tambahan Guru
+			const sim3 = bundle.students[2];
+			expect(sim3.mapel_scores).toHaveLength(13);
+			expect(sim3.mapel_scores[0].capaian.length).toBeGreaterThan(400);
+			bundle.students.forEach((student) => {
+				student.mapel_scores.forEach((subject) => {
+					expect(subject.capaian.length).toBeLessThanOrEqual(500);
+					expect(subject.capaian).not.toContain('Catatan Tambahan Guru');
+				});
+			});
+			const paginated = paginateRaporSubjects(sim3.mapel_scores, {
+				closingContext: {
+					ekskuls: sim3.ekstrakurikuler,
+					catatan: sim3.ketidakhadiran.catatan_wali_kelas,
+					semester: 2,
+				},
+			});
+			expect(paginated.subjectPages.length).toBeGreaterThanOrEqual(3);
+			expect(paginated.splitClosingToNewPage).toBe(true);
 		});
 	});
 });

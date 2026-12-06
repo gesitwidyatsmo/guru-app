@@ -202,7 +202,7 @@ export default function ERaporLayoutClient({
 
 	return (
 		<ERaporAuthContext.Provider value={authContextValue}>
-			<div className='min-h-screen bg-[#FFFDF5] print:bg-transparent text-black font-sans'>
+			<div className='min-h-screen print:min-h-0 bg-[#FFFDF5] print:bg-transparent text-black font-sans'>
 				{/* =================================================================== */}
 				{/* TOP HEADER: NEOBRUTALISM CLEAN & COMPACT                            */}
 				{/* =================================================================== */}
@@ -381,8 +381,10 @@ export default function ERaporLayoutClient({
 				{/* =================================================================== */}
 				{/* KONTEN UTAMA                                                        */}
 				{/* =================================================================== */}
-				<main className='max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8'>
-					<ArchiveBanner />
+				<main className='max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 print:p-0 print:m-0 print:max-w-none'>
+					<div className='print:hidden'>
+						<ArchiveBanner />
+					</div>
 					{isRestrictedPage ? (
 						<div className='bg-white border-2 border-black p-6 sm:p-8 shadow-[4px_4px_0px_0px_#0D0D0D] text-center max-w-xl mx-auto my-12'>
 							<div className='w-14 h-14 bg-rose-100 border-2 border-black flex items-center justify-center mx-auto mb-4'>

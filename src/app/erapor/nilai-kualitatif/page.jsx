@@ -19,7 +19,7 @@ import {
 	ArrowRight,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
-import { generateCapaianDeskripsi } from '@/utils/erapor';
+import { generateCapaianDeskripsi, isAutoCapaianMatch } from '@/utils/erapor';
 import { useAcademic } from '@/context/AcademicContext';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import {
@@ -256,18 +256,26 @@ export default function NilaiKualitatifPage() {
 		const numVal = parseInt(val, 10);
 		setGrades((prev) => {
 			const currentStudent = prev[siswaId] || { tp_scores: {}, deskripsi_tertinggi: '', deskripsi_terendah: '' };
-			const prevGenerated = generateCapaianDeskripsi(tps, currentStudent.tp_scores || {});
+			const prevScores = currentStudent.tp_scores || {};
 			const newTpScores = {
-				...currentStudent.tp_scores,
+				...prevScores,
 				[tpId]: isNaN(numVal) ? '' : numVal,
 			};
 
 			// Pertahankan narasi kustom guru jika sebelumnya sudah diedit manual
 			const generated = generateCapaianDeskripsi(tps, newTpScores);
-			const shouldUpdateHigh =
-				!currentStudent.deskripsi_tertinggi || currentStudent.deskripsi_tertinggi === prevGenerated.deskripsi_tertinggi;
-			const shouldUpdateLow =
-				!currentStudent.deskripsi_terendah || currentStudent.deskripsi_terendah === prevGenerated.deskripsi_terendah;
+			const shouldUpdateHigh = isAutoCapaianMatch(
+				currentStudent.deskripsi_tertinggi,
+				tps,
+				prevScores,
+				'tertinggi'
+			);
+			const shouldUpdateLow = isAutoCapaianMatch(
+				currentStudent.deskripsi_terendah,
+				tps,
+				prevScores,
+				'terendah'
+			);
 
 			return {
 				...prev,
@@ -287,16 +295,24 @@ export default function NilaiKualitatifPage() {
 			const updated = { ...prev };
 			students.forEach((s) => {
 				const current = updated[s.siswa_id] || { tp_scores: {} };
-				const prevGenerated = generateCapaianDeskripsi(tps, current.tp_scores || {});
+				const prevScores = current.tp_scores || {};
 				const newTpScores = {
-					...current.tp_scores,
+					...prevScores,
 					[tpId]: score,
 				};
 				const generated = generateCapaianDeskripsi(tps, newTpScores);
-				const shouldUpdateHigh =
-					!current.deskripsi_tertinggi || current.deskripsi_tertinggi === prevGenerated.deskripsi_tertinggi;
-				const shouldUpdateLow =
-					!current.deskripsi_terendah || current.deskripsi_terendah === prevGenerated.deskripsi_terendah;
+				const shouldUpdateHigh = isAutoCapaianMatch(
+					current.deskripsi_tertinggi,
+					tps,
+					prevScores,
+					'tertinggi'
+				);
+				const shouldUpdateLow = isAutoCapaianMatch(
+					current.deskripsi_terendah,
+					tps,
+					prevScores,
+					'terendah'
+				);
 				updated[s.siswa_id] = {
 					...current,
 					tp_scores: newTpScores,
@@ -658,10 +674,10 @@ export default function NilaiKualitatifPage() {
 						<span>Pedoman Rubrik TP:</span>
 					</div>
 					<div className='flex flex-wrap items-center gap-2 font-mono text-[11px]'>
-						<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded'>4 = Sangat Baik</span>
-						<span className='px-2 py-0.5 bg-blue-200 border border-black rounded'>3 = Baik</span>
-						<span className='px-2 py-0.5 bg-yellow-200 border border-black rounded'>2 = Cukup</span>
-						<span className='px-2 py-0.5 bg-rose-200 border border-black rounded'>1 = Perlu Bimbingan</span>
+						<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded'>4 = Mahir (Sangat Baik)</span>
+						<span className='px-2 py-0.5 bg-blue-200 border border-black rounded'>3 = Cakap (Baik)</span>
+						<span className='px-2 py-0.5 bg-yellow-200 border border-black rounded'>2 = Layak (Perlu Peningkatan)</span>
+						<span className='px-2 py-0.5 bg-rose-200 border border-black rounded'>1 = Baru Berkembang (Perlu Bimbingan)</span>
 					</div>
 				</div>
 			)}
@@ -970,7 +986,7 @@ export default function NilaiKualitatifPage() {
 														)}
 														{deskripsi_terendah && (
 															<div className='text-rose-900 bg-rose-50 p-2 rounded border border-rose-300'>
-																<span className='font-black'>Perlu Bimbingan: </span>
+																<span className='font-black'>Perlu Peningkatan / Bimbingan: </span>
 																{deskripsi_terendah}
 															</div>
 														)}
@@ -1088,6 +1104,29 @@ export default function NilaiKualitatifPage() {
 										}}
 										className='w-full p-2.5 text-xs font-medium border-2 border-black rounded-xl bg-gray-50 focus:bg-yellow-50 focus:outline-none disabled:bg-gray-100 disabled:cursor-not-allowed'
 									/>
+									{(() => {
+										const g = grades[editingDescSiswa.siswa_id] || {};
+										const totalLen =
+											String(g.deskripsi_tertinggi || '').trim().length +
+											String(g.deskripsi_terendah || '').trim().length;
+										const tone =
+											totalLen > 500
+												? 'bg-rose-50 text-rose-900 border-rose-400'
+												: totalLen > 380
+													? 'bg-amber-50 text-amber-900 border-amber-400'
+													: 'bg-emerald-50 text-emerald-900 border-emerald-300';
+										const hint =
+											totalLen > 500
+												? 'Melebihi batas ideal 500 karakter — font rapor akan sangat kecil / berisiko tidak muat 6 mapel per lembar. Ringkas deskripsi.'
+												: totalLen > 380
+													? 'Cukup padat — rapor tetap muat, font capaian akan diperkecil otomatis.'
+													: 'Ideal untuk rapor (6 mapel per lembar).';
+										return (
+											<p className={`mt-1.5 px-2 py-1 rounded-lg border text-[10px] font-bold ${tone}`}>
+												Panjang capaian di rapor: {totalLen}/500 karakter — {hint}
+											</p>
+										);
+									})()}
 								</div>
 							)}
 						</div>

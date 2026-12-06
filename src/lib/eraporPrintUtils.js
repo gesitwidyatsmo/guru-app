@@ -72,21 +72,49 @@ export const getDefaultSheetByKelas = (namaKelas = '') => {
 };
 
 /**
- * Mengestimasi tinggi baris tabel nilai (mm) pada layout A4 portrait (lebar kolom capaian ~90mm, font 9pt).
+ * Tahapan auto-fit ukuran font kolom Capaian Kompetensi (dari paling longgar ke paling padat).
+ * `cpl` = perkiraan karakter per baris pada kolom capaian (~118mm area cetak A4), `lineMm` = tinggi baris.
+ * Dipakai bersama oleh estimator (JS) dan komponen cetak (CSS variable) agar konsisten.
  */
-export function estimateSubjectRowHeightMm(subject = {}) {
+export const RAPOR_FIT_STEPS = [
+	{ fs: 9.5, lh: 1.35, py: 5, mapelFs: 9.5, cpl: 68, lineMm: 4.5 },
+	{ fs: 9, lh: 1.32, py: 4, mapelFs: 9.5, cpl: 72, lineMm: 4.2 },
+	{ fs: 8.5, lh: 1.28, py: 3, mapelFs: 9, cpl: 76, lineMm: 3.85 },
+	{ fs: 8, lh: 1.22, py: 2, mapelFs: 9, cpl: 81, lineMm: 3.45 },
+	{ fs: 7.5, lh: 1.2, py: 2, mapelFs: 8.5, cpl: 86, lineMm: 3.2 },
+	{ fs: 7, lh: 1.18, py: 1, mapelFs: 8, cpl: 92, lineMm: 2.9 },
+];
+
+/**
+ * Mengestimasi tinggi baris tabel nilai (mm) pada layout A4 portrait untuk tahap font tertentu.
+ * Hanya dipakai sebagai perkiraan (keputusan lembar penutup & peringatan); ukuran final ditentukan
+ * oleh pengukuran DOM di komponen cetak.
+ */
+export function estimateSubjectRowHeightMm(subject = {}, stepIndex = 0) {
+	const step = RAPOR_FIT_STEPS[Math.min(Math.max(0, stepIndex), RAPOR_FIT_STEPS.length - 1)];
 	const nama = String(subject?.nama_mapel || subject?.nama || '').trim();
 	const capaian = String(subject?.capaian || '-').trim();
 
-	const capaianParagraphs = capaian.split(/\r?\n/);
-	const capaianLines = capaianParagraphs.reduce(
-		(acc, p) => acc + Math.max(1, Math.ceil(Math.max(1, p.length) / 50)),
-		0
-	);
-	const namaLines = Math.max(1, Math.ceil(Math.max(1, nama.length) / 22));
-	const totalLines = Math.max(capaianLines, namaLines);
+	const capaianLines = capaian
+		.split(/\r?\n/)
+		.reduce((acc, p) => acc + Math.max(1, Math.ceil(Math.max(1, p.length) / step.cpl)), 0);
+	const namaLines = Math.max(1, Math.ceil(Math.max(1, nama.length) / 20));
+	const capaianMm = capaianLines * step.lineMm + (step.py * 2) / 3.78 + 0.6;
+	const namaMm = namaLines * 4.3 + 2.2;
 
-	return Number((6 + totalLines * 4.2).toFixed(1));
+	return Number(Math.max(capaianMm, namaMm, 8).toFixed(1));
+}
+
+/**
+ * Mengembalikan indeks tahap font terkecil yang diperkirakan muat dalam `budgetMm` (atau tahap terakhir).
+ */
+export function estimateFitStep(subjects = [], budgetMm = 186) {
+	const list = Array.isArray(subjects) ? subjects : [];
+	for (let i = 0; i < RAPOR_FIT_STEPS.length; i++) {
+		const total = list.reduce((sum, s) => sum + estimateSubjectRowHeightMm(s, i), 0);
+		if (total <= budgetMm) return i;
+	}
+	return RAPOR_FIT_STEPS.length - 1;
 }
 
 /**
@@ -147,16 +175,17 @@ export function computeBalancedRowHeightPx(subjects = [], { compact = false } = 
 }
 
 /**
- * Memecah daftar mata pelajaran menjadi maksimal 6 mapel per halaman A4 (dan lebih sedikit bila deskripsi
- * sangat panjang hingga melewati batas tinggi A4), sekaligus menentukan apakah blok penutup muat
- * di halaman terakhir atau harus dipisah ke lembar penutup tersendiri.
+ * Memecah daftar mata pelajaran menjadi TEPAT `maxPerPage` (default 6) mapel per lembar A4.
+ * Deskripsi yang padat tidak lagi memindah mapel ke lembar berikutnya; kepadatan ditangani oleh
+ * auto-fit ukuran font di komponen cetak. Fungsi ini juga menentukan apakah blok penutup muat
+ * di lembar terakhir atau harus dipisah ke lembar penutup tersendiri.
  */
 export function paginateRaporSubjects(
 	mapelScores = [],
 	{
 		maxPerPage = 6,
-		firstPageBudgetMm = 192,
-		nextPageBudgetMm = 206,
+		firstPageBudgetMm = 186,
+		nextPageBudgetMm = 210,
 		closingContext = null,
 	} = {}
 ) {
@@ -178,12 +207,10 @@ export function paginateRaporSubjects(
 	let currentBudget = firstPageBudgetMm;
 
 	items.forEach((item) => {
-		const rowHeight = estimateSubjectRowHeightMm(item);
+		// Tinggi dihitung pada tahap font longgar (9.5pt) hanya untuk keputusan lembar penutup.
+		const rowHeight = estimateSubjectRowHeightMm(item, 0);
 
-		if (
-			currentItems.length > 0 &&
-			(currentItems.length >= safeMaxPerPage || currentHeight + rowHeight > currentBudget)
-		) {
+		if (currentItems.length >= safeMaxPerPage) {
 			pages.push({
 				items: currentItems,
 				pageIndex: pages.length,
@@ -256,4 +283,261 @@ export function resolveRaporCoverMinistry(schoolOrRaw, legacyKementerian) {
 		return cleaned.toUpperCase();
 	}
 	return DEFAULT_RAPOR_COVER_MINISTRY;
+}
+
+const SIMULATION_SUBJECT_NAMES = [
+	'Pendidikan Agama dan Budi Pekerti',
+	'Pendidikan Pancasila',
+	'Bahasa Indonesia',
+	'Matematika',
+	'Ilmu Pengetahuan Alam (IPA)',
+	'Ilmu Pengetahuan Sosial (IPS)',
+	'Bahasa Inggris',
+	'Pendidikan Jasmani, Olahraga, dan Kesehatan',
+	'Informatika',
+	'Seni Budaya dan Prakarya',
+	'Bahasa Arab',
+	'Tahfidz Al-Qur\'an',
+	'Muatan Lokal Daerah',
+];
+
+function makeSimSubject(index, nilai, capaian) {
+	const name = SIMULATION_SUBJECT_NAMES[index] || `Mata Pelajaran Simulasi ${index + 1}`;
+	return {
+		id: `SIM-MP-${index + 1}`,
+		mapel_id: `SIM-MP-${index + 1}`,
+		no: index + 1,
+		nama: name,
+		nama_mapel: name,
+		kelompok: index < 7 ? 'A' : 'B',
+		nilai,
+		nilai_akhir: nilai,
+		capaian,
+	};
+}
+
+/**
+ * Menghasilkan dataset simulasi in-memory (tanpa menyentuh database Supabase)
+ * berisi 5 skenario panjang deskripsi capaian kompetensi untuk menguji batas tata letak A4.
+ */
+export function buildRaporSimulationBundle({
+	tahunAjaran = '2026/2027',
+	semester = 1,
+	baseSekolah = null,
+} = {}) {
+	const semNum = Number(semester) === 2 ? 2 : 1;
+	const semesterLabel = semNum === 1 ? '1 (Ganjil)' : '2 (Genap)';
+	const sekolah = {
+		nama_sekolah: baseSekolah?.nama_sekolah || 'SMP IT TEBUIRENG 4 AL-ISHLAH',
+		npsn: baseSekolah?.npsn || '69953165',
+		nis_nss_nds: baseSekolah?.nis_nss_nds || '-',
+		alamat:
+			baseSekolah?.alamat ||
+			'Jl. Perintis Desa Kuala Gading, Kec. Batang Cenaku, Kab. Indragiri Hulu, Riau',
+		kementerian: baseSekolah?.kementerian || DEFAULT_RAPOR_COVER_MINISTRY,
+		kementerian_rapor: baseSekolah?.kementerian_rapor || DEFAULT_RAPOR_COVER_MINISTRY,
+		tempat_rapor: baseSekolah?.tempat_rapor || 'Kuala Gading',
+		tanggal_rapor: baseSekolah?.tanggal_rapor || (semNum === 1 ? '20 Desember 2026' : '20 Juni 2027'),
+		is_titimangsa_official: Boolean(baseSekolah?.is_titimangsa_official),
+		nama_kepsek: baseSekolah?.nama_kepsek || 'Kepala Sekolah (Simulasi)',
+		nip_kepsek: baseSekolah?.nip_kepsek || '-',
+		logo_kiri: baseSekolah?.logo_kiri || '',
+	};
+
+	const simKelas = {
+		nama_kelas: 'VII.SIMULASI',
+		fase: 'D',
+		wali_nama: 'Guru Wali Simulasi, S.Pd',
+		wali_nip: '198901012020121001',
+	};
+
+	const buildStudentMeta = (id, nama, nis) => ({
+		id,
+		nama_lengkap: nama,
+		nis,
+		nisn: `0099${nis}`,
+		kelas: simKelas.nama_kelas,
+		tempat_lahir: 'Indragiri Hulu',
+		tanggal_lahir: '2013-05-14',
+		jenis_kelamin: 'L',
+		agama: 'Islam',
+		status_dalam_keluarga: 'Anak Kandung',
+		anak_ke: '1',
+		alamat: 'Desa Kuala Gading, Kec. Batang Cenaku',
+		no_hp: '081200000000',
+		nama_ayah: 'Orang Tua Simulasi',
+		nama_ibu: 'Ibu Simulasi',
+		pekerjaan_ayah: 'Wiraswasta',
+		pekerjaan_ibu: 'Ibu Rumah Tangga',
+		diterima_di_kelas: 'VII.A',
+		diterima_pada_tanggal: '2026-07-13',
+	});
+
+	// 1. Skenario Pas / Pendek (10 mapel, ~85-115 karakter)
+	const studentPas = {
+		siswa: buildStudentMeta('SIM-1', '1. Simulasi Pas / Pendek (10 Mapel)', '9001'),
+		kelas: simKelas,
+		mapel_scores: Array.from({ length: 10 }, (_, idx) =>
+			makeSimSubject(
+				idx,
+				84 + (idx % 7),
+				'Menunjukkan penguasaan yang baik dalam memahami konsep dasar materi dan menerapkannya pada latihan terstruktur di kelas.'
+			)
+		),
+		ekstrakurikuler: [
+			{
+				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				predikat: 'Baik',
+				keterangan: 'Aktif mengikuti kegiatan kepramukaan mingguan dengan disiplin.',
+			},
+		],
+		ketidakhadiran: {
+			sakit: 1,
+			izin: 0,
+			tanpa_keterangan: 0,
+			catatan_wali_kelas: 'Pertahankan semangat belajar dan kedisiplinan yang sudah baik.',
+		},
+		pleno_keputusan: semNum === 2 ? { keputusan: 'Naik ke kelas VIII', catatan: '' } : null,
+	};
+
+	// 2. Skenario Sedang–Padat (12 mapel, ~190-245 karakter)
+	const studentPadat = {
+		siswa: buildStudentMeta('SIM-2', '2. Simulasi Sedang-Padat (12 Mapel)', '9002'),
+		kelas: simKelas,
+		mapel_scores: Array.from({ length: 12 }, (_, idx) =>
+			makeSimSubject(
+				idx,
+				80 + (idx % 10),
+				'Menunjukkan penguasaan yang sangat baik dalam menganalisis teks bacaan, menyusun argumen logis, serta menyelesaikan soal pemecahan masalah secara mandiri.\nPerlu peningkatan dalam mempresentasikan hasil proyek kelompok dengan runtut dan percaya diri.'
+			)
+		),
+		ekstrakurikuler: [
+			{
+				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				predikat: 'Sangat Baik',
+				keterangan: 'Menunjukkan kepemimpinan yang baik saat latihan regu dan kegiatan perkemahan.',
+			},
+			{
+				nama_kegiatan: 'Palang Merah Remaja (PMR)',
+				predikat: 'Baik',
+				keterangan: 'Terampil mempraktikkan pertolongan pertama dasar di lingkungan sekolah.',
+			},
+		],
+		ketidakhadiran: {
+			sakit: 2,
+			izin: 1,
+			tanpa_keterangan: 0,
+			catatan_wali_kelas:
+				'Ananda menunjukkan perkembangan akademik yang konsisten di seluruh mata pelajaran. Terus tingkatkan keaktifan saat berdiskusi kelompok.',
+		},
+		pleno_keputusan: semNum === 2 ? { keputusan: 'Naik ke kelas VIII', catatan: '' } : null,
+	};
+
+	// 3. Skenario Sangat Panjang / Maksimal (13 mapel, ~480-500 karakter murni narasi capaian 2 baris)
+	const longParagraph =
+		'Menunjukkan penguasaan yang sangat baik dalam mengidentifikasi gagasan utama, menelaah struktur kebahasaan teks eksposisi serta argumentasi, menyusun kerangka karangan ilmiah sederhana berbasis observasi lapangan, dan mengolah data pendukung secara sistematis.\nPerlu peningkatan dalam menyunting ejaan sesuai kaidah EYD V, menggunakan tanda baca kutipan langsung secara konsisten, serta mengomunikasikan kesimpulan proyek secara lisan di depan kelas dengan intonasi yang terstruktur.';
+
+	const studentEkstrem = {
+		siswa: buildStudentMeta('SIM-3', '3. Simulasi Sangat Panjang (13 Mapel)', '9003'),
+		kelas: simKelas,
+		mapel_scores: Array.from({ length: 13 }, (_, idx) =>
+			makeSimSubject(idx, 76 + (idx % 12), longParagraph)
+		),
+		ekstrakurikuler: [
+			{
+				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				predikat: 'Sangat Baik',
+				keterangan:
+					'Sangat aktif berpartisipasi dalam seluruh agenda latihan rutin, penjelajahan, tali-temali, serta mampu membimbing rekan satu regu dengan tanggung jawab tinggi.',
+			},
+			{
+				nama_kegiatan: 'Karya Ilmiah Remaja (KIR)',
+				predikat: 'Baik',
+				keterangan:
+					'Mampu merancang proposal eksperimen sederhana dan mendokumentasikan hasil pengamatan secara rapi bersama tim.',
+			},
+		],
+		ketidakhadiran: {
+			sakit: 3,
+			izin: 2,
+			tanpa_keterangan: 1,
+			catatan_wali_kelas:
+				'Ananda memiliki potensi akademik yang sangat baik dan ketekunan tinggi dalam menyelesaikan tugas proyek. Ke depannya diharapkan dapat mengatur jadwal istirahat serta kehadiran lebih teratur agar tidak tertinggal materi praktikum maupun diskusi kelas.',
+		},
+		pleno_keputusan:
+			semNum === 2
+				? {
+						keputusan: 'Naik ke kelas VIII',
+						catatan: 'Tingkatkan kehadiran pada jam pelajaran pagi.',
+				  }
+				: null,
+	};
+
+	// 4. Skenario 3 Mapel dengan Deskripsi Campuran (Cek Penyatuan Penutup di Halaman Terakhir)
+	const studentFewLong = {
+		siswa: buildStudentMeta('SIM-4', '4. Simulasi 3 Mapel + Penutup Inline', '9004'),
+		kelas: simKelas,
+		mapel_scores: [
+			makeSimSubject(
+				0,
+				91,
+				'Menunjukkan penguasaan yang sangat baik dalam memahami nilai-nilai akhlak mulia, membaca ayat pilihan dengan tartil sesuai kaidah tajwid, serta mengamalkan adab sehari-hari di sekolah.'
+			),
+			makeSimSubject(
+				3,
+				82,
+				longParagraph
+			),
+			makeSimSubject(
+				4,
+				88,
+				'Menunjukkan penguasaan yang baik dalam merancang percobaan sederhana perubahan wujud zat dan menyimpulkan hasil pengamatan.'
+			),
+		],
+		ekstrakurikuler: [
+			{
+				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				predikat: 'Baik',
+				keterangan: 'Mengikuti kegiatan pramuka dengan tertib dan antusias.',
+			},
+		],
+		ketidakhadiran: {
+			sakit: 0,
+			izin: 1,
+			tanpa_keterangan: 0,
+			catatan_wali_kelas: 'Belajar sudah baik, tetap konsisten.',
+		},
+		pleno_keputusan: semNum === 2 ? { keputusan: 'Naik ke kelas VIII', catatan: '' } : null,
+	};
+
+	// 5. Skenario Data Kosong (-)
+	const studentEmpty = {
+		siswa: buildStudentMeta('SIM-5', '5. Simulasi Nilai Kosong (-)', '9005'),
+		kelas: simKelas,
+		mapel_scores: Array.from({ length: 12 }, (_, idx) => makeSimSubject(idx, '-', '-')),
+		ekstrakurikuler: [
+			{
+				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				predikat: '-',
+				keterangan: '-',
+			},
+		],
+		ketidakhadiran: {
+			sakit: 0,
+			izin: 0,
+			tanpa_keterangan: 0,
+			catatan_wali_kelas: '',
+		},
+		pleno_keputusan: null,
+	};
+
+	return {
+		is_simulation: true,
+		tahun_ajaran: tahunAjaran,
+		semester: semNum,
+		semester_label: semesterLabel,
+		total_siswa: 5,
+		sekolah,
+		students: [studentPas, studentPadat, studentEkstrem, studentFewLong, studentEmpty],
+	};
 }
