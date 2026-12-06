@@ -337,6 +337,7 @@ describe('RaporPrintWorkspace', () => {
 		await waitFor(() => {
 			expect(screen.getAllByText('Siswa Belum Diisi').length).toBeGreaterThan(0);
 		});
+		expect(document.title).toBe('E-Rapor Siswa Belum Diisi - IX.A - Semester 1 (2026-2027)');
 
 		// Pilih semua siswa agar siswa ke-2 (pindahan) ikut dirender
 		const siswaSelect = screen.getByDisplayValue(/Siswa Belum Diisi/);
@@ -346,6 +347,7 @@ describe('RaporPrintWorkspace', () => {
 		await waitFor(() => {
 			expect(screen.getAllByText('VIII.B').length).toBeGreaterThan(0);
 		});
+		expect(document.title).toBe('E-Rapor Kelas IX.A - Semester 1 (2026-2027)');
 		expect(screen.getAllByText('5 Januari 2026').length).toBeGreaterThan(0);
 		// TTD Kepsek biodata untuk siswa kosong dan pindahan
 		expect(screen.getAllByText('Kuala Gading, -').length).toBeGreaterThan(0);

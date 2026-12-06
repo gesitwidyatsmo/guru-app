@@ -6,6 +6,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { fetchSchoolProfile, drawKopSuratPDF, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { formatIdentityNumber } from '@/lib/pdfPiagam';
+import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 import {
 	UserCheck,
 	Save,
@@ -534,8 +535,14 @@ export default function KetidakhadiranPage() {
 			const waliName = currentKelas?.wali_kelas || '( .......................................... )';
 			doc.text(waliName, pageWidth - 70, signY + 24);
 
-			const sanitizedClass = namaKelas.replace(/[^a-zA-Z0-9_-]/g, '_');
-			doc.save(`Rekap_Presensi_Semester_${sanitizedClass}_${tahunAjaran.replace('/', '-')}.pdf`);
+			const filename = buildERaporExportFilename({
+				prefix: 'Rekap_Presensi',
+				kelas: namaKelas,
+				semester,
+				tahunAjaran,
+				ext: 'pdf',
+			});
+			doc.save(filename);
 		} catch (err) {
 			console.error('Gagal generate PDF presensi:', err);
 			Swal.fire('Gagal', 'Terjadi kesalahan saat membuat file PDF: ' + err.message, 'error');

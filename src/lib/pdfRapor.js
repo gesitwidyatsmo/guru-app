@@ -8,6 +8,8 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
+	buildRaporDocumentTitle,
+	buildRaporPdfFilename,
 	estimateClosingBlockHeightMm,
 	formatBirthPlaceDate,
 	formatDateIndo,
@@ -30,47 +32,11 @@ const GRADE_COL_WIDTHS = {
 	capaian: 126.6,
 };
 
-function sanitizeFileSegment(val, fallback = 'Data') {
-	const cleaned = String(val || '')
-		.trim()
-		.replace(/[^a-zA-Z0-9]+/g, '_')
-		.replace(/^_+|_+$/g, '');
-	return cleaned || fallback;
-}
-
 /**
  * Menghasilkan nama file PDF rapor yang rapi sesuai mode siswa/rombel & jenis lembar.
  */
-export function resolveRaporFilename({
-	bundles = [],
-	activeSheet = 'semua',
-	semester = 1,
-	tahunAjaran = '2026/2027',
-} = {}) {
-	const taSlug = String(tahunAjaran || '2026-2027').replace(/[^\d]+/g, '-').replace(/^-|-$/g, '');
-	const semSlug = `Sem${Number(semester) === 2 ? 2 : 1}`;
-	const sheetPrefixMap = {
-		semua: 'Rapor',
-		cover: 'Cover_Rapor',
-		sekolah: 'Identitas_Sekolah_Rapor',
-		biodata: 'Biodata_Rapor',
-		semester: 'Nilai_Semester_Rapor',
-		nilai: 'Lembar_Nilai_Rapor',
-		ekskul: 'Penutup_Rapor',
-	};
-	const prefix = sheetPrefixMap[activeSheet] || 'Rapor';
-
-	if (!Array.isArray(bundles) || bundles.length === 0) {
-		return `${prefix}_${semSlug}_${taSlug}.pdf`;
-	}
-
-	const firstKelas = sanitizeFileSegment(bundles[0]?.kelas?.nama_kelas, 'Kelas');
-	if (bundles.length === 1) {
-		const studentName = sanitizeFileSegment(bundles[0]?.siswa?.nama_lengkap, 'Siswa');
-		return `${prefix}_${firstKelas}_${studentName}_${semSlug}_${taSlug}.pdf`;
-	}
-
-	return `${prefix}_Rombel_${firstKelas}_${semSlug}_${taSlug}.pdf`;
+export function resolveRaporFilename(options = {}) {
+	return buildRaporPdfFilename(options);
 }
 
 /**
@@ -1066,6 +1032,10 @@ export async function generateRaporPDF({
 	});
 
 	const filename = resolveRaporFilename({ bundles, activeSheet, semester, tahunAjaran });
+	const docTitle = buildRaporDocumentTitle({ bundles, activeSheet, semester, tahunAjaran });
+	if (typeof doc.setProperties === 'function') {
+		doc.setProperties({ title: docTitle });
+	}
 
 	if (action === 'download') {
 		doc.save(filename);

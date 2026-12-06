@@ -1,4 +1,5 @@
 import {
+	buildERaporExportFilename,
 	buildRaporSimulationBundle,
 	computeBalancedRowHeightPx,
 	estimateFitStep,
@@ -207,6 +208,42 @@ describe('eraporPrintUtils', () => {
 			});
 			expect(paginated.subjectPages.length).toBeGreaterThanOrEqual(3);
 			expect(paginated.splitClosingToNewPage).toBe(true);
+		});
+	});
+
+	describe('buildERaporExportFilename', () => {
+		it('membentuk nama file seragam untuk Rekap Nilai, Leger, Presensi, dan Piagam', () => {
+			expect(
+				buildERaporExportFilename({
+					prefix: 'Rekap_Nilai',
+					kelas: 'VII.A',
+					mapel: 'Bahasa Indonesia',
+					semester: 1,
+					tahunAjaran: '2026/2027',
+					ext: 'xlsx',
+				})
+			).toBe('Rekap_Nilai_VII_A_Bahasa_Indonesia_Semester_1_2026-2027.xlsx');
+
+			expect(
+				buildERaporExportFilename({
+					prefix: 'Rekap_Presensi',
+					kelas: 'VIII.B',
+					semester: 2,
+					tahunAjaran: '2026/2027',
+					ext: 'pdf',
+				})
+			).toBe('Rekap_Presensi_VIII_B_Semester_2_2026-2027.pdf');
+
+			expect(
+				buildERaporExportFilename({
+					prefix: 'Piagam_Juara_1',
+					kelas: 'IX.A',
+					siswa: 'Ahmad Siswa',
+					semester: 1,
+					tahunAjaran: '2026/2027',
+					ext: 'pdf',
+				})
+			).toBe('Piagam_Juara_1_IX_A_Ahmad_Siswa_Semester_1_2026-2027.pdf');
 		});
 	});
 });

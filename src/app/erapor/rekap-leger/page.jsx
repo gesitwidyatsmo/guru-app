@@ -8,6 +8,7 @@ import Swal from 'sweetalert2';
 import { fetchSchoolProfile, drawKopSuratPDF, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { formatIdentityNumber } from '@/lib/pdfPiagam';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
+import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 import {
 	TableProperties,
 	Download,
@@ -295,8 +296,14 @@ export default function RekapLegerPage() {
 		const workbook = XLSX.utils.book_new();
 		XLSX.utils.book_append_sheet(workbook, worksheet, 'Leger Nilai');
 
-		const namaKelas = legerData.kelas?.nama_kelas?.replace(/[^a-zA-Z0-9]/g, '_') || 'Kelas';
-		const filename = `Leger_Nilai_${namaKelas}_Sem${semester}_${tahunAjaran.replace('/', '-')}.xlsx`;
+		const namaKelas = legerData.kelas?.nama_kelas || 'Kelas';
+		const filename = buildERaporExportFilename({
+			prefix: 'Leger_Nilai',
+			kelas: namaKelas,
+			semester,
+			tahunAjaran,
+			ext: 'xlsx',
+		});
 		XLSX.writeFile(workbook, filename);
 	};
 
@@ -478,8 +485,14 @@ export default function RekapLegerPage() {
 			doc.setFont('helvetica', 'bold');
 			doc.text(waliNama, pageWidth - 70, signY + 20);
 
-			const sanitizedClass = namaKelas.replace(/[^a-zA-Z0-9_-]/g, '_');
-			doc.save(`Leger_Nilai_${sanitizedClass}_Semester_${semester}_${tahunAjaran.replace('/', '-')}.pdf`);
+			const filename = buildERaporExportFilename({
+				prefix: 'Leger_Nilai',
+				kelas: namaKelas,
+				semester,
+				tahunAjaran,
+				ext: 'pdf',
+			});
+			doc.save(filename);
 		} catch (err) {
 			console.error('Gagal generate PDF leger:', err);
 			Swal.fire('Gagal', 'Terjadi kesalahan saat membuat file PDF: ' + err.message, 'error');

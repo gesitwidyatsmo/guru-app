@@ -38,6 +38,7 @@ import {
 	calculateStudentGradesList,
 	clampScore,
 } from '@/lib/penilaianUtils';
+import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 
 const TASK_CATEGORY_META = {
 	harian: { label: 'Formatif', badgeClass: 'bg-[#00A693] text-white' },
@@ -526,7 +527,14 @@ export default function RekapNilaiPage() {
 		const wb = XLSX.utils.book_new();
 		XLSX.utils.book_append_sheet(wb, ws, 'Rekap Nilai');
 
-		const fileName = `Rekap_Nilai_${namaKelas}_${namaMapel}_Sem${semester}.xlsx`.replace(/[^a-zA-Z0-9._-]/g, '_');
+		const fileName = buildERaporExportFilename({
+			prefix: 'Rekap_Nilai',
+			kelas: namaKelas,
+			mapel: namaMapel,
+			semester,
+			tahunAjaran,
+			ext: 'xlsx',
+		});
 		XLSX.writeFile(wb, fileName);
 	};
 

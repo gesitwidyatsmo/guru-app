@@ -116,14 +116,14 @@ function makeStudentBundle(overrides = {}) {
 
 describe('pdfRapor helpers', () => {
 	describe('resolveRaporFilename', () => {
-		it('membentuk nama file unik untuk 1 siswa dan nama rombel untuk cetak massal', () => {
+		it('membentuk nama file unik untuk 1 siswa dan nama kelas untuk cetak massal', () => {
 			const single = resolveRaporFilename({
 				bundles: [makeStudentBundle()],
 				activeSheet: 'semua',
 				semester: 1,
 				tahunAjaran: '2026/2027',
 			});
-			expect(single).toBe('Rapor_VII_A_Ahmad_Siswa_Sem1_2026-2027.pdf');
+			expect(single).toBe('ERapor_Ahmad_Siswa_VII_A_Semester_1_2026-2027.pdf');
 
 			const batch = resolveRaporFilename({
 				bundles: [makeStudentBundle(), makeStudentBundle({ siswa: { id: 'SIS-2', nama_lengkap: 'Budi' } })],
@@ -131,7 +131,7 @@ describe('pdfRapor helpers', () => {
 				semester: 2,
 				tahunAjaran: '2026/2027',
 			});
-			expect(batch).toBe('Lembar_Nilai_Rapor_Rombel_VII_A_Sem2_2026-2027.pdf');
+			expect(batch).toBe('Lembar_Nilai_ERapor_Kelas_VII_A_Semester_2_2026-2027.pdf');
 		});
 	});
 

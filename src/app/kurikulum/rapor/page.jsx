@@ -37,6 +37,7 @@ import { normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
+import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 import TitimangsaRaporSection from '@/components/erapor/TitimangsaRaporSection';
 import { useTitimangsaSettings } from '@/hooks/useTitimangsaSettings';
 import * as XLSX from 'xlsx';
@@ -394,7 +395,13 @@ export default function KurikulumRaporManagementPage() {
 			const wsUmum = XLSX.utils.json_to_sheet(rowsUmum);
 			XLSX.utils.book_append_sheet(wb, wsUmum, 'Juara Umum Top 3');
 
-			XLSX.writeFile(wb, `Rekap_Juara_Top3_Rapor_${tahunAjaran.replace('/', '-')}_Sem${semester}.xlsx`);
+			const filename = buildERaporExportFilename({
+				prefix: 'Rekap_Juara_Top3',
+				semester,
+				tahunAjaran,
+				ext: 'xlsx',
+			});
+			XLSX.writeFile(wb, filename);
 			showToast('Rekapitulasi Juara 1-3 Rapor berhasil diekspor ke Excel!');
 		} catch (err) {
 			showToast('Gagal ekspor excel: ' + err.message, 'error');

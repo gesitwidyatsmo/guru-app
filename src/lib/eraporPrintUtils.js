@@ -71,6 +71,125 @@ export const getDefaultSheetByKelas = (namaKelas = '') => {
 	return tingkat === 9 ? '9A' : '7B_8A';
 };
 
+const SHEET_TITLE_PREFIX = {
+	semua: 'E-Rapor',
+	cover: 'Cover E-Rapor',
+	sekolah: 'Identitas Sekolah E-Rapor',
+	biodata: 'Biodata E-Rapor',
+	semester: 'Nilai Semester E-Rapor',
+	nilai: 'Lembar Nilai E-Rapor',
+	ekskul: 'Penutup E-Rapor',
+};
+
+function sanitizeFileSegment(val, fallback = 'Data') {
+	const cleaned = String(val || '')
+		.trim()
+		.replace(/[^a-zA-Z0-9]+/g, '_')
+		.replace(/^_+|_+$/g, '');
+	return cleaned || fallback;
+}
+
+/**
+ * Menyusun judul dokumen rapor yang fleksibel untuk `document.title` (Save as PDF browser)
+ * maupun metadata Title PDF:
+ * - Cetak 1 siswa: "E-Rapor Ahmad Siswa - VII.A - Semester 1 (2026-2027)"
+ * - Cetak 1 kelas: "E-Rapor Kelas VII.A - Semester 1 (2026-2027)"
+ */
+export function buildRaporDocumentTitle({
+	bundles = [],
+	activeSheet = 'semua',
+	semester = 1,
+	tahunAjaran = '2026/2027',
+	selectedKelas = '',
+} = {}) {
+	const prefix = SHEET_TITLE_PREFIX[activeSheet] || 'E-Rapor';
+	const semNum = Number(semester) === 2 ? 2 : 1;
+	const taClean = String(tahunAjaran || '2026/2027')
+		.trim()
+		.replace(/[/\\]+/g, '-');
+
+	if (!Array.isArray(bundles) || bundles.length === 0) {
+		const klsPart = selectedKelas ? ` Kelas ${String(selectedKelas).trim()}` : '';
+		return `${prefix}${klsPart} - Semester ${semNum} (${taClean})`;
+	}
+
+	const kelasName = String(bundles[0]?.kelas?.nama_kelas || selectedKelas || 'Kelas').trim();
+	if (bundles.length === 1) {
+		const siswaName = String(bundles[0]?.siswa?.nama_lengkap || 'Siswa').trim();
+		return `${prefix} ${siswaName} - ${kelasName} - Semester ${semNum} (${taClean})`;
+	}
+
+	return `${prefix} Kelas ${kelasName} - Semester ${semNum} (${taClean})`;
+}
+
+/**
+ * Menyusun nama file `.pdf` yang aman & fleksibel untuk unduhan jsPDF:
+ * - Cetak 1 siswa: "ERapor_Ahmad_Siswa_VII_A_Semester_1_2026-2027.pdf"
+ * - Cetak 1 kelas: "ERapor_Kelas_VII_A_Semester_1_2026-2027.pdf"
+ */
+export function buildRaporPdfFilename({
+	bundles = [],
+	activeSheet = 'semua',
+	semester = 1,
+	tahunAjaran = '2026/2027',
+	selectedKelas = '',
+} = {}) {
+	const prefix = sanitizeFileSegment(SHEET_TITLE_PREFIX[activeSheet] || 'ERapor', 'ERapor').replace('E_Rapor', 'ERapor');
+	const semNum = Number(semester) === 2 ? 2 : 1;
+	const taSlug = String(tahunAjaran || '2026/2027')
+		.replace(/[^\d]+/g, '-')
+		.replace(/^-|-$/g, '');
+
+	if (!Array.isArray(bundles) || bundles.length === 0) {
+		const klsPart = selectedKelas ? `_Kelas_${sanitizeFileSegment(selectedKelas, 'Kelas')}` : '';
+		return `${prefix}${klsPart}_Semester_${semNum}_${taSlug}.pdf`;
+	}
+
+	const kelasSlug = sanitizeFileSegment(bundles[0]?.kelas?.nama_kelas || selectedKelas, 'Kelas');
+	if (bundles.length === 1) {
+		const siswaSlug = sanitizeFileSegment(bundles[0]?.siswa?.nama_lengkap, 'Siswa');
+		return `${prefix}_${siswaSlug}_${kelasSlug}_Semester_${semNum}_${taSlug}.pdf`;
+	}
+
+	return `${prefix}_Kelas_${kelasSlug}_Semester_${semNum}_${taSlug}.pdf`;
+}
+
+/**
+ * Helper terpadu untuk penamaan file ekspor PDF / Excel di seluruh modul E-Rapor
+ * agar konsisten mencantumkan konteks (kelas, mapel, siswa, semester, tahun ajaran).
+ */
+export function buildERaporExportFilename({
+	prefix = 'ERapor_Data',
+	kelas = '',
+	mapel = '',
+	siswa = '',
+	semester = '',
+	tahunAjaran = '',
+	ext = 'pdf',
+} = {}) {
+	const parts = [sanitizeFileSegment(prefix, 'ERapor_Data')];
+	if (kelas && String(kelas).trim().toUpperCase() !== 'ALL') {
+		parts.push(sanitizeFileSegment(kelas, 'Kelas'));
+	}
+	if (mapel) {
+		parts.push(sanitizeFileSegment(mapel, 'Mapel'));
+	}
+	if (siswa) {
+		parts.push(sanitizeFileSegment(siswa, 'Siswa'));
+	}
+	if (semester !== '' && semester !== null && semester !== undefined) {
+		parts.push(`Semester_${Number(semester) === 2 ? 2 : 1}`);
+	}
+	if (tahunAjaran) {
+		const taSlug = String(tahunAjaran)
+			.replace(/[^\d]+/g, '-')
+			.replace(/^-|-$/g, '');
+		if (taSlug) parts.push(taSlug);
+	}
+	const cleanExt = String(ext || 'pdf').replace(/^\./, '');
+	return `${parts.join('_')}.${cleanExt}`;
+}
+
 /**
  * Tahapan auto-fit ukuran font kolom Capaian Kompetensi (dari paling longgar ke paling padat).
  * `cpl` = perkiraan karakter per baris pada kolom capaian (~118mm area cetak A4), `lineMm` = tinggi baris.

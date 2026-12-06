@@ -7,6 +7,7 @@
 import { jsPDF } from 'jspdf';
 import { DEFAULT_LOGO_KIRI, DEFAULT_LOGO_KANAN } from './defaultLogos';
 import { DEFAULT_PROFIL_SEKOLAH } from './pdfKopSurat';
+import { buildERaporExportFilename } from './eraporPrintUtils';
 
 /**
  * Menggambar ornamen border sertifikat elegan
@@ -351,9 +352,15 @@ export function generateSinglePiagamPDF(data) {
 
 	drawSinglePiagam(doc, data);
 
-	const safeName = (data.siswa?.nama_lengkap || 'Siswa').replace(/[^a-zA-Z0-9]/g, '_');
-	const safeLabel = (data.juaraLabel || 'Piagam').replace(/[^a-zA-Z0-9]/g, '_');
-	doc.save(`Piagam_${safeLabel}_${safeName}.pdf`);
+	const filename = buildERaporExportFilename({
+		prefix: `Piagam_${data.juaraLabel || 'Penghargaan'}`,
+		kelas: data.kelas || data.siswa?.kelas || '',
+		siswa: data.siswa?.nama_lengkap || 'Siswa',
+		semester: data.semester,
+		tahunAjaran: data.tahunAjaran,
+		ext: 'pdf',
+	});
+	doc.save(filename);
 }
 
 /**
@@ -380,5 +387,11 @@ export function generateBatchPiagamPDF(items = [], commonData = {}) {
 	});
 
 	const titlePrefix = commonData.batchTitle || 'Koleksi_Piagam_Penghargaan';
-	doc.save(`${titlePrefix}_${new Date().toISOString().slice(0, 10)}.pdf`);
+	const filename = buildERaporExportFilename({
+		prefix: titlePrefix,
+		semester: commonData.semester,
+		tahunAjaran: commonData.tahunAjaran,
+		ext: 'pdf',
+	});
+	doc.save(filename);
 }

@@ -23,6 +23,7 @@ import { useAcademic } from '@/context/AcademicContext';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
+import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 
 export default function ERaporJuaraPage() {
 	const auth = useERaporAuth();
@@ -349,7 +350,13 @@ export default function ERaporJuaraPage() {
 			const ws2 = XLSX.utils.json_to_sheet(umumRows);
 			XLSX.utils.book_append_sheet(wb, ws2, 'Juara Umum Top 3');
 
-			XLSX.writeFile(wb, `Rekap_Juara_Top3_Rapor_${tahunAjaran.replace('/', '-')}_Sem${semester}.xlsx`);
+			const filename = buildERaporExportFilename({
+				prefix: 'Rekap_Juara_Top3',
+				semester,
+				tahunAjaran,
+				ext: 'xlsx',
+			});
+			XLSX.writeFile(wb, filename);
 			Swal.fire('Ekspor Berhasil!', 'Data Juara 1-3 per kelas dan Juara Umum berhasil diekspor ke Excel.', 'success');
 		} catch (err) {
 			Swal.fire('Gagal Ekspor', err.message, 'error');

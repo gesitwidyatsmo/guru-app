@@ -23,6 +23,7 @@ import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeri
 import { useAcademic } from '@/context/AcademicContext';
 import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
+	buildRaporDocumentTitle,
 	buildRaporSimulationBundle,
 	formatBirthPlaceDate,
 	formatDateIndo,
@@ -311,6 +312,36 @@ export default function RaporPrintWorkspace({
 		() => (effectiveSiswaId === 'ALL' ? students : students.filter((s) => s.siswa.id === effectiveSiswaId)),
 		[effectiveSiswaId, students]
 	);
+
+	const raporDocTitle = useMemo(
+		() =>
+			buildRaporDocumentTitle({
+				bundles: displayedBundles,
+				activeSheet,
+				semester,
+				tahunAjaran,
+				selectedKelas: selectedKelasObj?.nama_kelas || selectedKelasObj?.kelas || '',
+			}),
+		[displayedBundles, activeSheet, semester, tahunAjaran, selectedKelasObj]
+	);
+
+	useEffect(() => {
+		if (typeof document === 'undefined' || displayedBundles.length === 0) return;
+		const prevTitle = document.title;
+		document.title = raporDocTitle;
+		return () => {
+			document.title = prevTitle;
+		};
+	}, [raporDocTitle, displayedBundles.length]);
+
+	const handleBrowserPrint = useCallback(() => {
+		if (typeof document !== 'undefined' && raporDocTitle) {
+			document.title = raporDocTitle;
+		}
+		if (typeof window !== 'undefined') {
+			window.print();
+		}
+	}, [raporDocTitle]);
 
 	const handleGeneratePdf = useCallback(
 		async (action = 'open') => {
@@ -1367,7 +1398,7 @@ export default function RaporPrintWorkspace({
 					</button>
 					<button
 						type='button'
-						onClick={() => window.print()}
+						onClick={handleBrowserPrint}
 						disabled={isEffectiveLoading || displayedBundles.length === 0}
 						title='Alternatif cetak langsung HTML via dialog browser'
 						className='px-3 py-2.5 bg-white hover:bg-gray-100 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer'>
