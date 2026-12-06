@@ -230,6 +230,16 @@ const ADMIN_NAV_SECTIONS = [
 					</svg>
 				),
 			},
+			{
+				label: 'Monitoring E-Rapor',
+				href: '/admin/monitoring-erapor',
+				countKey: null,
+				icon: (
+					<svg className='w-5 h-5 shrink-0' fill='none' stroke='currentColor' viewBox='0 0 24 24' strokeWidth='2.5'>
+						<path strokeLinecap='round' strokeLinejoin='round' d='M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' />
+					</svg>
+				),
+			},
 		],
 	},
 ];
@@ -514,13 +524,19 @@ export default function AdminLayoutClient({ children, initialRole = null, initia
 			{ title: 'Backup & Restore Database', category: 'Menu', href: '/admin/backup', icon: '💾' },
 			{ title: 'Portal E-Rapor', category: 'E-Rapor', href: '/erapor', icon: '📘' },
 			{ title: 'Manajemen & Cetak Rapor', category: 'E-Rapor', href: '/kurikulum/rapor', icon: '🖨️' },
+			{
+				title: 'Monitoring E-Rapor',
+				category: 'E-Rapor',
+				href: isKepsek ? '/kepsek/rapor/monitoring' : '/admin/monitoring-erapor',
+				icon: '📈',
+			},
 			{ title: 'Beranda Guru (Mode Guru)', category: 'Navigasi', href: '/', icon: '🏫' },
 		];
 
 		if (!searchQuery.trim()) return list;
 		const q = searchQuery.toLowerCase().trim();
 		return list.filter((item) => item.title.toLowerCase().includes(q) || item.category.toLowerCase().includes(q));
-	}, [searchQuery]);
+	}, [searchQuery, isKepsek]);
 
 	const renderSidebarContent = (isMobile = false) => {
 		const collapsed = !isMobile && isCollapsed;
@@ -772,6 +788,8 @@ export default function AdminLayoutClient({ children, initialRole = null, initia
 											? 'Backup & Restore Data'
 											: pathname === '/admin/lokasi-sekolah'
 											? 'Lokasi & Geofencing Sekolah'
+											: pathname === '/admin/monitoring-erapor'
+											? 'Monitoring Progres & Cetak E-Rapor'
 											: 'Manajemen Sistem'}
 									</span>
 								</div>

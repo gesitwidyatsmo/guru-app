@@ -161,6 +161,8 @@ export default function RaporPrintWorkspace({
 	mode = 'wali',
 	backHref = '/kurikulum/rapor',
 	backLabel = 'Kembali ke Manajemen Rapor',
+	showPrintStatus = false,
+	readOnlyPrintStatus = false,
 }) {
 	const isKurikulumMode = mode === 'kurikulum';
 	const { tahunAjar, semester: academicSemester } = useAcademic();
@@ -183,6 +185,8 @@ export default function RaporPrintWorkspace({
 	const [isSimulationMode, setIsSimulationMode] = useState(false);
 	const [simSelectedSiswaId, setSimSelectedSiswaId] = useState('SIM-3');
 	const [pdfActionLoading, setPdfActionLoading] = useState(null); // null | 'open' | 'download'
+	const [classPrintStatus, setClassPrintStatus] = useState(null);
+	const [togglingPrintStatus, setTogglingPrintStatus] = useState(false);
 
 	useEffect(() => {
 		if (typeof window !== 'undefined') {
@@ -276,6 +280,60 @@ export default function RaporPrintWorkspace({
 	useEffect(() => {
 		fetchRaporData();
 	}, [fetchRaporData]);
+
+	const fetchClassPrintStatus = useCallback(async () => {
+		if (!showPrintStatus || !selectedKelasId || isSimulationMode) {
+			setClassPrintStatus(null);
+			return;
+		}
+		try {
+			const res = await fetch(
+				`/api/erapor/print-status?kelas_id=${encodeURIComponent(selectedKelasId)}&tahun_ajaran=${encodeURIComponent(
+					tahunAjaran
+				)}&semester=${semester}`,
+				{ cache: 'no-store' }
+			);
+			if (res.ok) {
+				const json = await res.json();
+				setClassPrintStatus(json?.status || null);
+			}
+		} catch {
+			// silent fallback
+		}
+	}, [showPrintStatus, selectedKelasId, tahunAjaran, semester, isSimulationMode]);
+
+	useEffect(() => {
+		fetchClassPrintStatus();
+	}, [fetchClassPrintStatus]);
+
+	const handleToggleClassPrintStatus = async () => {
+		if (readOnlyPrintStatus || !selectedKelasId) return;
+		const nextState = !Boolean(classPrintStatus?.is_printed_complete);
+		try {
+			setTogglingPrintStatus(true);
+			const res = await fetch('/api/erapor/print-status', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					kelas_id: selectedKelasId,
+					tahun_ajaran: tahunAjaran,
+					semester,
+					is_printed_complete: nextState,
+				}),
+			});
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(json.error || 'Gagal memperbarui status cetak kelas.');
+			setClassPrintStatus({
+				is_printed_complete: Boolean(json.is_printed_complete),
+				printed_at: json.printed_at || null,
+				printed_by_name: json.printed_by_name || null,
+			});
+		} catch (err) {
+			Swal.fire({ icon: 'error', title: 'Gagal', text: err.message });
+		} finally {
+			setTogglingPrintStatus(false);
+		}
+	};
 
 	const selectedKelasObj = useMemo(
 		() => kelasList.find((k) => k.id === selectedKelasId),
@@ -1505,6 +1563,40 @@ export default function RaporPrintWorkspace({
 							<span className='px-2.5 py-1 bg-gray-100 text-black border border-black rounded-lg text-xs font-black'>
 								Semester {semester} • {tahunAjaran}
 							</span>
+
+							{showPrintStatus && !isSimulationMode && classPrintStatus && (
+								<div className='flex items-center gap-1.5'>
+									<span
+										className={`inline-flex items-center gap-1 px-2.5 py-1 border border-black rounded-lg text-xs font-black ${
+											classPrintStatus.is_printed_complete
+												? 'bg-emerald-200 text-emerald-950'
+												: 'bg-rose-100 text-rose-950'
+										}`}>
+										{classPrintStatus.is_printed_complete ? (
+											<>
+												<CheckCircle2 className='w-3.5 h-3.5' />
+												<span>Selesai Cetak</span>
+											</>
+										) : (
+											<>
+												<AlertCircle className='w-3.5 h-3.5' />
+												<span>Belum Ditandai Selesai Cetak</span>
+											</>
+										)}
+									</span>
+									{!readOnlyPrintStatus && (
+										<button
+											type='button'
+											disabled={togglingPrintStatus}
+											onClick={handleToggleClassPrintStatus}
+											className='px-2.5 py-1 bg-white hover:bg-emerald-100 text-black border border-black rounded-lg text-xs font-black cursor-pointer disabled:opacity-50'>
+											{classPrintStatus.is_printed_complete
+												? 'Batal Selesai Cetak'
+												: 'Tandai Kelas Selesai Cetak'}
+										</button>
+									)}
+								</div>
+							)}
 						</div>
 
 						{/* Tab Navigasi Lembar */}

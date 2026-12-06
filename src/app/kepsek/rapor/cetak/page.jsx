@@ -7,8 +7,10 @@ export default function KepsekCetakRaporPage() {
 		<div className='max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16'>
 			<RaporPrintWorkspace
 				mode='kurikulum'
-				backHref='/kepsek/titimangsa'
-				backLabel='Kembali ke Titimangsa & Pejabat Rapor'
+				backHref='/kepsek/rapor/monitoring'
+				backLabel='Kembali ke Monitoring E-Rapor'
+				showPrintStatus={true}
+				readOnlyPrintStatus={true}
 			/>
 		</div>
 	);
