@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import Swal from 'sweetalert2';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
 import {
 	FileSpreadsheet,
 	Download,
@@ -39,6 +39,7 @@ import {
 	clampScore,
 } from '@/lib/penilaianUtils';
 import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
+import { buildRekapNilaiWorkbook } from '@/lib/excelRekapNilai';
 
 const TASK_CATEGORY_META = {
 	harian: { label: 'Formatif', badgeClass: 'bg-[#00A693] text-white' },
@@ -438,94 +439,54 @@ export default function RekapNilaiPage() {
 		const namaKelas = currentKelas?.kelas || currentKelas?.nama_kelas || 'Kelas';
 		const namaMapel = currentMapel?.mapel || 'Mapel';
 
-		const usedHeaders = new Set(['No', 'Nama', 'NIS']);
 		const categoryColumnsMeta = [];
 		REKAP_CATEGORY_COLUMNS.forEach((cat) => {
-			if (showTaskDetails) {
-				(assignments[cat.key] || []).forEach((task) => {
-					const baseHeader = `[${cat.excelPrefix}] ${task.title || 'Tugas'}`;
-					let header = baseHeader;
-					let counter = 2;
-					while (usedHeaders.has(header)) {
-						header = `${baseHeader} (${counter})`;
-						counter += 1;
-					}
-					usedHeaders.add(header);
-					categoryColumnsMeta.push({
-						kind: 'task',
-						taskId: String(task.id),
-						header,
-						width: Math.min(28, Math.max(14, header.length + 2)),
-					});
+			const usedCatTaskHeaders = new Set(['Rata-rata']);
+			(assignments[cat.key] || []).forEach((task, tIdx) => {
+				const baseHeader = String(task.title || `Tugas ${tIdx + 1}`).trim() || `Tugas ${tIdx + 1}`;
+				let header = baseHeader;
+				let counter = 2;
+				while (usedCatTaskHeaders.has(header)) {
+					header = `${baseHeader} (${counter})`;
+					counter += 1;
+				}
+				usedCatTaskHeaders.add(header);
+				categoryColumnsMeta.push({
+					kind: 'task',
+					catKey: cat.key,
+					catTitle: cat.title,
+					taskId: String(task.id),
+					header,
+					width: Math.min(28, Math.max(13, header.length + 3)),
 				});
-			}
-			usedHeaders.add(cat.excelLabel);
+			});
+
 			categoryColumnsMeta.push({
 				kind: 'avg',
+				catKey: cat.key,
+				catTitle: cat.title,
 				key: cat.key,
 				header: cat.excelLabel,
-				width: 18,
+				width: 16,
 			});
 		});
 
-		const dataToExport = studentGrades.map((s, idx) => {
-			const row = {
-				No: idx + 1,
-				Nama: s.nama_lengkap,
-				NIS: s.nis || '-',
-			};
-
-			categoryColumnsMeta.forEach((col) => {
-				if (col.kind === 'task') {
-					const rawScore = taskScoreLookup.get(col.taskId)?.get(String(s.siswa_id));
-					row[col.header] =
-						rawScore !== undefined && rawScore !== null
-							? rawScore
-							: countMissingAsZero
-							? 0
-							: '-';
-				} else {
-					const avgVal = s[col.key];
-					row[col.header] = avgVal !== null && avgVal !== undefined ? avgVal.toFixed(1) : '-';
-				}
-			});
-
-			row['Poin Positif (+)'] = s.poinPositif || 0;
-			row['Poin Negatif (-)'] = s.poinNegatif || 0;
-			row['Nilai Akhir (Asli)'] = s.finalOrig;
-
-			if (convertConfig.useConversion) {
-				const val =
-					customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
-						? Number(customConverts[s.siswa_id])
-						: s.finalConvert;
-				row['Nilai Konversi (Rapor)'] = val;
-			}
-
-			row['Status Rapor Kuantitatif'] =
-				s.rapor_nilai_kuantitatif !== null ? `Tersimpan (${s.rapor_nilai_kuantitatif})` : 'Belum Ada';
-
-			return row;
+		const wb = buildRekapNilaiWorkbook({
+			studentGrades,
+			categoryColumnsMeta,
+			assignments,
+			taskScoreLookup,
+			countMissingAsZero,
+			customConverts,
+			convertConfig,
+			calcMethod,
+			bobot,
+			kkm,
+			namaKelas,
+			namaMapel,
+			semester,
+			tahunAjaran,
 		});
-
-		const ws = XLSX.utils.json_to_sheet(dataToExport);
-		const wscols = [
-			{ wch: 5 },  // No
-			{ wch: 30 }, // Nama
-			{ wch: 14 }, // NIS
-			...categoryColumnsMeta.map((col) => ({ wch: col.width })),
-			{ wch: 14 }, // Pt +
-			{ wch: 14 }, // Pt -
-			{ wch: 16 }, // Akhir Asli
-		];
-		if (convertConfig.useConversion) {
-			wscols.push({ wch: 18 }); // Konversi
-		}
-		wscols.push({ wch: 22 }); // Status Rapor
-		ws['!cols'] = wscols;
-
-		const wb = XLSX.utils.book_new();
-		XLSX.utils.book_append_sheet(wb, ws, 'Rekap Nilai');
 
 		const fileName = buildERaporExportFilename({
 			prefix: 'Rekap_Nilai',
