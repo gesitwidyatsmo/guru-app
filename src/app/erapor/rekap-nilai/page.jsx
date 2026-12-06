@@ -411,6 +411,55 @@ export default function RekapNilaiPage() {
 		}));
 	};
 
+	const belowKkmCount = useMemo(
+		() => studentGrades.filter((s) => s.hasAnyScore && s.finalOrig < kkm).length,
+		[studentGrades, kkm]
+	);
+
+	// Katrol Adil 1-Klik: naikkan batas bawah aktual ke KKM dan geser seluruh kelas secara proporsional
+	const applyFairKkmBoost = () => {
+		const targetKkm = Number(kkm) || 75;
+		const minActual = actualStats.min;
+		const maxActual = actualStats.max;
+		const gap = Math.max(0, targetKkm - minActual);
+		const fairNhMax = Math.min(98, Math.max(targetKkm + 8, Math.round(Math.max(maxActual, targetKkm) + Math.min(8, gap))));
+		setConvertConfig((prev) => ({
+			...prev,
+			useConversion: true,
+			ncMin: minActual,
+			ncMax: maxActual,
+			nhMin: targetKkm,
+			nhMax: fairNhMax,
+		}));
+	};
+
+	// Deteksi "salip peringkat" akibat edit manual sepihak
+	const rankInversionMap = useMemo(() => {
+		const map = new Map();
+		const scored = studentGrades.filter((s) => s.hasAnyScore);
+		const getEffective = (s) => {
+			const baseVal = convertConfig.useConversion ? s.finalConvert : s.finalOrig;
+			const raw = customConverts[s.siswa_id];
+			return raw !== undefined && raw !== '' ? Math.round(Number(raw)) : Math.round(baseVal);
+		};
+
+		scored.forEach((s) => {
+			const raw = customConverts[s.siswa_id];
+			if (raw === undefined || raw === '') return;
+			const eff = getEffective(s);
+			const overtaken = scored.find(
+				(other) =>
+					other.siswa_id !== s.siswa_id &&
+					other.finalOrig > s.finalOrig + 0.5 &&
+					eff > getEffective(other)
+			);
+			if (overtaken) {
+				map.set(s.siswa_id, overtaken);
+			}
+		});
+		return map;
+	}, [studentGrades, customConverts, convertConfig.useConversion]);
+
 	// Otomatis sinkronkan Rentang Aktual ke konfigurasi konversi ketika kelas/mapel atau mode pembagi berubah
 	const lastSyncedClassMapel = useRef('');
 	useEffect(() => {
@@ -526,7 +575,6 @@ export default function RekapNilaiPage() {
 
 		const candidatesToSave = studentGrades.filter((s) => {
 			const hasManualOverride =
-				convertConfig.useConversion &&
 				customConverts[s.siswa_id] !== undefined &&
 				customConverts[s.siswa_id] !== '';
 			return s.hasAnyScore || hasManualOverride;
@@ -542,7 +590,12 @@ export default function RekapNilaiPage() {
 		}
 
 		const skippedCount = studentGrades.length - candidatesToSave.length;
-		const nilaiYangDigunakan = convertConfig.useConversion ? 'Nilai Konversi' : 'Nilai Akhir (Asli)';
+		const hasManualEdits = Object.values(customConverts).some((v) => v !== undefined && v !== '');
+		const nilaiYangDigunakan = convertConfig.useConversion
+			? 'Nilai Konversi'
+			: hasManualEdits
+			? 'Nilai Akhir (Dengan Penyesuaian Manual)'
+			: 'Nilai Akhir (Asli)';
 
 		const confirmResult = await Swal.fire({
 			title: 'Terapkan ke Nilai Kuantitatif?',
@@ -555,6 +608,11 @@ export default function RekapNilaiPage() {
 						${skippedCount > 0 ? `<div class="text-amber-700">• Dilewati (belum ada nilai): <b>${skippedCount} Siswa</b></div>` : ''}
 						<div>• Acuan KKM: <b class="text-black">${kkm}</b></div>
 					</div>
+					${
+						rankInversionMap.size > 0
+							? `<div class="p-2 bg-amber-100 border border-amber-500 rounded-lg text-[11px] text-amber-950 font-semibold">⚠ Perhatian: Terdapat <b>${rankInversionMap.size} siswa</b> dengan edit manual yang nilainya melampaui siswa bernilai asli lebih tinggi. Pertimbangkan tombol <b>Katrol Adil ke KKM</b> agar peringkat tetap proporsional.</div>`
+							: ''
+					}
 					<p class="text-[11px] text-gray-500 italic">Nilai yang tersimpan dapat Anda tinjau dan edit kembali pada menu Nilai Kuantitatif.</p>
 				</div>
 			`,
@@ -599,11 +657,11 @@ export default function RekapNilaiPage() {
 		try {
 			setSaving(true);
 			const gradesPayload = candidatesToSave.map((s) => {
-				const finalVal = convertConfig.useConversion
-					? customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
+				const baseVal = convertConfig.useConversion ? s.finalConvert : s.finalOrig;
+				const finalVal =
+					customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
 						? Number(customConverts[s.siswa_id])
-						: s.finalConvert
-					: s.finalOrig;
+						: baseVal;
 
 				return {
 					siswa_id: s.siswa_id,
@@ -780,62 +838,13 @@ export default function RekapNilaiPage() {
 						Agregasi nilai tugas harian (Formatif, Sumatif, SAS), integrasi poin perilaku, serta simulasi konversi nilai akhir menuju E-Rapor.
 					</p>
 				</div>
-				<div className='flex items-center gap-2 sm:gap-3 w-full sm:w-auto flex-wrap'>
-					<button
-						type='button'
-						onClick={handleDownloadExcel}
-						disabled={loading || students.length === 0}
-						className='flex-1 sm:flex-initial px-4 py-2.5 bg-[#A3E635] hover:bg-[#86efac] text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5 cursor-pointer'
-						title='Unduh rekap nilai ke format Excel'>
-						<Download className='w-4 h-4 text-black' />
-						<span>Download Excel</span>
-					</button>
-
-					<button
-						type='button'
-						onClick={handleApplyToKuantitatif}
-						disabled={isBusy || loading || students.length === 0 || isWriteLocked}
-						className='flex-1 sm:flex-initial px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 cursor-pointer'
-						title={
-							isReadOnlyKepsek
-								? 'Mode Supervisi Kepala Sekolah (Hanya Baca)'
-								: isWriteLocked
-								? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
-								: 'Simpan hasil rekap/konversi ke modul Nilai Kuantitatif Rapor'
-						}>
-						{isWriteLocked ? <Lock className='w-4 h-4' /> : saving ? <Loader2 className='w-4 h-4 animate-spin' /> : <Save className='w-4 h-4' />}
-						<span>{isReadOnlyKepsek ? 'Mode Supervisi' : isWriteLocked ? 'Rombel Terkunci' : saving ? 'Menerapkan...' : 'Terapkan ke Nilai Rapor'}</span>
-					</button>
-
-					{!isReadOnlyKepsek && (
-						<button
-							type='button'
-							data-testid='clear-all-rapor-btn'
-							onClick={() => handleClearRaporGrades(null)}
-							disabled={isBusy || loading || savedRaporCount === 0 || isWriteLocked}
-							className='flex-1 sm:flex-initial px-4 py-2.5 bg-rose-100 hover:bg-rose-200 text-rose-900 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-1.5 cursor-pointer'
-							title={
-								isWriteLocked
-									? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
-									: savedRaporCount === 0
-									? 'Belum ada nilai yang tersimpan di rapor untuk dibersihkan'
-									: `Hapus ${savedRaporCount} nilai yang sudah masuk ke rapor`
-							}>
-							{clearingRapor ? <Loader2 className='w-4 h-4 animate-spin' /> : <Trash2 className='w-4 h-4 text-rose-700' />}
-							<span>
-								{clearingRapor
-									? 'Membersihkan...'
-									: `Bersihkan Nilai Rapor${savedRaporCount > 0 ? ` (${savedRaporCount})` : ''}`}
-							</span>
-						</button>
-					)}
-
+				<div className='flex items-center justify-end w-full sm:w-auto'>
 					<Link
 						href='/erapor/nilai-kuantitatif'
-						className='px-3.5 py-2.5 bg-white hover:bg-yellow-100 text-black font-bold text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1 transition-all'
+						className='px-4 py-2.5 bg-white hover:bg-yellow-100 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] flex items-center gap-1.5 transition-all'
 						title='Buka halaman Nilai Kuantitatif'>
 						<span>Nilai Kuantitatif</span>
-						<ArrowRight className='w-3.5 h-3.5' />
+						<ArrowRight className='w-4 h-4' />
 					</Link>
 				</div>
 			</div>
@@ -869,20 +878,21 @@ export default function RekapNilaiPage() {
 			) : (
 				<>
 					{/* Filter Bar */}
-					<div className='p-4 sm:p-5 bg-white border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] flex flex-wrap gap-4 items-center justify-between'>
-						<div className='flex flex-wrap items-center gap-3 w-full sm:w-auto'>
+					<div className='p-3.5 sm:p-5 bg-white border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] space-y-3'>
+						{/* Baris 1: Mapel, Kelas & Info Periode */}
+						<div className='grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center gap-2.5 sm:gap-3'>
 							{/* Dropdown Mapel */}
-							<div className='flex items-center gap-2'>
-								<span className='text-xs font-black uppercase text-gray-600'>Mapel:</span>
+							<div className='flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0'>
+								<span className='text-[11px] sm:text-xs font-black uppercase text-gray-600 shrink-0'>Mapel:</span>
 								{mapelList.length === 0 ? (
-									<span className='text-xs font-bold text-rose-600 bg-rose-50 px-2 py-1 border border-black rounded-lg'>
+									<span className='text-xs font-bold text-rose-600 bg-rose-50 px-2.5 py-1.5 border border-black rounded-xl'>
 										Tidak ada mapel ajar
 									</span>
 								) : (
 									<select
 										value={selectedMapelId}
 										onChange={(e) => handleMapelChange(e.target.value)}
-										className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold max-w-xs cursor-pointer'>
+										className='w-full sm:w-auto sm:max-w-xs px-3 py-2 sm:py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer truncate'>
 										{mapelList.map((m) => (
 											<option key={m.id} value={m.id}>
 												{m.mapel}
@@ -893,19 +903,19 @@ export default function RekapNilaiPage() {
 							</div>
 
 							{/* Dropdown Kelas */}
-							<div className='flex items-center gap-2'>
-								<span className='text-xs font-black uppercase text-gray-600'>Kelas:</span>
+							<div className='flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0'>
+								<span className='text-[11px] sm:text-xs font-black uppercase text-gray-600 shrink-0'>Kelas:</span>
 								{loadingKelas ? (
 									<span className='text-xs font-bold text-gray-500'>Memuat kelas...</span>
 								) : kelasList.length === 0 ? (
-									<span className='text-xs font-bold text-rose-600 bg-rose-50 px-2 py-1 border border-black rounded-lg'>
+									<span className='text-xs font-bold text-rose-600 bg-rose-50 px-2.5 py-1.5 border border-black rounded-xl'>
 										Tidak ada rombel untuk mapel ini
 									</span>
 								) : (
 									<select
 										value={selectedKelasId}
 										onChange={(e) => setSelectedKelasId(e.target.value)}
-										className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
+										className='w-full sm:w-auto px-3 py-2 sm:py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
 										{kelasList.map((k) => (
 											<option key={k.id} value={k.id}>
 												{k.kelas || k.nama_kelas}
@@ -915,40 +925,44 @@ export default function RekapNilaiPage() {
 								)}
 							</div>
 
-							<span className='px-2.5 py-1 bg-gray-100 text-black border border-black rounded-lg text-xs font-black'>
-								Semester {semester} • {tahunAjaran} • KKM: {kkm}
-							</span>
+							<div className='sm:col-span-2 lg:ml-auto'>
+								<span className='inline-flex w-full sm:w-auto items-center justify-center px-3 py-1.5 bg-gray-100 text-black border border-black rounded-xl text-xs font-black'>
+									Semester {semester} • {tahunAjaran} • KKM: {kkm}
+								</span>
+							</div>
 						</div>
 
-						{/* Search & Mode Pembagi Switch */}
-						<div className='flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end'>
-							<label
-								className='inline-flex items-center gap-2 px-3 py-1.5 bg-amber-50 border-2 border-black rounded-xl text-[11px] font-black cursor-pointer select-none shadow-[1.5px_1.5px_0px_#000]'
-								title='Jika aktif, tugas kelas yang belum dikerjakan siswa dihitung 0 dalam pembagi rata-rata kategori'>
-								<input
-									type='checkbox'
-									checked={countMissingAsZero}
-									onChange={(e) => setCountMissingAsZero(e.target.checked)}
-									className='accent-black w-3.5 h-3.5 cursor-pointer'
-								/>
-								<span>Tugas Kosong = 0</span>
-							</label>
-							<label
-								data-testid='toggle-task-details-checkbox'
-								className={`inline-flex items-center gap-2 px-3 py-1.5 border-2 border-black rounded-xl text-[11px] font-black cursor-pointer select-none shadow-[1.5px_1.5px_0px_#000] transition-colors ${
-									showTaskDetails
-										? 'bg-[#BAE6FD] text-black'
-										: 'bg-gray-50 hover:bg-gray-100 text-black'
-								}`}
-								title='Tampilkan rincian nilai setiap tugas (Tugas 1, Tugas 2, Sumatif, SAS) sebelum kolom rata-ratanya'>
-								<input
-									type='checkbox'
-									checked={showTaskDetails}
-									onChange={(e) => setShowTaskDetails(e.target.checked)}
-									className='accent-black w-3.5 h-3.5 cursor-pointer'
-								/>
-								<span>Rincian Tugas ({assignments.all?.length || 0})</span>
-							</label>
+						{/* Baris 2: Opsi Tampilan & Pencarian Siswa */}
+						<div className='pt-3 border-t border-black/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5'>
+							<div className='grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto'>
+								<label
+									className='inline-flex items-center justify-center sm:justify-start gap-2 px-2.5 sm:px-3 py-2 sm:py-1.5 bg-amber-50 border-2 border-black rounded-xl text-[11px] font-black cursor-pointer select-none shadow-[1.5px_1.5px_0px_#000]'
+									title='Jika aktif, tugas kelas yang belum dikerjakan siswa dihitung 0 dalam pembagi rata-rata kategori'>
+									<input
+										type='checkbox'
+										checked={countMissingAsZero}
+										onChange={(e) => setCountMissingAsZero(e.target.checked)}
+										className='accent-black w-3.5 h-3.5 shrink-0 cursor-pointer'
+									/>
+									<span className='truncate'>Tugas Kosong = 0</span>
+								</label>
+								<label
+									data-testid='toggle-task-details-checkbox'
+									className={`inline-flex items-center justify-center sm:justify-start gap-2 px-2.5 sm:px-3 py-2 sm:py-1.5 border-2 border-black rounded-xl text-[11px] font-black cursor-pointer select-none shadow-[1.5px_1.5px_0px_#000] transition-colors ${
+										showTaskDetails
+											? 'bg-[#BAE6FD] text-black'
+											: 'bg-gray-50 hover:bg-gray-100 text-black'
+									}`}
+									title='Tampilkan rincian nilai setiap tugas (Tugas 1, Tugas 2, Sumatif, SAS) sebelum kolom rata-ratanya'>
+									<input
+										type='checkbox'
+										checked={showTaskDetails}
+										onChange={(e) => setShowTaskDetails(e.target.checked)}
+										className='accent-black w-3.5 h-3.5 shrink-0 cursor-pointer'
+									/>
+									<span className='truncate'>Rincian Tugas ({assignments.all?.length || 0})</span>
+								</label>
+							</div>
 							<div className='relative w-full sm:w-64'>
 								<Search className='w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400' />
 								<input
@@ -956,7 +970,7 @@ export default function RekapNilaiPage() {
 									placeholder='Cari nama siswa...'
 									value={searchQuery}
 									onChange={(e) => setSearchQuery(e.target.value)}
-									className='w-full pl-9 pr-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold placeholder-gray-400 focus:outline-none focus:bg-yellow-50'
+									className='w-full pl-9 pr-3 py-2 sm:py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold placeholder-gray-400 focus:outline-none focus:bg-yellow-50'
 								/>
 							</div>
 						</div>
@@ -1260,6 +1274,11 @@ export default function RekapNilaiPage() {
 										Rentang Nilai Aktual: <span className='font-black text-black'>{actualStats.min}</span> s/d{' '}
 										<span className='font-black text-black'>{actualStats.max}</span>
 									</span>
+									{belowKkmCount > 0 && (
+										<span className='px-1.5 py-0.5 bg-rose-100 text-rose-800 border border-rose-500 rounded text-[10px] font-black'>
+											{belowKkmCount} siswa &lt; KKM ({kkm})
+										</span>
+									)}
 									{convertConfig.useConversion &&
 										Number(convertConfig.ncMin) === Number(actualStats.min) &&
 										Number(convertConfig.ncMax) === Number(actualStats.max) && (
@@ -1268,12 +1287,23 @@ export default function RekapNilaiPage() {
 											</span>
 										)}
 								</div>
-								<button
-									type='button'
-									onClick={applyActualRangePreset}
-									className='px-2.5 py-1 bg-white hover:bg-yellow-200 text-black border border-black rounded-lg text-[11px] font-black shadow-[1px_1px_0px_#000] cursor-pointer'>
-									Gunakan Rentang Aktual
-								</button>
+								<div className='flex flex-wrap items-center gap-1.5'>
+									{belowKkmCount > 0 && (
+										<button
+											type='button'
+											onClick={applyFairKkmBoost}
+											className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 text-black border border-black rounded-lg text-[11px] font-black shadow-[1px_1px_0px_#000] cursor-pointer'
+											title='Naikkan siswa di bawah KKM hingga minimal KKM sambil menggeser seluruh siswa lain secara proporsional agar peringkat tetap adil'>
+											Katrol Adil ke KKM (1-Klik)
+										</button>
+									)}
+									<button
+										type='button'
+										onClick={applyActualRangePreset}
+										className='px-2.5 py-1 bg-white hover:bg-yellow-200 text-black border border-black rounded-lg text-[11px] font-black shadow-[1px_1px_0px_#000] cursor-pointer'>
+										Gunakan Rentang Aktual
+									</button>
+								</div>
 							</div>
 
 							{convertConfig.useConversion ? (
@@ -1465,15 +1495,34 @@ export default function RekapNilaiPage() {
 									return acc + (len > 0 ? len + 1 : 1);
 							  }, 0)
 							: REKAP_CATEGORY_COLUMNS.length;
-						const totalTableCols = 2 + categoryColCount + 3 + (convertConfig.useConversion ? 1 : 0) + 1;
+						const totalTableCols = 2 + categoryColCount + 3 + 1 + 1;
+
+						const diffCount = studentGrades.filter((s) => {
+							const isSavedInRapor = s.rapor_nilai_kuantitatif !== null && s.rapor_nilai_kuantitatif !== undefined;
+							if (!isSavedInRapor) return false;
+							const baseVal = convertConfig.useConversion ? s.finalConvert : s.finalOrig;
+							const finalToUse =
+								customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
+									? Number(customConverts[s.siswa_id])
+									: baseVal;
+							return Math.round(s.rapor_nilai_kuantitatif) !== Math.round(finalToUse);
+						}).length;
 
 						return (
 							<div className='bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] overflow-hidden'>
-								{/* Toolbar Rincian Nilai Tugas */}
-								<div className='px-4 py-3 bg-gray-50 border-b-2 border-black flex flex-wrap items-center justify-between gap-3'>
+								{/* Toolbar Tabel & Aksi Terapkan Nilai */}
+								<div className='px-4 py-3 bg-gray-50 border-b-2 border-black flex flex-col lg:flex-row lg:items-center justify-between gap-3'>
 									<div className='flex flex-wrap items-center gap-2 text-xs font-black text-black'>
 										<ListChecks className='w-4 h-4 text-[#00A693]' />
 										<span>Rekap Nilai Siswa ({filteredStudents.length} siswa)</span>
+										<span className='px-2 py-0.5 bg-emerald-50 border border-emerald-400 text-emerald-900 rounded-md text-[10px] font-black'>
+											{savedRaporCount}/{studentGrades.length} Tersimpan
+										</span>
+										{diffCount > 0 && (
+											<span className='px-2 py-0.5 bg-amber-100 border border-amber-400 text-amber-900 rounded-md text-[10px] font-black'>
+												{diffCount} Perlu Disinkron Ulang
+											</span>
+										)}
 										{hasTaskSubRow && (
 											<span className='px-2 py-0.5 bg-white border border-black rounded-md text-[10px] font-bold text-gray-700'>
 												{countMissingAsZero
@@ -1482,24 +1531,83 @@ export default function RekapNilaiPage() {
 											</span>
 										)}
 									</div>
-									<button
-										type='button'
-										data-testid='toggle-task-details-btn'
-										onClick={() => setShowTaskDetails((prev) => !prev)}
-										disabled={(assignments.all?.length || 0) === 0}
-										className={`inline-flex items-center gap-1.5 px-3 py-1.5 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all ${
-											showTaskDetails
-												? 'bg-[#BAE6FD] hover:bg-sky-300 text-black'
-												: 'bg-yellow-300 hover:bg-yellow-400 text-black'
-										}`}
-										title='Tampilkan atau sembunyikan nilai satuan per tugas di bawah judul Formatif, Sumatif, dan SAS'>
-										{showTaskDetails ? <EyeOff className='w-3.5 h-3.5' /> : <Eye className='w-3.5 h-3.5' />}
-										<span>
-											{showTaskDetails
-												? `Sembunyikan Rincian Tugas (${assignments.all?.length || 0})`
-												: `Tampilkan Semua Nilai Tugas (${assignments.all?.length || 0})`}
-										</span>
-									</button>
+									<div className='flex flex-wrap items-center gap-2'>
+										<button
+											type='button'
+											data-testid='toggle-task-details-btn'
+											onClick={() => setShowTaskDetails((prev) => !prev)}
+											disabled={(assignments.all?.length || 0) === 0}
+											className={`inline-flex items-center gap-1.5 px-3 py-1.5 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all ${
+												showTaskDetails
+													? 'bg-[#BAE6FD] hover:bg-sky-300 text-black'
+													: 'bg-white hover:bg-gray-100 text-black'
+											}`}
+											title='Tampilkan atau sembunyikan nilai satuan per tugas di bawah judul Formatif, Sumatif, dan SAS'>
+											{showTaskDetails ? <EyeOff className='w-3.5 h-3.5' /> : <Eye className='w-3.5 h-3.5' />}
+											<span>
+												{showTaskDetails
+													? `Sembunyikan Tugas (${assignments.all?.length || 0})`
+													: `Lihat Semua Tugas (${assignments.all?.length || 0})`}
+											</span>
+										</button>
+
+										<button
+											type='button'
+											onClick={handleDownloadExcel}
+											disabled={loading || students.length === 0}
+											className='inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#A3E635] hover:bg-[#86efac] text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer'
+											title='Unduh rekap nilai ke format Excel'>
+											<Download className='w-3.5 h-3.5 text-black' />
+											<span>Download Excel</span>
+										</button>
+
+										{!isReadOnlyKepsek && (
+											<button
+												type='button'
+												data-testid='clear-all-rapor-btn'
+												onClick={() => handleClearRaporGrades(null)}
+												disabled={isBusy || loading || savedRaporCount === 0 || isWriteLocked}
+												className='inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-200 text-rose-900 font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer'
+												title={
+													isWriteLocked
+														? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
+														: savedRaporCount === 0
+														? 'Belum ada nilai yang tersimpan di rapor untuk dibersihkan'
+														: `Hapus ${savedRaporCount} nilai yang sudah masuk ke rapor`
+												}>
+												{clearingRapor ? <Loader2 className='w-3.5 h-3.5 animate-spin' /> : <Trash2 className='w-3.5 h-3.5 text-rose-700' />}
+												<span>
+													{clearingRapor
+														? 'Membersihkan...'
+														: `Bersihkan${savedRaporCount > 0 ? ` (${savedRaporCount})` : ''}`}
+												</span>
+											</button>
+										)}
+
+										<button
+											type='button'
+											onClick={handleApplyToKuantitatif}
+											disabled={isBusy || loading || students.length === 0 || isWriteLocked}
+											className='inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] hover:translate-x-[0.5px] hover:translate-y-[0.5px] disabled:opacity-60 disabled:cursor-not-allowed transition-all cursor-pointer'
+											title={
+												isReadOnlyKepsek
+													? 'Mode Supervisi Kepala Sekolah (Hanya Baca)'
+													: isWriteLocked
+													? `Rombel dikunci oleh ${lockStatus.lockedByName || 'Wali Kelas/Kurikulum'}`
+													: 'Simpan hasil rekap/konversi ke modul Nilai Kuantitatif Rapor'
+											}>
+											{isWriteLocked ? <Lock className='w-3.5 h-3.5' /> : saving ? <Loader2 className='w-3.5 h-3.5 animate-spin' /> : <Save className='w-3.5 h-3.5' />}
+											<span>
+												{isReadOnlyKepsek
+													? 'Mode Supervisi'
+													: isWriteLocked
+													? 'Rombel Terkunci'
+													: saving
+													? 'Menerapkan...'
+													: 'Terapkan ke Nilai Rapor'}
+											</span>
+										</button>
+									</div>
 								</div>
 
 								<div className='overflow-x-auto'>
@@ -1556,16 +1664,16 @@ export default function RekapNilaiPage() {
 													className='p-3 text-center border-r-2 border-black bg-amber-200'>
 													Nilai Akhir (Asli)
 												</th>
-												{convertConfig.useConversion && (
-													<th
-														rowSpan={hasTaskSubRow ? 2 : 1}
-														className='p-3 text-center border-r-2 border-black bg-emerald-300'>
-														<div>Nilai Konversi</div>
-														<span className='block text-[9px] font-normal normal-case text-emerald-950'>
-															(Dapat diedit manual)
-														</span>
-													</th>
-												)}
+												<th
+													rowSpan={hasTaskSubRow ? 2 : 1}
+													className={`p-3 text-center border-r-2 border-black ${
+														convertConfig.useConversion ? 'bg-emerald-300' : 'bg-sky-200'
+													}`}>
+													<div>{convertConfig.useConversion ? 'Nilai Konversi' : 'Nilai Rapor'}</div>
+													<span className='block text-[9px] font-normal normal-case text-black/80'>
+														{convertConfig.useConversion ? '(Dapat diedit manual)' : '(Otomatis / Edit Manual)'}
+													</span>
+												</th>
 												<th rowSpan={hasTaskSubRow ? 2 : 1} className='p-3 text-center'>
 													Status Rapor Kuantitatif
 												</th>
@@ -1613,14 +1721,18 @@ export default function RekapNilaiPage() {
 												</tr>
 											) : (
 												filteredStudents.map((s, idx) => {
-													const convertedVal =
-														customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
-															? Number(customConverts[s.siswa_id])
-															: s.finalConvert;
-													const finalToUse = convertConfig.useConversion ? convertedVal : s.finalOrig;
+													const baseVal = convertConfig.useConversion ? s.finalConvert : s.finalOrig;
+													const hasCustomVal =
+														customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== '';
+													const convertedVal = hasCustomVal
+														? Number(customConverts[s.siswa_id])
+														: baseVal;
+													const finalToUse = convertedVal;
 													const isSavedInRapor = s.rapor_nilai_kuantitatif !== null && s.rapor_nilai_kuantitatif !== undefined;
 													const isDiffFromSaved = isSavedInRapor && Math.round(s.rapor_nilai_kuantitatif) !== Math.round(finalToUse);
 													const isManualEdited = customConverts[s.siswa_id] !== undefined;
+													const manualDelta = hasCustomVal ? Math.round(Number(customConverts[s.siswa_id])) - Math.round(baseVal) : 0;
+													const overtakenStudent = rankInversionMap.get(s.siswa_id);
 
 													return (
 														<tr key={s.siswa_id} className='group hover:bg-yellow-50/40 transition-colors'>
@@ -1719,8 +1831,8 @@ export default function RekapNilaiPage() {
 																{s.finalOrig.toFixed(1)}
 															</span>
 														</td>
-														{convertConfig.useConversion && (
-															<td className='p-2 text-center font-black border-r-2 border-black/30 bg-emerald-50/40'>
+														<td className='p-2 text-center font-black border-r-2 border-black/30 bg-emerald-50/40'>
+															<div className='flex flex-col items-center justify-center gap-1'>
 																<div className='flex items-center justify-center gap-1'>
 																	<input
 																		type='number'
@@ -1730,7 +1842,7 @@ export default function RekapNilaiPage() {
 																		value={
 																			customConverts[s.siswa_id] !== undefined
 																				? customConverts[s.siswa_id]
-																				: Math.round(s.finalConvert)
+																				: Math.round(baseVal)
 																		}
 																		onChange={(e) => {
 																			let raw = e.target.value;
@@ -1753,7 +1865,7 @@ export default function RekapNilaiPage() {
 																		}`}
 																		title={
 																			isManualEdited
-																				? 'Nilai ini telah diedit manual (Klik ↺ untuk reset ke formula)'
+																				? 'Nilai ini telah diedit manual (Klik ↺ untuk reset ke nilai otomatis)'
 																				: 'Ketik langsung angka untuk mengedit nilai siswa ini'
 																		}
 																	/>
@@ -1768,13 +1880,31 @@ export default function RekapNilaiPage() {
 																				});
 																			}}
 																			className='w-5 h-5 flex items-center justify-center text-[10px] font-black text-rose-700 bg-white hover:bg-rose-100 border border-black rounded shadow-[0.5px_0.5px_0px_#000] cursor-pointer shrink-0'
-																			title='Kembalikan ke nilai formula otomatis'>
+																			title='Kembalikan ke nilai otomatis'>
 																			↺
 																		</button>
 																	)}
 																</div>
-															</td>
-														)}
+																{isManualEdited && manualDelta !== 0 && (
+																	<span
+																		className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${
+																			manualDelta > 0
+																				? 'bg-amber-100 text-amber-900 border-amber-400'
+																				: 'bg-rose-100 text-rose-900 border-rose-400'
+																		}`}>
+																		{manualDelta > 0 ? `+${manualDelta}` : manualDelta} Manual
+																	</span>
+																)}
+																{overtakenStudent && (
+																	<span
+																		className='inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-black bg-rose-100 text-rose-900 border border-rose-500'
+																		title={`Nilai manual ini melampaui ${overtakenStudent.nama_lengkap} (nilai asli ${overtakenStudent.finalOrig.toFixed(1)})`}>
+																		<AlertTriangle className='w-2.5 h-2.5 shrink-0' />
+																		<span>Salip peringkat</span>
+																	</span>
+																)}
+															</div>
+														</td>
 														<td className='p-3 text-center'>
 															{isSavedInRapor ? (
 																<div className='flex flex-col items-center justify-center gap-0.5'>

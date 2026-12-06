@@ -105,6 +105,11 @@ export function buildRekapNilaiWorkbook({
 	semester = 1,
 	tahunAjaran = '2026/2027',
 } = {}) {
+	const hasManualOverrides =
+		!convertConfig.useConversion &&
+		Object.values(customConverts || {}).some((v) => v !== undefined && v !== '');
+	const showRaporAdjustCol = Boolean(convertConfig.useConversion || hasManualOverrides);
+
 	const columns = [
 		{ key: 'no', header: 'No', width: 5.5, group: 'meta' },
 		{ key: 'nama', header: 'Nama Siswa', width: 32, group: 'meta' },
@@ -113,8 +118,15 @@ export function buildRekapNilaiWorkbook({
 		{ key: 'poinPos', header: 'Poin (+)', width: 10.5, group: 'poinPos' },
 		{ key: 'poinNeg', header: 'Poin (-)', width: 10.5, group: 'poinNeg' },
 		{ key: 'finalOrig', header: 'Nilai Akhir (Asli)', width: 16, group: 'finalOrig' },
-		...(convertConfig.useConversion
-			? [{ key: 'finalConvert', header: 'Nilai Konversi (Rapor)', width: 18.5, group: 'finalConvert' }]
+		...(showRaporAdjustCol
+			? [
+					{
+						key: 'finalConvert',
+						header: convertConfig.useConversion ? 'Nilai Konversi (Rapor)' : 'Nilai Rapor (Penyesuaian)',
+						width: 20,
+						group: 'finalConvert',
+					},
+			  ]
 			: []),
 		{ key: 'status', header: 'Status Rapor', width: 21, group: 'status' },
 	];
@@ -293,10 +305,12 @@ export function buildRekapNilaiWorkbook({
 			border: THIN_BORDER,
 		};
 
-		const effectiveFinalForKkm = convertConfig.useConversion
+		const effectiveFinalForKkm = showRaporAdjustCol
 			? customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
 				? Number(customConverts[s.siswa_id])
-				: s.finalConvert
+				: convertConfig.useConversion
+				? s.finalConvert
+				: s.finalOrig
 			: s.finalOrig;
 		if (typeof effectiveFinalForKkm === 'number' && !Number.isNaN(effectiveFinalForKkm) && effectiveFinalForKkm >= kkm) {
 			tuntasCount += 1;
@@ -410,10 +424,11 @@ export function buildRekapNilaiWorkbook({
 				return;
 			}
 			if (col.key === 'finalConvert') {
+				const fallbackVal = convertConfig.useConversion ? s.finalConvert : s.finalOrig;
 				const rawConv =
 					customConverts[s.siswa_id] !== undefined && customConverts[s.siswa_id] !== ''
 						? Number(customConverts[s.siswa_id])
-						: Number(s.finalConvert ?? 0);
+						: Number(fallbackVal ?? 0);
 				colValuesForAvg[cIdx].push(rawConv);
 				finalConvertValues.push(rawConv);
 				const passed = rawConv >= kkm;
