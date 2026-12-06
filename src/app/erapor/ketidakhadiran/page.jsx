@@ -842,7 +842,7 @@ export default function KetidakhadiranPage() {
 				<div className='fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4'>
 					<div className='bg-white border-3 border-black rounded-2xl shadow-[8px_8px_0px_0px_#000] max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150'>
 						{/* Modal Header */}
-						<div className='p-4 sm:p-5 bg-yellow-300 border-b-3 border-black flex items-center justify-between'>
+						<div className='p-4 sm:p-5 bg-yellow-300 border-b-3 border-black flex items-center justify-between shrink-0'>
 							<div className='flex items-center gap-2'>
 								<div className='w-8 h-8 rounded-lg bg-black text-yellow-300 flex items-center justify-center font-black'>
 									<Sparkles className='w-4 h-4' />
@@ -863,14 +863,14 @@ export default function KetidakhadiranPage() {
 						</div>
 
 						{/* Modal Category Filter */}
-						<div className='p-3 sm:px-5 bg-gray-50 border-b-2 border-black flex items-center gap-2 overflow-x-auto'>
+						<div className='p-3 sm:px-5 bg-gray-50 border-b-2 border-black flex flex-wrap items-center gap-2 shrink-0'>
 							<span className='text-xs font-black uppercase text-gray-500 mr-1 shrink-0'>Kategori:</span>
 							{['Semua', ...Array.from(new Set(templates.map((t) => t.kategori).filter(Boolean)))].map((cat) => (
 								<button
 									key={cat}
 									type='button'
 									onClick={() => setPresetCategory(cat)}
-									className={`px-3 py-1 rounded-lg text-xs font-black border-2 border-black transition-all shrink-0 cursor-pointer ${
+									className={`px-3 py-1 rounded-lg text-xs font-black border-2 border-black transition-all cursor-pointer ${
 										presetCategory === cat
 											? 'bg-black text-yellow-300 shadow-[2px_2px_0px_0px_#F5C518]'
 											: 'bg-white hover:bg-gray-100 text-black shadow-[2px_2px_0px_0px_#000]'
@@ -881,16 +881,16 @@ export default function KetidakhadiranPage() {
 						</div>
 
 						{/* Modal Body: List of Templates */}
-						<div className='p-4 sm:p-5 overflow-y-auto space-y-3 flex-1'>
+						<div className='p-4 sm:p-5 overflow-y-auto space-y-3 flex-1 min-h-0'>
 							{templates
 								.filter((t) => presetCategory === 'Semua' || t.kategori === presetCategory)
 								.map((tpl) => (
 									<div
 										key={tpl.id}
 										className='p-4 bg-white border-2 border-black rounded-xl shadow-[3px_3px_0px_0px_#000] hover:bg-yellow-50/40 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
-										<div className='space-y-1.5 flex-1'>
-											<div className='flex items-center gap-2'>
-												<span className='px-2 py-0.5 text-[10px] font-black uppercase rounded bg-gray-100 border border-black'>
+										<div className='space-y-1.5 flex-1 min-w-0'>
+											<div className='flex flex-wrap items-center gap-2'>
+												<span className='px-2 py-0.5 text-[10px] font-black uppercase rounded bg-gray-100 border border-black shrink-0'>
 													{tpl.kategori}
 												</span>
 												<h4 className='text-xs sm:text-sm font-black text-black'>{tpl.judul}</h4>
@@ -925,7 +925,7 @@ export default function KetidakhadiranPage() {
 						</div>
 
 						{/* Modal Footer */}
-						<div className='p-3 sm:px-5 bg-gray-100 border-t-2 border-black flex items-center justify-between text-xs text-gray-600 font-bold'>
+						<div className='p-3 sm:px-5 bg-gray-100 border-t-2 border-black flex items-center justify-between gap-3 text-xs text-gray-600 font-bold shrink-0'>
 							<span>Tips: Anda tetap dapat menyunting teks setelah preset diterapkan.</span>
 							<button
 								type='button'

@@ -90,7 +90,8 @@ export default function KurikulumRaporManagementPage() {
 	const [ekskulList, setEkskulList] = useState([]);
 	const [newEkskul, setNewEkskul] = useState({ nama_ekskul: '', kategori: 'Pilihan', deskripsi_standar: '', tingkat: [7, 8, 9] });
 	const [templateList, setTemplateList] = useState([]);
-	const [newTemplate, setNewTemplate] = useState({ kategori: 'Motivasi', judul: '', isi_catatan: '' });
+	const [newTemplate, setNewTemplate] = useState({ kategori: 'Motivasi & Pendampingan', judul: '', isi_catatan: '' });
+	const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 	const [subTabEkskulCatatan, setSubTabEkskulCatatan] = useState('ekskul');
 
 	// 4. Data Pleno Kenaikan Kelas
@@ -702,8 +703,22 @@ export default function KurikulumRaporManagementPage() {
 
 	// Master Template Catatan Handlers
 	const handleAddTemplate = async () => {
-		if (!newTemplate.judul.trim() || !newTemplate.isi_catatan.trim()) {
+		if (isSavingTemplate) return;
+		const judulTrim = newTemplate.judul.trim();
+		const isiTrim = newTemplate.isi_catatan.trim();
+		if (!judulTrim || !isiTrim) {
 			showToast('Judul dan isi catatan wajib diisi', 'error');
+			return;
+		}
+
+		const isDuplicate = templateList.some(
+			(t) =>
+				(String(t.kategori || '').trim().toLowerCase() === String(newTemplate.kategori || '').trim().toLowerCase() &&
+					String(t.judul || '').trim().toLowerCase() === judulTrim.toLowerCase()) ||
+				String(t.isi_catatan || '').trim().toLowerCase() === isiTrim.toLowerCase()
+		);
+		if (isDuplicate) {
+			showToast('Template dengan kategori & judul atau isi catatan yang sama sudah ada', 'error');
 			return;
 		}
 
@@ -712,13 +727,14 @@ export default function KurikulumRaporManagementPage() {
 			{
 				id: Date.now(),
 				kategori: newTemplate.kategori,
-				judul: newTemplate.judul.trim(),
-				isi_catatan: newTemplate.isi_catatan.trim(),
+				judul: judulTrim,
+				isi_catatan: isiTrim,
 				urutan: templateList.length + 1,
 				is_aktif: true,
 			},
 		];
 
+		setIsSavingTemplate(true);
 		try {
 			const res = await fetch('/api/erapor/template-catatan', {
 				method: 'POST',
@@ -728,7 +744,7 @@ export default function KurikulumRaporManagementPage() {
 			if (res.ok) {
 				const json = await res.json().catch(() => ({}));
 				setTemplateList(Array.isArray(json?.list) ? json.list : updated);
-				setNewTemplate({ kategori: 'Motivasi', judul: '', isi_catatan: '' });
+				setNewTemplate({ kategori: 'Motivasi & Pendampingan', judul: '', isi_catatan: '' });
 				showToast('Template catatan berhasil ditambahkan!');
 			} else {
 				const errJson = await res.json().catch(() => ({}));
@@ -736,6 +752,8 @@ export default function KurikulumRaporManagementPage() {
 			}
 		} catch (err) {
 			showToast('Gagal menyimpan template catatan', 'error');
+		} finally {
+			setIsSavingTemplate(false);
 		}
 	};
 
@@ -1396,10 +1414,12 @@ export default function KurikulumRaporManagementPage() {
 											value={newTemplate.kategori}
 											onChange={(e) => setNewTemplate({ ...newTemplate, kategori: e.target.value })}
 											className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
-											<option value='Prestasi'>Prestasi</option>
-											<option value='Motivasi'>Motivasi</option>
-											<option value='Kedisiplinan'>Kedisiplinan</option>
-											<option value='Spiritual'>Spiritual</option>
+											<option value='Spiritual & Akhlak'>Spiritual &amp; Akhlak</option>
+											<option value='Prestasi & Akademik'>Prestasi &amp; Akademik</option>
+											<option value='Kemandirian & Kedisiplinan'>Kemandirian &amp; Kedisiplinan</option>
+											<option value='Sosial & Gotong Royong'>Sosial &amp; Gotong Royong</option>
+											<option value='Motivasi & Pendampingan'>Motivasi &amp; Pendampingan</option>
+											<option value='Kenaikan & Kelulusan'>Kenaikan &amp; Kelulusan</option>
 										</select>
 									</div>
 									<div className='sm:col-span-2'>
@@ -1426,11 +1446,11 @@ export default function KurikulumRaporManagementPage() {
 								<div className='flex justify-end'>
 									<button
 										onClick={handleAddTemplate}
-										disabled={isReadOnlyKepsek}
+										disabled={isReadOnlyKepsek || isSavingTemplate}
 										title={isReadOnlyKepsek ? 'Mode Supervisi Kepala Sekolah (Hanya Baca)' : undefined}
 										className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 										<Plus className='w-4 h-4' />
-										<span>Tambah Preset Catatan</span>
+										<span>{isSavingTemplate ? 'Menyimpan...' : 'Tambah Preset Catatan'}</span>
 									</button>
 								</div>
 							</div>
@@ -1444,12 +1464,16 @@ export default function KurikulumRaporManagementPage() {
 										<div className='flex items-center justify-between'>
 											<span
 												className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
-													t.kategori === 'Prestasi'
+													t.kategori?.includes('Prestasi')
 														? 'bg-emerald-100 text-emerald-800 border-emerald-400'
-														: t.kategori === 'Spiritual'
+														: t.kategori?.includes('Spiritual')
 														? 'bg-blue-100 text-blue-800 border-blue-400'
-														: t.kategori === 'Kedisiplinan'
+														: t.kategori?.includes('Kedisiplinan') || t.kategori?.includes('Kemandirian')
 														? 'bg-amber-100 text-amber-800 border-amber-400'
+														: t.kategori?.includes('Sosial')
+														? 'bg-teal-100 text-teal-800 border-teal-400'
+														: t.kategori?.includes('Kenaikan')
+														? 'bg-indigo-100 text-indigo-800 border-indigo-400'
 														: 'bg-purple-100 text-purple-800 border-purple-400'
 												}`}>
 												{t.kategori}

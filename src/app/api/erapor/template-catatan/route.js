@@ -7,47 +7,83 @@ import { isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils
 const DEFAULT_TEMPLATES = [
 	{
 		id: 1,
-		kategori: 'Prestasi',
-		judul: 'Prestasi Akademik Unggul',
-		isi_catatan: 'Ananda menunjukkan capaian akademik yang sangat membanggakan dan aktif dalam pembelajaran. Pertahankan ketekunan, ibadah, dan tetaplah rendah hati.',
+		kategori: 'Spiritual & Akhlak',
+		judul: 'Penguatan Akhlak & Ibadah Santri',
+		isi_catatan:
+			'Ananda menunjukkan sikap santun, berakhlak mulia, serta konsisten dalam menjalankan ibadah dan kegiatan keagamaan. Pertahankan keteladanan ini baik di lingkungan sekolah, asrama, maupun keluarga.',
 		urutan: 1,
 	},
 	{
 		id: 2,
-		kategori: 'Prestasi',
-		judul: 'Konsistensi Belajar & Berprestasi',
-		isi_catatan: 'Capaian pembelajaran ananda sangat memuaskan di seluruh mata pelajaran. Terus pertahankan semangat belajar, akhlak mulia, dan raih cita-cita yang tinggi.',
+		kategori: 'Prestasi & Akademik',
+		judul: 'Prestasi Akademik Unggul',
+		isi_catatan:
+			'Ananda menunjukkan capaian akademik yang sangat baik dan aktif berpartisipasi dalam pembelajaran. Terus kembangkan rasa ingin tahu, daya nalar kritis, serta sikap rendah hati.',
 		urutan: 2,
 	},
 	{
 		id: 3,
-		kategori: 'Motivasi',
-		judul: 'Dorongan Keaktifan Belajar',
-		isi_catatan: 'Potensi ananda sangat baik. Tingkatkan fokus belajar dan keaktifan berdiskusi di kelas agar capaian di semester berikutnya semakin optimal.',
+		kategori: 'Prestasi & Akademik',
+		judul: 'Konsistensi Belajar & Bernalar Kritis',
+		isi_catatan:
+			'Perkembangan belajar Ananda sangat konsisten di berbagai mata pelajaran. Pertahankan semangat belajar, ketekunan berdiskusi, dan kreativitas untuk meraih prestasi yang lebih tinggi.',
 		urutan: 3,
 	},
 	{
 		id: 4,
-		kategori: 'Motivasi',
-		judul: 'Peningkatan Fokus & Ketekunan',
-		isi_catatan: 'Ananda memiliki daya tangkap yang baik jika lebih fokus dan tekun. Perbanyak mengulang materi pelajaran di asrama/rumah dan jangan ragu bertanya kepada guru.',
+		kategori: 'Kemandirian & Kedisiplinan',
+		judul: 'Penguatan Kedisiplinan & Tanggung Jawab',
+		isi_catatan:
+			'Ananda memiliki potensi belajar yang baik. Dengan meningkatkan kedisiplinan waktu, keteraturan kehadiran, serta kemandirian dalam menyelesaikan tugas, capaian belajar Ananda akan semakin optimal.',
 		urutan: 4,
 	},
 	{
 		id: 5,
-		kategori: 'Kedisiplinan',
-		judul: 'Pembinaan Kehadiran & Tata Tertib',
-		isi_catatan: 'Tingkatkan kedisiplinan dan ketepatan waktu hadir di sekolah. Kurangi ketidakhadiran yang tidak mendesak demi menjaga kontinuitas proses belajar.',
+		kategori: 'Sosial & Gotong Royong',
+		judul: 'Kolaborasi & Kepedulian Sosial',
+		isi_catatan:
+			'Ananda mampu bekerja sama dengan baik, peduli terhadap teman, dan aktif berkontribusi dalam kegiatan kelas. Terus kembangkan jiwa kepemimpinan serta sikap saling menghargai.',
 		urutan: 5,
 	},
 	{
 		id: 6,
-		kategori: 'Spiritual',
-		judul: 'Penguatan Akhlak & Ibadah Santri',
-		isi_catatan: 'Ananda santun, beradab mulia, dan taat beribadah. Terus istiqomah menjaga salat berjamaah, hafalan Al-Qur\'an, dan perilaku terpuji di pondok maupun sekolah.',
+		kategori: 'Motivasi & Pendampingan',
+		judul: 'Dorongan Fokus & Pendampingan Belajar',
+		isi_catatan:
+			'Ananda memiliki potensi yang dapat terus dikembangkan. Perbanyak mengulang materi pelajaran dan jangan ragu bertanya kepada guru, serta perlu pendampingan bersama antara sekolah dan orang tua.',
 		urutan: 6,
 	},
+	{
+		id: 7,
+		kategori: 'Kenaikan & Kelulusan',
+		judul: 'Apresiasi Akhir Tahun Ajaran',
+		isi_catatan:
+			'Selamat atas pencapaian Ananda selama satu tahun ajaran ini. Terus jaga semangat belajar, kedisiplinan, dan akhlak terpuji sebagai bekal untuk melangkah ke jenjang berikutnya.',
+		urutan: 7,
+	},
 ];
+
+function deduplicateTemplates(list = []) {
+	const seen = new Set();
+	const result = [];
+	for (const item of list) {
+		if (!item) continue;
+		const isi = String(item.isi_catatan || '').trim();
+		if (!isi) continue;
+		const kat = String(item.kategori || 'Motivasi & Pendampingan').trim();
+		const judul = String(item.judul || 'Catatan Pembinaan').trim();
+		const key = `${kat.toLowerCase()}::${judul.toLowerCase()}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		result.push({
+			...item,
+			kategori: kat,
+			judul,
+			isi_catatan: isi,
+		});
+	}
+	return result;
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -66,7 +102,7 @@ export async function GET(request) {
 				.order('urutan', { ascending: true });
 
 			if (!dbErr && Array.isArray(templates) && templates.length > 0) {
-				return NextResponse.json(templates);
+				return NextResponse.json(deduplicateTemplates(templates));
 			}
 		} catch {
 			// fallback ke app_settings
@@ -81,7 +117,7 @@ export async function GET(request) {
 				.maybeSingle();
 
 			if (appSet?.value && Array.isArray(appSet.value)) {
-				return NextResponse.json(appSet.value);
+				return NextResponse.json(deduplicateTemplates(appSet.value));
 			}
 		} catch {
 			// fallback default
@@ -102,13 +138,14 @@ export async function POST(request) {
 		if (authError) return authError;
 
 		const body = await request.json();
-		const list = (Array.isArray(body) ? body : body.list || []).filter(
+		const rawList = (Array.isArray(body) ? body : body.list || []).filter(
 			(item) => item && String(item.isi_catatan || '').trim().length > 0
 		);
+		const list = deduplicateTemplates(rawList);
 
 		let syncedList = list.map((item, idx) => ({
 			...item,
-			kategori: item.kategori || 'Motivasi',
+			kategori: item.kategori || 'Motivasi & Pendampingan',
 			judul: String(item.judul || 'Catatan Pembinaan').trim(),
 			isi_catatan: String(item.isi_catatan || '').trim(),
 			urutan: item.urutan || idx + 1,
