@@ -181,4 +181,62 @@ describe('buildERaporMonitoringData', () => {
 		expect(res.kelas_list[0].needs_reprint).toBe(true);
 		expect(res.summary.kelas_needs_reprint).toBe(1);
 	});
+
+	it('mengaudit nilai di bawah KKTP, nilai ekstrem (<50 / 0), nilai seragam, dan statistik mapel', () => {
+		const siswa5 = [
+			{ id: 'S-1', nis: '101', nama_lengkap: 'Ali', kelas: 'VII.A', status: 'Aktif' },
+			{ id: 'S-2', nis: '102', nama_lengkap: 'Budi', kelas: 'VII.A', status: 'Aktif' },
+			{ id: 'S-3', nis: '103', nama_lengkap: 'Cici', kelas: 'VII.A', status: 'Aktif' },
+			{ id: 'S-4', nis: '104', nama_lengkap: 'Dodi', kelas: 'VII.A', status: 'Aktif' },
+			{ id: 'S-5', nis: '105', nama_lengkap: 'Eka', kelas: 'VII.A', status: 'Aktif' },
+		];
+
+		const res = buildERaporMonitoringData({
+			kelasList: [baseKelas[1]], // VII.A
+			siswaList: siswa5,
+			mapelList: [baseMapels[0], baseMapels[1]], // MTK, IPA
+			kbmRows: [baseKbm[0], baseKbm[1]],
+			usersList: baseUsers,
+			kktpList: [{ mapel_id: 'MP-MTK', tingkat_kelas: 'VII', nilai_kktp: 75 }],
+			nkRows: [
+				// MTK (KKTP 75): S-1=45 (ekstrem & <KKTP), S-2=70 (<KKTP), S-3..S-5=80
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-MTK', siswa_id: 'S-1', nilai_akhir: 45 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-MTK', siswa_id: 'S-2', nilai_akhir: 70 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-MTK', siswa_id: 'S-3', nilai_akhir: 80 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-MTK', siswa_id: 'S-4', nilai_akhir: 80 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-MTK', siswa_id: 'S-5', nilai_akhir: 80 },
+				// IPA (KKTP default VII = 70): semua 5 siswa nilai identik 85
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-IPA', siswa_id: 'S-1', nilai_akhir: 85 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-IPA', siswa_id: 'S-2', nilai_akhir: 85 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-IPA', siswa_id: 'S-3', nilai_akhir: 85 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-IPA', siswa_id: 'S-4', nilai_akhir: 85 },
+				{ kelas_id: 'KLS-7A', mapel_id: 'MP-IPA', siswa_id: 'S-5', nilai_akhir: 85 },
+			],
+			semester: 1,
+			tahunAjaran: '2026/2027',
+		});
+
+		expect(res.grade_audit.total_graded_entries).toBe(10);
+		expect(res.grade_audit.avg_school_score).toBe(78);
+		expect(res.grade_audit.below_kktp_count).toBe(2);
+		expect(res.grade_audit.extreme_score_count).toBe(1);
+		expect(res.grade_audit.uniform_class_count).toBe(1);
+
+		expect(res.grade_audit.below_kktp_items[0]).toMatchObject({
+			siswa_nama: 'Ali',
+			nis: '101',
+			mapel_nama: 'MTK',
+			nilai_akhir: 45,
+			kktp: 75,
+		});
+		expect(res.grade_audit.uniform_score_classes[0]).toMatchObject({
+			kelas_nama: 'VII.A',
+			mapel_nama: 'IPA',
+			uniform_score: 85,
+			total_graded: 5,
+		});
+		expect(res.kelas_list[0].avg_nilai_rapor).toBe(78);
+		expect(res.kelas_list[0].below_kktp_count).toBe(2);
+		expect(res.grade_audit.mapel_stats).toHaveLength(2);
+	});
 });

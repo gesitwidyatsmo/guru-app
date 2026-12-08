@@ -7,6 +7,8 @@ import * as XLSX from 'xlsx';
 import {
 	Activity,
 	AlertTriangle,
+	Award,
+	BarChart3,
 	BookOpen,
 	CheckCircle2,
 	ClipboardCheck,
@@ -25,6 +27,8 @@ import {
 	RefreshCw,
 	Search,
 	ShieldCheck,
+	TableProperties,
+	TrendingUp,
 	Unlock,
 	Users,
 	X,
@@ -92,6 +96,16 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 	const [guruSearch, setGuruSearch] = useState('');
 	const [guruStatusFilter, setGuruStatusFilter] = useState('ALL');
 
+	// Filter & State Tab 4: Audit & Nilai E-Rapor
+	const [nilaiSubTab, setNilaiSubTab] = useState('anomali'); // 'anomali' | 'statistik' | 'leger'
+	const [nilaiSearch, setNilaiSearch] = useState('');
+	const [nilaiTingkatFilter, setNilaiTingkatFilter] = useState('ALL');
+	const [nilaiFlagFilter, setNilaiFlagFilter] = useState('BELOW_KKTP'); // 'BELOW_KKTP' | 'EXTREME'
+	const [legerKelasId, setLegerKelasId] = useState('');
+	const [legerData, setLegerData] = useState(null);
+	const [loadingLeger, setLoadingLeger] = useState(false);
+	const [legerError, setLegerError] = useState('');
+
 	const showToast = useCallback((msg, type = 'success') => {
 		setToastMsg({ msg, type });
 		setTimeout(() => setToastMsg(null), 3500);
@@ -120,6 +134,39 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 	useEffect(() => {
 		fetchMonitoring();
 	}, [fetchMonitoring]);
+
+	useEffect(() => {
+		if (data?.kelas_list?.length > 0) {
+			setLegerKelasId((prev) =>
+				prev && data.kelas_list.some((k) => k.id === prev) ? prev : data.kelas_list[0].id
+			);
+		}
+	}, [data]);
+
+	const fetchLegerKelas = useCallback(async () => {
+		if (activeTab !== 'nilai' || nilaiSubTab !== 'leger' || !legerKelasId) return;
+		try {
+			setLoadingLeger(true);
+			setLegerError('');
+			const url = `/api/erapor/leger?kelas_id=${encodeURIComponent(
+				legerKelasId
+			)}&semester=${semester}&tahun_ajaran=${encodeURIComponent(tahunAjaran)}`;
+			const res = await fetch(url, { cache: 'no-store' });
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(json.error || 'Gagal memuat leger kelas.');
+			setLegerData(json);
+		} catch (err) {
+			console.error('Error fetch leger monitoring:', err);
+			setLegerError(err.message || 'Gagal memuat data leger kelas.');
+			setLegerData(null);
+		} finally {
+			setLoadingLeger(false);
+		}
+	}, [activeTab, nilaiSubTab, legerKelasId, semester, tahunAjaran]);
+
+	useEffect(() => {
+		fetchLegerKelas();
+	}, [fetchLegerKelas]);
 
 	const summary = useMemo(
 		() =>
@@ -355,9 +402,85 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 		XLSX.utils.book_append_sheet(wb, wsKelas, 'Ringkasan Kelas');
 		XLSX.utils.book_append_sheet(wb, wsGuru, 'Progres Guru');
 
+		const auditBelow = data?.grade_audit?.below_kktp_items || [];
+		if (auditBelow.length > 0) {
+			const auditSheetRows = auditBelow.map((it, idx) => ({
+				No: idx + 1,
+				Kelas: it.kelas_nama,
+				NIS: it.nis,
+				'Nama Siswa': it.siswa_nama,
+				'Mata Pelajaran': it.mapel_nama,
+				'Guru Pengampu': it.guru_nama,
+				'Nilai Akhir': it.nilai_akhir,
+				KKTP: it.kktp,
+				Selisih: it.nilai_akhir - it.kktp,
+			}));
+			XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(auditSheetRows), 'Audit Nilai < KKTP');
+		}
+
 		const safeTa = String(tahunAjaran || '').replace(/[^\w.-]+/g, '-');
 		XLSX.writeFile(wb, `Monitoring_ERapor_${safeTa}_Sem${semester}.xlsx`);
 		showToast('File Excel rekap monitoring berhasil diunduh.');
+	};
+
+	const gradeAudit = useMemo(
+		() =>
+			data?.grade_audit || {
+				total_graded_entries: 0,
+				avg_school_score: null,
+				below_kktp_count: 0,
+				extreme_score_count: 0,
+				uniform_class_count: 0,
+				below_kktp_items: [],
+				extreme_score_items: [],
+				uniform_score_classes: [],
+				mapel_stats: [],
+			},
+		[data]
+	);
+
+	const filteredAuditItems = useMemo(() => {
+		const source =
+			nilaiFlagFilter === 'EXTREME' ? gradeAudit.extreme_score_items : gradeAudit.below_kktp_items;
+		const q = nilaiSearch.trim().toLowerCase();
+		return (source || []).filter((it) => {
+			if (nilaiTingkatFilter !== 'ALL' && it.tingkat !== nilaiTingkatFilter) return false;
+			if (q) {
+				const matchSiswa = String(it.siswa_nama || '').toLowerCase().includes(q);
+				const matchNis = String(it.nis || '').toLowerCase().includes(q);
+				const matchKelas = String(it.kelas_nama || '').toLowerCase().includes(q);
+				const matchMapel = String(it.mapel_nama || '').toLowerCase().includes(q);
+				const matchGuru = String(it.guru_nama || '').toLowerCase().includes(q);
+				if (!matchSiswa && !matchNis && !matchKelas && !matchMapel && !matchGuru) return false;
+			}
+			return true;
+		});
+	}, [gradeAudit, nilaiFlagFilter, nilaiSearch, nilaiTingkatFilter]);
+
+	const handleExportLegerExcel = () => {
+		if (!legerData?.students?.length) return;
+		const mapels = legerData.mapel_list || [];
+		const rows = legerData.students.map((st, idx) => {
+			const row = {
+				No: idx + 1,
+				NIS: st.nis || '-',
+				'Nama Siswa': st.nama_lengkap,
+			};
+			mapels.forEach((m) => {
+				const val = st.nilai?.[m.id];
+				row[m.mapel || m.nama_resmi] = val !== undefined && val !== null ? val : '-';
+			});
+			row.Total = st.total_nilai;
+			row['Rata-Rata'] = st.rata_rata;
+			row.Peringkat = st.ranking;
+			return row;
+		});
+		const wb = XLSX.utils.book_new();
+		XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Leger Nilai');
+		const safeKelas = String(legerData.kelas?.nama_kelas || 'Kelas').replace(/[^\w.-]+/g, '-');
+		const safeTa = String(tahunAjaran || '').replace(/[^\w.-]+/g, '-');
+		XLSX.writeFile(wb, `Leger_ERapor_${safeKelas}_${safeTa}_Sem${semester}.xlsx`);
+		showToast(`Excel Leger Kelas ${legerData.kelas?.nama_kelas || ''} berhasil diunduh.`);
 	};
 
 	const handleExportMatrixJpgPerTingkat = async () => {
@@ -678,6 +801,22 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 					}`}>
 					<BookOpen className='w-4 h-4' />
 					<span>Per Guru Pengampu ({data?.guru_list?.length || 0})</span>
+				</button>
+				<button
+					type='button'
+					onClick={() => setActiveTab('nilai')}
+					className={`px-4 py-2 text-xs sm:text-sm font-black rounded-xl border-2 transition-all flex items-center gap-2 cursor-pointer ${
+						activeTab === 'nilai'
+							? 'bg-black text-yellow-300 border-black shadow-[2px_2px_0px_0px_#000]'
+							: 'bg-gray-50 text-black border-transparent hover:bg-gray-100'
+					}`}>
+					<TrendingUp className='w-4 h-4' />
+					<span>Audit &amp; Nilai E-Rapor</span>
+					{gradeAudit.below_kktp_count > 0 && (
+						<span className='px-1.5 py-0.5 text-[10px] font-black bg-rose-300 text-black border border-black rounded-md'>
+							{gradeAudit.below_kktp_count}
+						</span>
+					)}
 				</button>
 			</div>
 
@@ -1319,6 +1458,443 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 								)}
 							</tbody>
 						</table>
+					</div>
+				</div>
+			)}
+
+			{/* TAB 4: AUDIT & NILAI E-RAPOR */}
+			{activeTab === 'nilai' && (
+				<div className='space-y-4'>
+					{/* Ringkasan Audit Nilai */}
+					<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3'>
+						<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[3px_3px_0px_0px_#000]'>
+							<div className='text-[11px] font-black uppercase text-gray-600'>Rata-Rata Nilai Sekolah</div>
+							<div className='text-2xl font-black text-black mt-1'>
+								{gradeAudit.avg_school_score !== null ? gradeAudit.avg_school_score : '-'}
+							</div>
+							<div className='text-[11px] font-bold text-gray-600 mt-0.5'>
+								Dari {gradeAudit.total_graded_entries} nilai tersimpan
+							</div>
+						</div>
+						<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[3px_3px_0px_0px_#000]'>
+							<div className='text-[11px] font-black uppercase text-gray-600'>Nilai Di Bawah KKTP</div>
+							<div className='text-2xl font-black text-rose-700 mt-1'>
+								{gradeAudit.below_kktp_count}
+							</div>
+							<div className='text-[11px] font-bold text-gray-600 mt-0.5'>
+								Perlu perhatian / remedial sebelum cetak
+							</div>
+						</div>
+						<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[3px_3px_0px_0px_#000]'>
+							<div className='text-[11px] font-black uppercase text-gray-600'>Nilai Ekstrem (0 / &lt; 50)</div>
+							<div className='text-2xl font-black text-amber-700 mt-1'>
+								{gradeAudit.extreme_score_count}
+							</div>
+							<div className='text-[11px] font-bold text-gray-600 mt-0.5'>
+								Cek keaslian input nilai sangat rendah
+							</div>
+						</div>
+						<div className='bg-white border-2 border-black rounded-2xl p-4 shadow-[3px_3px_0px_0px_#000]'>
+							<div className='text-[11px] font-black uppercase text-gray-600'>Kelas Nilai Seragam</div>
+							<div className='text-2xl font-black text-indigo-700 mt-1'>
+								{gradeAudit.uniform_class_count}
+							</div>
+							<div className='text-[11px] font-bold text-gray-600 mt-0.5'>
+								Mapel-kelas dengan nilai semua siswa identik
+							</div>
+						</div>
+					</div>
+
+					{/* Sub-navigasi Tab 4 */}
+					<div className='bg-white border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] overflow-hidden'>
+						<div className='p-3 sm:p-4 border-b-2 border-black bg-gray-50 flex flex-wrap items-center justify-between gap-2'>
+							<div className='flex flex-wrap items-center gap-2'>
+								<button
+									type='button'
+									onClick={() => setNilaiSubTab('anomali')}
+									className={`px-3 py-1.5 text-xs font-black rounded-xl border-2 border-black flex items-center gap-1.5 cursor-pointer ${
+										nilaiSubTab === 'anomali'
+											? 'bg-yellow-300 text-black shadow-[2px_2px_0px_0px_#000]'
+											: 'bg-white text-gray-700 hover:bg-gray-100'
+									}`}>
+									<AlertTriangle className='w-3.5 h-3.5' />
+									<span>Radar Anomali &amp; KKTP</span>
+								</button>
+								<button
+									type='button'
+									onClick={() => setNilaiSubTab('statistik')}
+									className={`px-3 py-1.5 text-xs font-black rounded-xl border-2 border-black flex items-center gap-1.5 cursor-pointer ${
+										nilaiSubTab === 'statistik'
+											? 'bg-yellow-300 text-black shadow-[2px_2px_0px_0px_#000]'
+											: 'bg-white text-gray-700 hover:bg-gray-100'
+									}`}>
+									<BarChart3 className='w-3.5 h-3.5' />
+									<span>Statistik Mapel &amp; Kelas</span>
+								</button>
+								<button
+									type='button'
+									onClick={() => setNilaiSubTab('leger')}
+									className={`px-3 py-1.5 text-xs font-black rounded-xl border-2 border-black flex items-center gap-1.5 cursor-pointer ${
+										nilaiSubTab === 'leger'
+											? 'bg-yellow-300 text-black shadow-[2px_2px_0px_0px_#000]'
+											: 'bg-white text-gray-700 hover:bg-gray-100'
+									}`}>
+									<TableProperties className='w-3.5 h-3.5' />
+									<span>Leger Nilai E-Rapor</span>
+								</button>
+							</div>
+						</div>
+
+						{/* SUB-TAB 1: RADAR ANOMALI & KKTP */}
+						{nilaiSubTab === 'anomali' && (
+							<div>
+								{gradeAudit.uniform_score_classes?.length > 0 && (
+									<div className='p-4 bg-amber-50 border-b-2 border-black space-y-2'>
+										<div className='text-xs font-black text-amber-950 flex items-center gap-1.5'>
+											<AlertTriangle className='w-4 h-4 text-amber-700 shrink-0' />
+											<span>
+												Terdeteksi {gradeAudit.uniform_score_classes.length} Mapel-Kelas dengan Nilai Seluruh Siswa Identik (≥ 5 siswa):
+											</span>
+										</div>
+										<div className='flex flex-wrap gap-1.5'>
+											{gradeAudit.uniform_score_classes.map((u) => (
+												<span
+													key={`${u.kelas_id}__${u.mapel_id}`}
+													className='px-2.5 py-1 bg-amber-200 border border-black rounded-lg text-[11px] font-black text-black'>
+													{u.kelas_nama} • {u.mapel_nama} ({u.guru_nama}) — Semua Nilai: {u.uniform_score} ({u.total_graded} siswa)
+												</span>
+											))}
+										</div>
+									</div>
+								)}
+
+								<div className='p-4 border-b-2 border-black bg-white flex flex-wrap items-center justify-between gap-3'>
+									<div className='flex flex-wrap items-center gap-2.5 flex-1'>
+										<div className='relative flex-1 min-w-[200px] max-w-xs'>
+											<Search className='w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2' />
+											<input
+												type='text'
+												value={nilaiSearch}
+												onChange={(e) => setNilaiSearch(e.target.value)}
+												placeholder='Cari siswa, NIS, kelas, mapel, guru...'
+												className='w-full pl-9 pr-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold focus:outline-none'
+											/>
+										</div>
+										<select
+											value={nilaiFlagFilter}
+											onChange={(e) => setNilaiFlagFilter(e.target.value)}
+											className='px-2.5 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
+											<option value='BELOW_KKTP'>
+												Di Bawah KKTP ({gradeAudit.below_kktp_count})
+											</option>
+											<option value='EXTREME'>
+												Nilai Ekstrem 0 / &lt; 50 ({gradeAudit.extreme_score_count})
+											</option>
+										</select>
+										<select
+											value={nilaiTingkatFilter}
+											onChange={(e) => setNilaiTingkatFilter(e.target.value)}
+											className='px-2.5 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
+											<option value='ALL'>Semua Tingkat</option>
+											<option value='VII'>Kelas VII</option>
+											<option value='VIII'>Kelas VIII</option>
+											<option value='IX'>Kelas IX</option>
+										</select>
+									</div>
+									<span className='text-xs font-black text-gray-600'>
+										Menampilkan {filteredAuditItems.length} temuan
+									</span>
+								</div>
+
+								<div className='overflow-x-auto max-h-[520px]'>
+									<table className='w-full text-left border-collapse min-w-[780px]'>
+										<thead className='sticky top-0 z-10'>
+											<tr className='bg-yellow-100 border-b-2 border-black text-[11px] font-black uppercase'>
+												<th className='p-3 border-r border-black/20'>Kelas</th>
+												<th className='p-3 border-r border-black/20'>Siswa (NIS)</th>
+												<th className='p-3 border-r border-black/20'>Mata Pelajaran</th>
+												<th className='p-3 border-r border-black/20'>Guru Pengampu</th>
+												<th className='p-3 border-r border-black/20 text-center'>Nilai Akhir</th>
+												<th className='p-3 border-r border-black/20 text-center'>KKTP</th>
+												<th className='p-3 text-center'>Status</th>
+											</tr>
+										</thead>
+										<tbody className='divide-y divide-gray-200 text-xs'>
+											{filteredAuditItems.length === 0 ? (
+												<tr>
+													<td colSpan={7} className='p-8 text-center text-gray-500 font-bold'>
+														{gradeAudit.total_graded_entries === 0
+															? 'Belum ada nilai E-Rapor yang tersimpan pada periode ini.'
+															: 'Tidak ada temuan nilai bermasalah untuk filter saat ini.'}
+													</td>
+												</tr>
+											) : (
+												filteredAuditItems.slice(0, 300).map((it, idx) => (
+													<tr key={`${it.kelas_id}_${it.mapel_id}_${it.siswa_id}_${idx}`} className='hover:bg-rose-50/40'>
+														<td className='p-3 border-r border-gray-200 font-black'>{it.kelas_nama}</td>
+														<td className='p-3 border-r border-gray-200'>
+															<div className='font-bold text-black'>{it.siswa_nama}</div>
+															<div className='text-[10px] text-gray-500'>NIS: {it.nis}</div>
+														</td>
+														<td className='p-3 border-r border-gray-200 font-bold'>{it.mapel_nama}</td>
+														<td className='p-3 border-r border-gray-200 text-gray-700 font-semibold'>{it.guru_nama}</td>
+														<td className='p-3 border-r border-gray-200 text-center font-black text-rose-700'>
+															{it.nilai_akhir}
+														</td>
+														<td className='p-3 border-r border-gray-200 text-center font-bold'>{it.kktp}</td>
+														<td className='p-3 text-center'>
+															<span
+																className={`px-2 py-0.5 rounded border border-black text-[10px] font-black ${
+																	it.nilai_akhir === 0 || it.nilai_akhir < 50
+																		? 'bg-rose-300 text-rose-950'
+																		: 'bg-amber-200 text-amber-950'
+																}`}>
+																{it.jenis ? it.jenis : `-${it.kktp - it.nilai_akhir} dr KKTP`}
+															</span>
+														</td>
+													</tr>
+												))
+											)}
+										</tbody>
+									</table>
+								</div>
+								{filteredAuditItems.length > 300 && (
+									<div className='px-4 py-2 bg-gray-50 border-t border-gray-200 text-[11px] font-bold text-gray-600'>
+										Menampilkan 300 baris pertama dari {filteredAuditItems.length} temuan. Gunakan Export Excel untuk daftar lengkap.
+									</div>
+								)}
+							</div>
+						)}
+
+						{/* SUB-TAB 2: STATISTIK MAPEL & KELAS */}
+						{nilaiSubTab === 'statistik' && (
+							<div className='p-4 sm:p-5 space-y-6'>
+								<div>
+									<h3 className='text-sm font-black uppercase text-black mb-2'>
+										Statistik Nilai E-Rapor per Mata Pelajaran
+									</h3>
+									<div className='border-2 border-black rounded-xl overflow-x-auto'>
+										<table className='w-full text-left border-collapse text-xs min-w-[680px]'>
+											<thead>
+												<tr className='bg-yellow-100 border-b-2 border-black text-[11px] font-black uppercase'>
+													<th className='p-2.5 border-r border-black/20'>Mata Pelajaran</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Nilai Masuk</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Rata-Rata</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Min – Max</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>&lt; KKTP</th>
+													<th className='p-2.5 text-center'>% Tuntas</th>
+												</tr>
+											</thead>
+											<tbody className='divide-y divide-gray-200'>
+												{(gradeAudit.mapel_stats || []).length === 0 ? (
+													<tr>
+														<td colSpan={6} className='p-6 text-center text-gray-500 font-bold'>
+															Belum ada nilai kuantitatif yang tersimpan.
+														</td>
+													</tr>
+												) : (
+													gradeAudit.mapel_stats.map((ms) => (
+														<tr key={ms.mapel_id} className='hover:bg-gray-50'>
+															<td className='p-2.5 border-r border-gray-200 font-bold'>
+																<div>{ms.mapel_nama}</div>
+																{ms.mapel_resmi && ms.mapel_resmi !== ms.mapel_nama && (
+																	<div className='text-[10px] text-gray-500'>{ms.mapel_resmi}</div>
+																)}
+															</td>
+															<td className='p-2.5 border-r border-gray-200 text-center font-black'>{ms.total_graded}</td>
+															<td className='p-2.5 border-r border-gray-200 text-center font-black text-blue-800'>
+																{ms.avg_score ?? '-'}
+															</td>
+															<td className='p-2.5 border-r border-gray-200 text-center font-bold'>
+																{ms.min_score !== null ? `${ms.min_score} – ${ms.max_score}` : '-'}
+															</td>
+															<td className='p-2.5 border-r border-gray-200 text-center'>
+																<span
+																	className={`px-2 py-0.5 rounded border border-black font-black ${
+																		ms.below_kktp_count > 0 ? 'bg-rose-200' : 'bg-emerald-200'
+																	}`}>
+																	{ms.below_kktp_count}
+																</span>
+															</td>
+															<td className='p-2.5 text-center font-black'>{ms.tuntas_persen}%</td>
+														</tr>
+													))
+												)}
+											</tbody>
+										</table>
+									</div>
+								</div>
+
+								<div>
+									<h3 className='text-sm font-black uppercase text-black mb-2'>
+										Ringkasan Rata-Rata Nilai Rapor per Rombel
+									</h3>
+									<div className='border-2 border-black rounded-xl overflow-x-auto'>
+										<table className='w-full text-left border-collapse text-xs min-w-[680px]'>
+											<thead>
+												<tr className='bg-yellow-100 border-b-2 border-black text-[11px] font-black uppercase'>
+													<th className='p-2.5 border-r border-black/20'>Kelas</th>
+													<th className='p-2.5 border-r border-black/20'>Wali Kelas</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Nilai Tersimpan</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Rata-Rata</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>&lt; KKTP</th>
+													<th className='p-2.5 border-r border-black/20 text-center'>Ekstrem</th>
+													<th className='p-2.5 text-center'>Aksi</th>
+												</tr>
+											</thead>
+											<tbody className='divide-y divide-gray-200'>
+												{(data?.kelas_list || []).map((k) => (
+													<tr key={k.id} className='hover:bg-gray-50'>
+														<td className='p-2.5 border-r border-gray-200 font-black'>{k.nama_kelas}</td>
+														<td className='p-2.5 border-r border-gray-200 font-semibold text-gray-700'>{k.wali_nama}</td>
+														<td className='p-2.5 border-r border-gray-200 text-center font-bold'>
+															{k.graded_entries_count || 0}
+														</td>
+														<td className='p-2.5 border-r border-gray-200 text-center font-black text-blue-800'>
+															{k.avg_nilai_rapor !== null && k.avg_nilai_rapor !== undefined ? k.avg_nilai_rapor : '-'}
+														</td>
+														<td className='p-2.5 border-r border-gray-200 text-center'>
+															<span
+																className={`px-2 py-0.5 rounded border border-black font-black ${
+																	(k.below_kktp_count || 0) > 0 ? 'bg-rose-200' : 'bg-emerald-200'
+																}`}>
+																{k.below_kktp_count || 0}
+															</span>
+														</td>
+														<td className='p-2.5 border-r border-gray-200 text-center font-bold'>
+															{k.extreme_score_count || 0}
+														</td>
+														<td className='p-2.5 text-center'>
+															<button
+																type='button'
+																onClick={() => {
+																	setLegerKelasId(k.id);
+																	setNilaiSubTab('leger');
+																}}
+																className='px-2.5 py-1 bg-indigo-200 hover:bg-indigo-300 text-black font-black text-[11px] rounded-lg border-2 border-black shadow-[1px_1px_0px_0px_#000] cursor-pointer'>
+																Buka Leger
+															</button>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</div>
+								</div>
+							</div>
+						)}
+
+						{/* SUB-TAB 3: LEGER NILAI E-RAPOR PER KELAS */}
+						{nilaiSubTab === 'leger' && (
+							<div>
+								<div className='p-4 border-b-2 border-black bg-white flex flex-wrap items-center justify-between gap-3'>
+									<div className='flex flex-wrap items-center gap-2.5'>
+										<span className='text-xs font-black uppercase text-gray-700'>Pilih Rombel:</span>
+										<select
+											value={legerKelasId}
+											onChange={(e) => setLegerKelasId(e.target.value)}
+											className='px-3 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-black cursor-pointer'>
+											{(data?.kelas_list || []).map((k) => (
+												<option key={k.id} value={k.id}>
+													{k.nama_kelas} ({k.wali_nama})
+												</option>
+											))}
+										</select>
+										{legerData?.kelas?.wali_nama && (
+											<span className='text-xs font-bold text-gray-600'>
+												Wali: <strong className='text-black'>{legerData.kelas.wali_nama}</strong>
+											</span>
+										)}
+									</div>
+									<button
+										type='button'
+										onClick={handleExportLegerExcel}
+										disabled={!legerData?.students?.length}
+										className='px-3 py-1.5 bg-emerald-300 hover:bg-emerald-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
+										<Download className='w-3.5 h-3.5' />
+										<span>Export Excel Leger</span>
+									</button>
+								</div>
+
+								{loadingLeger ? (
+									<div className='p-10'>
+										<Loader />
+									</div>
+								) : legerError ? (
+									<div className='p-6 text-center text-rose-700 text-xs font-bold'>{legerError}</div>
+								) : !legerData?.students?.length ? (
+									<div className='p-8 text-center text-gray-500 text-xs font-bold'>
+										Belum ada data siswa/nilai leger untuk kelas ini.
+									</div>
+								) : (
+									<div className='overflow-x-auto'>
+										<table className='w-full text-left border-collapse text-xs'>
+											<thead>
+												<tr className='bg-yellow-100 border-b-2 border-black text-[10px] font-black uppercase'>
+													<th className='p-2.5 border-r border-black/20 text-center'>No</th>
+													<th className='p-2.5 sticky left-0 z-10 bg-yellow-100 border-r-2 border-black min-w-[180px]'>
+														Nama Siswa
+													</th>
+													{(legerData.mapel_list || []).map((m) => (
+														<th key={m.id} className='p-2 border-r border-black/20 text-center min-w-[68px]'>
+															<div>{m.mapel}</div>
+															<div className='text-[9px] font-bold text-gray-600'>KKTP {m.kktp}</div>
+														</th>
+													))}
+													<th className='p-2.5 border-r border-black/20 text-center bg-sky-100'>Total</th>
+													<th className='p-2.5 border-r border-black/20 text-center bg-sky-100'>Rata²</th>
+													<th className='p-2.5 text-center bg-amber-200'>Rank</th>
+												</tr>
+											</thead>
+											<tbody className='divide-y divide-gray-200'>
+												{legerData.students.map((st, idx) => (
+													<tr key={st.siswa_id} className='hover:bg-indigo-50/40'>
+														<td className='p-2 border-r border-gray-200 text-center font-bold'>{idx + 1}</td>
+														<td className='p-2 sticky left-0 z-10 bg-white border-r-2 border-black'>
+															<div className='font-bold text-black'>{st.nama_lengkap}</div>
+															<div className='text-[10px] text-gray-500'>NIS: {st.nis || '-'}</div>
+														</td>
+														{(legerData.mapel_list || []).map((m) => {
+															const val = st.nilai?.[m.id];
+															const hasVal = val !== undefined && val !== null;
+															const isBelow = hasVal && val < m.kktp;
+															return (
+																<td
+																	key={m.id}
+																	className={`p-2 border-r border-gray-200 text-center font-black ${
+																		isBelow
+																			? 'bg-rose-200 text-rose-950'
+																			: hasVal
+																			? 'text-black'
+																			: 'text-gray-400'
+																	}`}>
+																	{hasVal ? val : '-'}
+																</td>
+															);
+														})}
+														<td className='p-2 border-r border-gray-200 text-center font-black bg-sky-50'>
+															{st.total_nilai}
+														</td>
+														<td className='p-2 border-r border-gray-200 text-center font-black bg-sky-50'>
+															{st.rata_rata}
+														</td>
+														<td className='p-2 text-center font-black bg-amber-50'>
+															{st.ranking !== '-' && st.ranking <= 3 ? (
+																<span className='inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-yellow-300 border border-black rounded text-[10px]'>
+																	<Award className='w-3 h-3' />#{st.ranking}
+																</span>
+															) : (
+																st.ranking
+															)}
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</div>
+								)}
+							</div>
+						)}
 					</div>
 				</div>
 			)}

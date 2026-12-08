@@ -5,6 +5,7 @@ import {
 	isMatchingEkskulMapel,
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
+import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
 import { extractTingkat } from '@/utils/erapor';
 
 function naturalSortKelas(a, b) {
@@ -60,6 +61,7 @@ export function buildERaporMonitoringData({
 	absenRows = [],
 	ekskulRows = [],
 	masterEkskulList = [],
+	kktpList = [],
 	plenoRows = [],
 	lockStatusMap = {},
 	printStatusMap = {},
@@ -115,9 +117,10 @@ export function buildERaporMonitoringData({
 	// Sort classes naturally
 	const sortedKelas = (kelasList || []).slice().sort(naturalSortKelas);
 
-	// Group active students by kelas nama and track global siswa_id -> kelas_id
+	// Group active students by kelas nama and track global siswa_id -> kelas_id + info
 	const activeSiswaIdsByKelasId = new Map();
 	const siswaIdToKelasId = new Map();
+	const siswaInfoById = new Map();
 	const kelasByNama = new Map();
 
 	sortedKelas.forEach((k) => {
@@ -135,6 +138,11 @@ export function buildERaporMonitoringData({
 		const sId = String(s.id);
 		activeSiswaIdsByKelasId.get(kId)?.add(sId);
 		siswaIdToKelasId.set(sId, kId);
+		siswaInfoById.set(sId, {
+			id: sId,
+			nis: s.nis || '-',
+			nama_lengkap: s.nama_lengkap || sId,
+		});
 	});
 
 	// Map KBM & Jadwal per kelas_nama & mapel (prioritaskan guru_kbm lalu jadwal)
@@ -185,6 +193,7 @@ export function buildERaporMonitoringData({
 
 	// Aggregate Nilai Kuantitatif & Kualitatif per `${kelas_id}__${mapel_id}`
 	const nkSetByPair = new Map();
+	const nkScoresByPair = new Map(); // pairKey -> Map<siswaId, number>
 	const nkUpdatedByPair = new Map();
 	const latestDataByKelas = new Map();
 	const mapelsWithGradesByKelas = new Map();
@@ -206,6 +215,12 @@ export function buildERaporMonitoringData({
 		const pairKey = `${kId}__${mId}`;
 		if (!nkSetByPair.has(pairKey)) nkSetByPair.set(pairKey, new Set());
 		nkSetByPair.get(pairKey).add(sId);
+
+		const numVal = Number(r.nilai_akhir);
+		if (Number.isFinite(numVal)) {
+			if (!nkScoresByPair.has(pairKey)) nkScoresByPair.set(pairKey, new Map());
+			nkScoresByPair.get(pairKey).set(sId, numVal);
+		}
 
 		if (!mapelsWithGradesByKelas.has(kId)) mapelsWithGradesByKelas.set(kId, new Set());
 		mapelsWithGradesByKelas.get(kId).add(mId);
@@ -393,10 +408,19 @@ export function buildERaporMonitoringData({
 	let ekskulSelesaiKelas = 0;
 	let plenoSelesaiKelas = 0;
 
+	const kktpMap = buildKktpLookup(kktpList || []);
+	const belowKktpItems = [];
+	const extremeScoreItems = [];
+	const uniformScoreClasses = [];
+	const mapelScoreAggMap = new Map();
+	let schoolScoreSum = 0;
+	let schoolScoreCount = 0;
+
 	const kelasResults = sortedKelas.map((k) => {
 		const kId = String(k.id);
 		const totalSiswa = activeSiswaIdsByKelasId.get(kId)?.size || 0;
 		totalSiswaAktif += totalSiswa;
+		const tingkatRoman = getTingkatRoman(k.nama_kelas);
 
 		const waliNama =
 			(k.id_wali_kelas && userMap.get(String(k.id_wali_kelas))) ||
@@ -418,6 +442,10 @@ export function buildERaporMonitoringData({
 		let kualSelesai = 0;
 		let kualParsial = 0;
 		let kualBelum = 0;
+		let kelasScoreSum = 0;
+		let kelasScoreCount = 0;
+		let kelasBelowKktp = 0;
+		let kelasExtremeCount = 0;
 
 		const mapelDetails = activeMapels.map((m) => {
 			const mId = String(m.id);
@@ -453,15 +481,113 @@ export function buildERaporMonitoringData({
 			totalMapelKelas += 1;
 
 			const teacher = teacherByKelasMapel.get(pairKey) || null;
+			const guruNama = teacher?.guru_nama || 'Belum Ditugaskan';
 			const kuanUpdatedAt = nkUpdatedByPair.get(pairKey) || null;
 			const kualUpdatedAt = nklUpdatedByPair.get(pairKey) || null;
+
+			// Audit Nilai Kuantitatif (KKTP, rata-rata, nilai ekstrem, nilai seragam)
+			const kktp = resolveTaskKkm({
+				kelas: k.nama_kelas,
+				mapel: m.mapel,
+				mapelId: m.id,
+				kktpMap,
+			});
+			const pairScoresMap = nkScoresByPair.get(pairKey);
+			let pairSum = 0;
+			let pairCount = 0;
+			let pairBelowKktp = 0;
+			const distinctScores = new Set();
+
+			if (!mapelScoreAggMap.has(mId)) {
+				mapelScoreAggMap.set(mId, {
+					mapel_id: mId,
+					mapel_nama: m.mapel || m.nama_resmi || mId,
+					mapel_resmi: m.nama_resmi || m.mapel || mId,
+					total_graded: 0,
+					sum: 0,
+					min_score: null,
+					max_score: null,
+					below_kktp_count: 0,
+				});
+			}
+			const mAgg = mapelScoreAggMap.get(mId);
+
+			if (pairScoresMap && pairScoresMap.size > 0) {
+				pairScoresMap.forEach((nilai, sId) => {
+					pairSum += nilai;
+					pairCount += 1;
+					kelasScoreSum += nilai;
+					kelasScoreCount += 1;
+					schoolScoreSum += nilai;
+					schoolScoreCount += 1;
+					distinctScores.add(nilai);
+
+					mAgg.total_graded += 1;
+					mAgg.sum += nilai;
+					mAgg.min_score = mAgg.min_score === null ? nilai : Math.min(mAgg.min_score, nilai);
+					mAgg.max_score = mAgg.max_score === null ? nilai : Math.max(mAgg.max_score, nilai);
+
+					const sInfo = siswaInfoById.get(sId) || { id: sId, nis: '-', nama_lengkap: sId };
+					const mapelLabel = m.mapel || m.nama_resmi || mId;
+
+					if (nilai < kktp) {
+						pairBelowKktp += 1;
+						kelasBelowKktp += 1;
+						mAgg.below_kktp_count += 1;
+						belowKktpItems.push({
+							siswa_id: sId,
+							siswa_nama: sInfo.nama_lengkap,
+							nis: sInfo.nis,
+							kelas_id: kId,
+							kelas_nama: k.nama_kelas,
+							tingkat: tingkatRoman,
+							mapel_id: mId,
+							mapel_nama: mapelLabel,
+							guru_nama: guruNama,
+							nilai_akhir: nilai,
+							kktp,
+						});
+					}
+
+					if (nilai === 0 || nilai < 50) {
+						kelasExtremeCount += 1;
+						extremeScoreItems.push({
+							siswa_id: sId,
+							siswa_nama: sInfo.nama_lengkap,
+							nis: sInfo.nis,
+							kelas_id: kId,
+							kelas_nama: k.nama_kelas,
+							tingkat: tingkatRoman,
+							mapel_id: mId,
+							mapel_nama: mapelLabel,
+							guru_nama: guruNama,
+							nilai_akhir: nilai,
+							kktp,
+							jenis: nilai === 0 ? 'Nilai 0' : 'Nilai < 50',
+						});
+					}
+				});
+
+				if (pairCount >= 5 && distinctScores.size === 1) {
+					uniformScoreClasses.push({
+						kelas_id: kId,
+						kelas_nama: k.nama_kelas,
+						tingkat: tingkatRoman,
+						mapel_id: mId,
+						mapel_nama: m.mapel || m.nama_resmi || mId,
+						guru_nama: guruNama,
+						total_graded: pairCount,
+						uniform_score: Array.from(distinctScores)[0],
+					});
+				}
+			}
 
 			const detailObj = {
 				mapel_id: mId,
 				mapel_nama: m.mapel || m.nama_resmi || mId,
 				mapel_resmi: m.nama_resmi || m.mapel || mId,
 				guru_id: teacher?.guru_id || null,
-				guru_nama: teacher?.guru_nama || 'Belum Ditugaskan',
+				guru_nama: guruNama,
 				total_siswa: totalSiswa,
 				kuan_count: kuanCount,
 				kuan_status: kuanStatus,
@@ -469,6 +595,9 @@ export function buildERaporMonitoringData({
 				kual_count: kualCount,
 				kual_status: kualStatus,
 				kual_updated_at: kualUpdatedAt,
+				kktp,
+				avg_score: pairCount > 0 ? parseFloat((pairSum / pairCount).toFixed(2)) : null,
+				below_kktp_count: pairBelowKktp,
 			};
 
 			matrixCells[pairKey] = {
@@ -662,6 +791,10 @@ export function buildERaporMonitoringData({
 			latest_data_updated_at: latestDataUpdatedAt,
 			needs_reprint: needsReprint,
 			is_siap_cetak: isSiapCetak,
+			avg_nilai_rapor: kelasScoreCount > 0 ? parseFloat((kelasScoreSum / kelasScoreCount).toFixed(2)) : null,
+			graded_entries_count: kelasScoreCount,
+			below_kktp_count: kelasBelowKktp,
+			extreme_score_count: kelasExtremeCount,
 			mapel_details: mapelDetails,
 		};
 	});
@@ -682,6 +815,42 @@ export function buildERaporMonitoringData({
 		if (bPending !== aPending) return bPending - aPending;
 		return String(a.guru_nama || '').localeCompare(String(b.guru_nama || ''), 'id');
 	});
+
+	const mapelStats = intraMapels
+		.filter((m) => mapelScoreAggMap.has(String(m.id)))
+		.map((m) => {
+			const agg = mapelScoreAggMap.get(String(m.id));
+			const avg = agg.total_graded > 0 ? parseFloat((agg.sum / agg.total_graded).toFixed(2)) : null;
+			const tuntasCount = Math.max(0, agg.total_graded - agg.below_kktp_count);
+			const tuntasPersen =
+				agg.total_graded > 0 ? Math.round((tuntasCount / agg.total_graded) * 100) : 0;
+			return {
+				mapel_id: agg.mapel_id,
+				mapel_nama: agg.mapel_nama,
+				mapel_resmi: agg.mapel_resmi,
+				total_graded: agg.total_graded,
+				avg_score: avg,
+				min_score: agg.min_score,
+				max_score: agg.max_score,
+				below_kktp_count: agg.below_kktp_count,
+				tuntas_persen: tuntasPersen,
+			};
+		});
+
+	belowKktpItems.sort((a, b) => {
+		const kc = naturalSortKelas({ nama_kelas: a.kelas_nama }, { nama_kelas: b.kelas_nama });
+		if (kc !== 0) return kc;
+		if (a.nilai_akhir !== b.nilai_akhir) return a.nilai_akhir - b.nilai_akhir;
+		return String(a.siswa_nama).localeCompare(String(b.siswa_nama), 'id');
+	});
+
+	extremeScoreItems.sort((a, b) => {
+		if (a.nilai_akhir !== b.nilai_akhir) return a.nilai_akhir - b.nilai_akhir;
+		return naturalSortKelas({ nama_kelas: a.kelas_nama }, { nama_kelas: b.kelas_nama });
+	});
+
+	const avgSchoolScore =
+		schoolScoreCount > 0 ? parseFloat((schoolScoreSum / schoolScoreCount).toFixed(2)) : null;
 
 	return {
 		tahun_ajaran: tahunAjaran,
@@ -711,6 +880,10 @@ export function buildERaporMonitoringData({
 			pleno_selesai_kelas: plenoSelesaiKelas,
 			is_locked_global: Boolean(isLockedGlobal),
 			locked_at_global: lockedAtGlobal || null,
+			avg_school_score: avgSchoolScore,
+			below_kktp_count: belowKktpItems.length,
+			extreme_score_count: extremeScoreItems.length,
+			uniform_class_count: uniformScoreClasses.length,
 		},
 		kelas_list: kelasResults,
 		matrix: {
@@ -721,5 +894,16 @@ export function buildERaporMonitoringData({
 			wali_cells: waliMatrixCells,
 		},
 		guru_list: guruList,
+		grade_audit: {
+			total_graded_entries: schoolScoreCount,
+			avg_school_score: avgSchoolScore,
+			below_kktp_count: belowKktpItems.length,
+			extreme_score_count: extremeScoreItems.length,
+			uniform_class_count: uniformScoreClasses.length,
+			below_kktp_items: belowKktpItems,
+			extreme_score_items: extremeScoreItems,
+			uniform_score_classes: uniformScoreClasses,
+			mapel_stats: mapelStats,
+		},
 	};
 }

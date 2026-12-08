@@ -35,6 +35,7 @@ export async function GET(request) {
 			absenRes,
 			ekskulRes,
 			masterEkskulRes,
+			kktpRes,
 			plenoRes,
 			statusKelasRes,
 			pengaturanRes,
@@ -43,7 +44,7 @@ export async function GET(request) {
 			supabase.from('kelas').select('id, nama_kelas, id_wali_kelas, wali_kelas'),
 			isArchiveYear
 				? Promise.resolve({ data: [] })
-				: supabase.from('siswa').select('id, kelas, status').eq('status', 'Aktif'),
+				: supabase.from('siswa').select('id, nis, nama_lengkap, kelas, status').eq('status', 'Aktif'),
 			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok, urutan'),
 			supabase.from('users').select('id_user, nama_lengkap, role'),
 			fetchPeriodKbmAndJadwal(supabase, {
@@ -75,6 +76,11 @@ export async function GET(request) {
 				.from('master_ekstrakurikuler')
 				.select('id, nama_ekskul, kategori, is_aktif, urutan')
 				.order('urutan', { ascending: true }),
+			supabase
+				.from('kurikulum_kktp')
+				.select('mapel_id, tingkat_kelas, nilai_kktp, mapel:mapel_id(id, mapel)')
+				.eq('tahun_ajar_id', tahunAjaran)
+				.eq('semester', semester),
 			semester === 2
 				? supabase
 						.from('rapor_pleno_kenaikan')
@@ -125,6 +131,18 @@ export async function GET(request) {
 				});
 			});
 			siswaList = Array.from(reconstructed.values());
+			if (siswaList.length > 0) {
+				const uniqueSids = [...new Set(siswaList.map((s) => s.id))];
+				const { data: archiveSiswaInfo } = await supabase
+					.from('siswa')
+					.select('id, nis, nama_lengkap')
+					.in('id', uniqueSids);
+				const infoMap = new Map((archiveSiswaInfo || []).map((s) => [String(s.id), s]));
+				siswaList = siswaList.map((s) => {
+					const info = infoMap.get(String(s.id));
+					return info ? { ...s, nis: info.nis || '-', nama_lengkap: info.nama_lengkap || s.id } : s;
+				});
+			}
 		}
 
 		// Parse app_settings fallback maps
@@ -206,6 +224,7 @@ export async function GET(request) {
 			absenRows,
 			ekskulRows,
 			masterEkskulList,
+			kktpList: kktpRes && !kktpRes.error && Array.isArray(kktpRes.data) ? kktpRes.data : [],
 			plenoRows,
 			lockStatusMap,
 			printStatusMap,
