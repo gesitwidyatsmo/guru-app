@@ -28,6 +28,7 @@ import {
 	EyeOff,
 	Lock,
 	Trash2,
+	X,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { useAcademic } from '@/context/AcademicContext';
@@ -164,6 +165,7 @@ export default function RekapNilaiPage() {
 	const [searchQuery, setSearchQuery] = useState('');
 	const [expandedIncompleteKey, setExpandedIncompleteKey] = useState('');
 	const [showTaskDetails, setShowTaskDetails] = useState(false);
+	const [dismissedDiffNote, setDismissedDiffNote] = useState(false);
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
 	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
 	const isBusy = saving || clearingRapor || deletingStudentId !== null;
@@ -327,6 +329,7 @@ export default function RekapNilaiPage() {
 				setTugasList(json.tugas_list || []);
 				setNilaiList(json.nilai_list || []);
 				setCustomConverts({});
+				setDismissedDiffNote(false);
 				setLockStatus({
 					isLocked: Boolean(json.is_locked),
 					isGlobal: Boolean(json.is_locked_global),
@@ -1519,9 +1522,17 @@ export default function RekapNilaiPage() {
 											{savedRaporCount}/{studentGrades.length} Tersimpan
 										</span>
 										{diffCount > 0 && (
-											<span className='px-2 py-0.5 bg-amber-100 border border-amber-400 text-amber-900 rounded-md text-[10px] font-black'>
-												{diffCount} Perlu Disinkron Ulang
-											</span>
+											<button
+												type='button'
+												onClick={() => setDismissedDiffNote((prev) => !prev)}
+												className='px-2 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-900 rounded-md text-[10px] font-black cursor-pointer transition-colors'
+												title={
+													dismissedDiffNote
+														? 'Klik untuk menampilkan catatan penjelasan'
+														: 'Klik untuk menyembunyikan catatan penjelasan'
+												}>
+												{diffCount} Berbeda dengan Rekap
+											</button>
 										)}
 										{hasTaskSubRow && (
 											<span className='px-2 py-0.5 bg-white border border-black rounded-md text-[10px] font-bold text-gray-700'>
@@ -1609,6 +1620,34 @@ export default function RekapNilaiPage() {
 										</button>
 									</div>
 								</div>
+
+								{diffCount > 0 && !dismissedDiffNote && (
+									<div
+										role='status'
+										className='px-4 py-2.5 bg-amber-50 border-b-2 border-black flex items-start justify-between gap-3 text-[11px] text-amber-950 leading-relaxed'>
+										<div className='flex items-start gap-2'>
+											<Info className='w-4 h-4 shrink-0 text-amber-700 mt-0.5' />
+											<p>
+												<strong className='font-black'>Catatan:</strong> Ada{' '}
+												<strong>{diffCount} siswa</strong> yang nilai{' '}
+												<strong>Tersimpan</strong>-nya berbeda dengan hitungan{' '}
+												<strong>Nilai Rapor</strong> (bisa karena diubah langsung di menu{' '}
+												<em>Nilai Kuantitatif</em>, atau ada pembaruan nilai/konversi di rekap).{' '}
+												<strong>Biarkan saja</strong> jika nilai Tersimpan memang yang dipakai di
+												rapor, atau klik <strong>Terapkan ke Nilai Rapor</strong> untuk menimpanya
+												dengan hitungan terbaru.
+											</p>
+										</div>
+										<button
+											type='button'
+											onClick={() => setDismissedDiffNote(true)}
+											className='p-1 rounded-lg hover:bg-amber-200/80 text-amber-900 transition-colors cursor-pointer shrink-0'
+											title='Tutup catatan ini'
+											aria-label='Tutup catatan perbedaan nilai'>
+											<X className='w-3.5 h-3.5' />
+										</button>
+									</div>
+								)}
 
 								<div className='overflow-x-auto'>
 									<table
@@ -1931,8 +1970,10 @@ export default function RekapNilaiPage() {
 																		)}
 																	</div>
 																	{isDiffFromSaved && (
-																		<span className='text-[9px] text-amber-700 font-bold'>
-																			(Perlu disinkron ulang)
+																		<span
+																			className='text-[9px] text-amber-700 font-bold cursor-help'
+																			title={`Nilai tersimpan di Rapor (${s.rapor_nilai_kuantitatif}) berbeda dengan hitungan Rekap saat ini (${Math.round(finalToUse)}). Abaikan jika memang diubah langsung di menu Nilai Kuantitatif, atau klik 'Terapkan ke Nilai Rapor' untuk menyamakan.`}>
+																			(Beda dgn hitungan rekap)
 																		</span>
 																	)}
 																</div>
