@@ -9,9 +9,9 @@ describe('buildERaporMonitoringData', () => {
 	];
 
 	const baseKelas = [
+		{ id: 'KLS-9A', nama_kelas: 'IX.A', id_wali_kelas: 'U-WALI2', wali_kelas: 'Siti Wali' },
 		{ id: 'KLS-7A', nama_kelas: 'VII.A', id_wali_kelas: 'U-WALI1', wali_kelas: 'Budi Wali' },
 		{ id: 'KLS-8A', nama_kelas: 'VIII.A', id_wali_kelas: 'U-WALI2', wali_kelas: 'Siti Wali' },
-		{ id: 'KLS-9A', nama_kelas: 'IX.A', id_wali_kelas: 'U-WALI2', wali_kelas: 'Siti Wali' },
 	];
 
 	const baseSiswa = [
@@ -94,6 +94,9 @@ describe('buildERaporMonitoringData', () => {
 
 		// Ekskul MP-ASW dan MP-KHOT tidak masuk total mapel intrakurikuler
 		expect(res.matrix.mapels.map((m) => m.id)).toEqual(['MP-MTK', 'MP-IPA']);
+		// Urutan kelas wajib VII -> VIII -> IX meskipun input IX.A lebih dulu
+		expect(res.kelas_list.map((k) => k.nama_kelas)).toEqual(['VII.A', 'VIII.A', 'IX.A']);
+		expect(res.matrix.kelas.map((k) => k.nama_kelas)).toEqual(['VII.A', 'VIII.A', 'IX.A']);
 		expect(res.summary.total_mapel_kelas).toBe(5); // VII.A (2) + VIII.A (1) + IX.A (2 fallback)
 
 		// Pemisahan Kuantitatif vs Kualitatif pada ringkasan
@@ -152,7 +155,7 @@ describe('buildERaporMonitoringData', () => {
 
 	it('mendeteksi needs_reprint ketika ada pembaruan data setelah waktu cetak', () => {
 		const res = buildERaporMonitoringData({
-			kelasList: [baseKelas[0]],
+			kelasList: [baseKelas[1]], // VII.A (KLS-7A)
 			siswaList: [baseSiswa[0], baseSiswa[1]],
 			mapelList: [baseMapels[0]],
 			kbmRows: [baseKbm[0]],

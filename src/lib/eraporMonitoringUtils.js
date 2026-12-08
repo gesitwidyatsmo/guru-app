@@ -8,6 +8,9 @@ import {
 import { extractTingkat } from '@/utils/erapor';
 
 function naturalSortKelas(a, b) {
+	const ta = extractTingkat(a?.nama_kelas);
+	const tb = extractTingkat(b?.nama_kelas);
+	if (ta !== tb) return ta - tb;
 	return String(a?.nama_kelas || '').localeCompare(String(b?.nama_kelas || ''), 'id', {
 		numeric: true,
 		sensitivity: 'base',

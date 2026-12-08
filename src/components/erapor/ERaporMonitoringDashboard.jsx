@@ -13,11 +13,13 @@ import {
 	Copy,
 	Download,
 	Eye,
+	FileDown,
 	FileText,
 	Filter,
 	Grid,
 	ImageDown,
 	Info,
+	Layers,
 	Lock,
 	Printer,
 	RefreshCw,
@@ -30,7 +32,12 @@ import {
 import Loader from '@/app/components/loading';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 import { useAcademic } from '@/context/AcademicContext';
-import { exportMatrixTableToJpg } from '@/lib/eraporMatrixJpg';
+import {
+	exportMatrixPerTingkatToJpg,
+	exportMatrixStackedToJpg,
+	filterMatrixRowsForKelasSubset,
+} from '@/lib/eraporMatrixJpg';
+import { exportMatrixTableToPdf } from '@/lib/eraporMatrixPdf';
 
 function formatDateTimeShort(iso) {
 	if (!iso) return '-';
@@ -78,6 +85,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 
 	// Filter Tab 2: Matriks Mapel × Kelas
 	const [matrixMode, setMatrixMode] = useState('both'); // 'kuan' | 'kual' | 'both'
+	const [matrixTingkatFilter, setMatrixTingkatFilter] = useState('ALL'); // 'ALL' | 'VII' | 'VIII' | 'IX'
 	const [selectedCell, setSelectedCell] = useState(null);
 
 	// Filter Tab 3: Per Guru
@@ -185,6 +193,20 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 			return true;
 		});
 	}, [data, guruSearch, guruStatusFilter]);
+
+	const displayedMatrix = useMemo(() => {
+		const raw = data?.matrix;
+		if (!raw) return { mapels: [], kelas: [], cells: {}, wali_rows: [], wali_cells: {} };
+		if (matrixTingkatFilter === 'ALL') return raw;
+		const filteredKelas = (raw.kelas || []).filter((k) => k.tingkat === matrixTingkatFilter);
+		const sliced = filterMatrixRowsForKelasSubset(raw, filteredKelas);
+		return {
+			...raw,
+			kelas: filteredKelas,
+			mapels: sliced.mapels,
+			wali_rows: sliced.wali_rows,
+		};
+	}, [data, matrixTingkatFilter]);
 
 	const handleTogglePrintStatus = async (kelasItem) => {
 		if (isReadOnly) return;
@@ -338,18 +360,55 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 		showToast('File Excel rekap monitoring berhasil diunduh.');
 	};
 
-	const handleExportMatrixJpg = () => {
+	const handleExportMatrixJpgPerTingkat = async () => {
 		try {
-			const filename = exportMatrixTableToJpg({
+			const filenames = await exportMatrixPerTingkatToJpg({
 				matrix: data?.matrix,
 				matrixMode,
 				tahunAjaran,
 				semester,
 				summary,
+				selectedTingkat: matrixTingkatFilter,
 			});
-			showToast(`Gambar tabel matriks (${filename}) berhasil diunduh.`);
+			showToast(
+				filenames.length > 1
+					? `${filenames.length} gambar PNG per tingkat (VII, VIII, IX) berhasil diunduh untuk WA.`
+					: `Gambar PNG (${filenames[0]}) berhasil diunduh.`
+			);
 		} catch (err) {
-			showToast(err.message || 'Gagal mengekspor matriks ke JPG.', 'error');
+			showToast(err.message || 'Gagal mengekspor matriks per tingkat ke PNG.', 'error');
+		}
+	};
+
+	const handleExportMatrixJpgStacked = () => {
+		try {
+			const filename = exportMatrixStackedToJpg({
+				matrix: data?.matrix,
+				matrixMode,
+				tahunAjaran,
+				semester,
+				summary,
+				selectedTingkat: matrixTingkatFilter,
+			});
+			showToast(`Gambar PNG susun vertikal (${filename}) berhasil diunduh.`);
+		} catch (err) {
+			showToast(err.message || 'Gagal mengekspor matriks susun vertikal ke PNG.', 'error');
+		}
+	};
+
+	const handleExportMatrixPdf = () => {
+		try {
+			const filename = exportMatrixTableToPdf({
+				matrix: data?.matrix,
+				matrixMode,
+				tahunAjaran,
+				semester,
+				summary,
+				selectedTingkat: matrixTingkatFilter,
+			});
+			showToast(`Dokumen PDF vektor (${filename}) berhasil diunduh.`);
+		} catch (err) {
+			showToast(err.message || 'Gagal mengekspor matriks ke PDF.', 'error');
 		}
 	};
 
@@ -853,40 +912,85 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 			{/* TAB 2: MATRIKS MAPEL × KELAS */}
 			{activeTab === 'matrix' && (
 				<div className='bg-white border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] overflow-hidden'>
-					<div className='p-4 sm:p-5 border-b-2 border-black bg-gray-50 flex flex-wrap items-center justify-between gap-3'>
-						<div className='flex flex-wrap items-center gap-2'>
-							<span className='text-xs font-black uppercase text-gray-700'>Tampilan Matriks:</span>
-							{[
-								{ id: 'both', label: 'Keduanya (Kuan & Kual)' },
-								{ id: 'kuan', label: 'Kuantitatif (Angka)' },
-								{ id: 'kual', label: 'Kualitatif (Deskripsi)' },
-							].map((opt) => (
-								<button
-									key={opt.id}
-									type='button'
-									onClick={() => setMatrixMode(opt.id)}
-									className={`px-3 py-1.5 text-xs font-black rounded-xl border-2 border-black transition-all cursor-pointer ${
-										matrixMode === opt.id
-											? 'bg-yellow-300 text-black shadow-[2px_2px_0px_0px_#000]'
-											: 'bg-white text-gray-700 hover:bg-gray-100'
-									}`}>
-									{opt.label}
-								</button>
-							))}
+					<div className='p-4 sm:p-5 border-b-2 border-black bg-gray-50 flex flex-col gap-3'>
+						<div className='flex flex-wrap items-center justify-between gap-3'>
+							<div className='flex flex-wrap items-center gap-2'>
+								<span className='text-xs font-black uppercase text-gray-700'>Tampilan Matriks:</span>
+								{[
+									{ id: 'both', label: 'Keduanya (Kuan & Kual)' },
+									{ id: 'kuan', label: 'Kuantitatif (Angka)' },
+									{ id: 'kual', label: 'Kualitatif (Deskripsi)' },
+								].map((opt) => (
+									<button
+										key={opt.id}
+										type='button'
+										onClick={() => setMatrixMode(opt.id)}
+										className={`px-3 py-1.5 text-xs font-black rounded-xl border-2 border-black transition-all cursor-pointer ${
+											matrixMode === opt.id
+												? 'bg-yellow-300 text-black shadow-[2px_2px_0px_0px_#000]'
+												: 'bg-white text-gray-700 hover:bg-gray-100'
+										}`}>
+										{opt.label}
+									</button>
+								))}
+							</div>
+							<div className='flex flex-wrap items-center gap-2'>
+								<Filter className='w-3.5 h-3.5 text-gray-600' />
+								<select
+									value={matrixTingkatFilter}
+									onChange={(e) => {
+										setMatrixTingkatFilter(e.target.value);
+										setSelectedCell(null);
+									}}
+									className='px-2.5 py-1.5 bg-white border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
+									<option value='ALL'>Semua Tingkat (VII–IX)</option>
+									<option value='VII'>Khusus Kelas VII</option>
+									<option value='VIII'>Khusus Kelas VIII</option>
+									<option value='IX'>Khusus Kelas IX</option>
+								</select>
+							</div>
 						</div>
-						<div className='flex flex-wrap items-center gap-2 text-[11px] font-bold'>
-							<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded'>100% Lengkap</span>
-							<span className='px-2 py-0.5 bg-amber-200 border border-black rounded'>Parsial</span>
-							<span className='px-2 py-0.5 bg-rose-200 border border-black rounded'>Belum</span>
-							<span className='px-2 py-0.5 bg-gray-100 border border-black rounded text-gray-500'>— Tidak Diajar</span>
-							<button
-								type='button'
-								onClick={handleExportMatrixJpg}
-								disabled={!(data?.matrix?.mapels?.length > 0 && data?.matrix?.kelas?.length > 0)}
-								className='ml-1 px-3 py-1.5 bg-sky-300 hover:bg-sky-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
-								<ImageDown className='w-3.5 h-3.5' />
-								<span>Export JPG</span>
-							</button>
+
+						<div className='flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200'>
+							<div className='flex flex-wrap items-center gap-2 text-[11px] font-bold'>
+								<span className='px-2 py-0.5 bg-emerald-200 border border-black rounded'>100% Lengkap</span>
+								<span className='px-2 py-0.5 bg-amber-200 border border-black rounded'>Parsial</span>
+								<span className='px-2 py-0.5 bg-rose-200 border border-black rounded'>Belum</span>
+								<span className='px-2 py-0.5 bg-gray-100 border border-black rounded text-gray-500'>— Tidak Diajar</span>
+							</div>
+							<div className='flex flex-wrap items-center gap-2'>
+								<button
+									type='button'
+									onClick={handleExportMatrixJpgPerTingkat}
+									disabled={!(displayedMatrix.mapels?.length > 0 && displayedMatrix.kelas?.length > 0)}
+									title='Mengunduh gambar PNG lossless terpisah per tingkat (VII, VIII, IX) agar tajam saat dibagikan ke WhatsApp'
+									className='px-3 py-1.5 bg-sky-300 hover:bg-sky-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
+									<ImageDown className='w-3.5 h-3.5' />
+									<span>
+										{matrixTingkatFilter === 'ALL'
+											? 'PNG per Tingkat (WA)'
+											: `PNG Kelas ${matrixTingkatFilter}`}
+									</span>
+								</button>
+								<button
+									type='button'
+									onClick={handleExportMatrixJpgStacked}
+									disabled={!(displayedMatrix.mapels?.length > 0 && displayedMatrix.kelas?.length > 0)}
+									title='Mengunduh 1 file PNG lossless dengan blok Kelas VII, VIII, dan IX tersusun vertikal'
+									className='px-3 py-1.5 bg-amber-200 hover:bg-amber-300 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
+									<Layers className='w-3.5 h-3.5' />
+									<span>PNG Susun Vertikal</span>
+								</button>
+								<button
+									type='button'
+									onClick={handleExportMatrixPdf}
+									disabled={!(displayedMatrix.mapels?.length > 0 && displayedMatrix.kelas?.length > 0)}
+									title='Mengunduh PDF A4 Landscape vektor (1 halaman per tingkat) — 100% tajam dikirim sebagai Dokumen WA'
+									className='px-3 py-1.5 bg-rose-200 hover:bg-rose-300 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50'>
+									<FileDown className='w-3.5 h-3.5' />
+									<span>Export PDF (Tajam)</span>
+								</button>
+							</div>
 						</div>
 					</div>
 
@@ -955,7 +1059,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 									<th className='p-3 sticky left-0 z-10 bg-yellow-100 border-r-2 border-black min-w-[200px]'>
 										Mata Pelajaran
 									</th>
-									{(data?.matrix?.kelas || []).map((k) => (
+									{(displayedMatrix.kelas || []).map((k) => (
 										<th key={k.id} className='p-2.5 text-center border-r border-black/20 min-w-[92px]'>
 											{k.nama_kelas}
 										</th>
@@ -963,14 +1067,14 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 								</tr>
 							</thead>
 							<tbody className='divide-y divide-gray-200 text-xs'>
-								{(data?.matrix?.mapels || []).length === 0 ? (
+								{(displayedMatrix.mapels || []).length === 0 ? (
 									<tr>
 										<td colSpan={10} className='p-8 text-center text-gray-500 font-bold'>
 											Belum ada data mata pelajaran aktif pada periode ini.
 										</td>
 									</tr>
 								) : (
-									(data?.matrix?.mapels || []).map((m) => (
+									(displayedMatrix.mapels || []).map((m) => (
 										<tr key={m.id} className='hover:bg-gray-50'>
 											<td className='p-3 sticky left-0 z-10 bg-white border-r-2 border-black font-bold text-black'>
 												<div>{m.mapel}</div>
@@ -980,8 +1084,8 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 													</div>
 												)}
 											</td>
-											{(data?.matrix?.kelas || []).map((k) => {
-												const cell = data?.matrix?.cells?.[`${k.id}__${m.id}`];
+											{(displayedMatrix.kelas || []).map((k) => {
+												const cell = displayedMatrix.cells?.[`${k.id}__${m.id}`];
 												if (!cell) {
 													return (
 														<td
@@ -1038,16 +1142,16 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 										</tr>
 									))
 								)}
-								{(data?.matrix?.wali_rows || []).length > 0 && (data?.matrix?.kelas || []).length > 0 && (
+								{(displayedMatrix.wali_rows || []).length > 0 && (displayedMatrix.kelas || []).length > 0 && (
 									<>
 										<tr className='bg-teal-100 border-y-2 border-black'>
 											<td
-												colSpan={1 + (data?.matrix?.kelas?.length || 0)}
+												colSpan={1 + (displayedMatrix.kelas?.length || 0)}
 												className='px-3 py-2 text-[11px] font-black uppercase tracking-wide text-teal-950'>
 												Ekstrakurikuler &amp; Data Wali Kelas
 											</td>
 										</tr>
-										{(data?.matrix?.wali_rows || []).map((row) => (
+										{(displayedMatrix.wali_rows || []).map((row) => (
 											<tr key={row.id} className='hover:bg-teal-50/40'>
 												<td className='p-3 sticky left-0 z-10 bg-white border-r-2 border-black font-bold text-black'>
 													<div>{row.label}</div>
@@ -1055,8 +1159,8 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 														<div className='text-[10px] font-semibold text-teal-700'>{row.sublabel}</div>
 													)}
 												</td>
-												{(data?.matrix?.kelas || []).map((k) => {
-													const cell = data?.matrix?.wali_cells?.[`${k.id}__${row.id}`];
+												{(displayedMatrix.kelas || []).map((k) => {
+													const cell = displayedMatrix.wali_cells?.[`${k.id}__${row.id}`];
 													if (!cell) {
 														return (
 															<td
