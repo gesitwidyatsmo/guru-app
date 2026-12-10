@@ -49,7 +49,8 @@ const withPWA = withPWAInit({
       },
       {
         // Internal API (GET saja): NetworkFirst agar data selalu terkini
-        urlPattern: /\/api\/.*/i,
+        // Kecualikan /api/backup agar proses download Excel tidak kena timeout 5s SW atau memenuhi Cache Storage
+        urlPattern: /\/api\/(?!backup).*/i,
         handler: 'NetworkFirst',
         method: 'GET',
         options: {

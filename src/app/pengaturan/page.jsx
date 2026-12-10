@@ -6,6 +6,7 @@ import * as XLSX from 'xlsx';
 import Swal from 'sweetalert2';
 import { useAcademic } from '@/context/AcademicContext';
 import { getTodayDateString } from '@/lib/dateUtils';
+import { downloadExcelBackup } from '@/lib/backupClient';
 
 export default function PengaturanPage() {
 	const [userRole, setUserRole] = useState(null);
@@ -359,24 +360,12 @@ export default function PengaturanPage() {
 	const handleBackup = async () => {
 		try {
 			setIsBackingUp(true);
-			const res = await fetch('/api/backup');
-			if (!res.ok) throw new Error('Gagal mengambil data dari server');
+			const { filename, totalRows } = await downloadExcelBackup();
 
-			const data = await res.json();
-			const workbook = XLSX.utils.book_new();
+			const now = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+			localStorage.setItem('last_backup_time', now);
 
-			// Iterate object keys (sheet titles)
-			Object.keys(data).forEach((sheetTitle) => {
-				const sheetData = data[sheetTitle];
-				// Jika kosong, minimal kasih header kosong atau array kosong
-				const worksheet = XLSX.utils.json_to_sheet(sheetData.length ? sheetData : [{}]);
-				XLSX.utils.book_append_sheet(workbook, worksheet, sheetTitle.replace('MASTER_', ''));
-			});
-
-			const dateStr = getTodayDateString();
-			XLSX.writeFile(workbook, `Backup_GuruApp_${dateStr}.xlsx`);
-
-			Swal.fire('Berhasil', 'Database berhasil dibackup ke mode Excel', 'success');
+			Swal.fire('Berhasil', `File backup "${filename}" (${totalRows.toLocaleString('id-ID')} baris) berhasil diunduh`, 'success');
 		} catch (error) {
 			console.error(error);
 			Swal.fire('Error', error.message || 'Terjadi kesalahan saat membackup data', 'error');
@@ -530,8 +519,9 @@ export default function PengaturanPage() {
 						<div className='bg-orange-50 border border-orange-100 rounded-xl p-4 mb-6 flex gap-3'>
 							<span className='text-xl'>⚠️</span>
 							<p className='text-sm text-orange-800'>
-								Proses ini akan mengunduh seluruh data (Kelas, Mapel, Siswa, Nilai, Absensi, Jurnal) dari Google Sheets pusat ke dalam format{' '}
-								<span className='font-bold bg-orange-200 px-1 rounded'>.xlsx</span> untuk keperluan arsip/offline. Harap simpan file backup dengan aman.
+								Proses ini akan mengunduh seluruh tabel data aplikasi dari database Supabase ke dalam format{' '}
+								<span className='font-bold bg-orange-200 px-1 rounded'>.xlsx</span> untuk keperluan arsip/offline. Untuk fitur Restore, buka menu{' '}
+								<Link href='/admin/backup' className='font-bold underline'>Portal Admin &rarr; Backup &amp; Restore</Link>.
 							</p>
 						</div>
 

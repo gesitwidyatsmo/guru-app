@@ -2,28 +2,8 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import Swal from 'sweetalert2';
-
-// Metadata tabel untuk ditampilkan di UI
-const TABLE_INFO = [
-	{ name: 'users', label: 'Data Pengguna', desc: 'Profil guru & admin', icon: '👤' },
-	{ name: 'kelas', label: 'Data Kelas', desc: 'Daftar kelas', icon: '🏫' },
-	{ name: 'mapel', label: 'Mata Pelajaran', desc: 'Daftar mapel', icon: '📚' },
-	{ name: 'siswa', label: 'Data Siswa', desc: 'Profil siswa', icon: '🎒' },
-	{ name: 'guru_kbm', label: 'Penugasan KBM', desc: 'Guru mengajar di kelas & mapel', icon: '📋' },
-	{ name: 'jadwal', label: 'Jadwal', desc: 'Jadwal mengajar guru', icon: '🗓️' },
-	{ name: 'jurnal', label: 'Jurnal Mengajar', desc: 'Jurnal harian guru', icon: '📝' },
-	{ name: 'nilai_tugas', label: 'Header Penilaian', desc: 'Metadata tugas & penilaian', icon: '📊' },
-	{ name: 'nilai_siswa', label: 'Nilai Siswa', desc: 'Nilai per tugas per siswa', icon: '🏆' },
-	{ name: 'absensi_harian', label: 'Sesi Absensi Harian', desc: 'Sesi absensi kelas harian', icon: '📆' },
-	{ name: 'absensi_harian_siswa', label: 'Detail Absensi Harian', desc: 'Status absensi per siswa', icon: '✅' },
-	{ name: 'absensi_mapel', label: 'Sesi Absensi Mapel', desc: 'Sesi absensi per mapel', icon: '📆' },
-	{ name: 'absensi_mapel_siswa', label: 'Detail Absensi Mapel', desc: 'Status absensi mapel per siswa', icon: '✅' },
-	{ name: 'poin', label: 'Poin Perilaku', desc: 'Reward & sanksi poin siswa', icon: '⭐' },
-	{ name: 'grup', label: 'Grup Kegiatan', desc: 'Pembagian grup kegiatan', icon: '👥' },
-	{ name: 'tugas_online', label: 'Tugas Online', desc: 'Soal & tugas online siswa', icon: '💻' },
-	{ name: 'pengumpulan_tugas', label: 'Pengumpulan Tugas', desc: 'Submisi tugas oleh siswa', icon: '📤' },
-	{ name: 'catatan', label: 'Catatan Guru', desc: 'Catatan pribadi guru', icon: '🗒️' },
-];
+import { BACKUP_TABLES } from '@/lib/backupConfig';
+import { downloadExcelBackup, restoreExcelBackup } from '@/lib/backupClient';
 
 function StatusBadge({ status }) {
 	if (status === 'success') {
@@ -37,6 +17,13 @@ function StatusBadge({ status }) {
 		return (
 			<span className='inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-black bg-yellow-300 text-black border-2 border-black shadow-[1px_1px_0px_0px_#0D0D0D]'>
 				⚠️ Sebagian
+			</span>
+		);
+	}
+	if (status === 'error') {
+		return (
+			<span className='inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-black bg-rose-400 text-black border-2 border-black shadow-[1px_1px_0px_0px_#0D0D0D]'>
+				❌ Gagal
 			</span>
 		);
 	}
@@ -55,6 +42,7 @@ export default function BackupPage() {
 
 	// State: Backup
 	const [isBackingUp, setIsBackingUp] = useState(false);
+	const [backupProgress, setBackupProgress] = useState(null);
 	const [lastBackupTime, setLastBackupTime] = useState(null);
 
 	useEffect(() => {
@@ -70,45 +58,24 @@ export default function BackupPage() {
 	const [restoreReport, setRestoreReport] = useState(null);
 	const fileInputRef = useRef(null);
 
-	// Handler: Download Backup Excel
+	// Handler: Download Backup Excel (chunked JSON -> build .xlsx di browser)
 	const handleDownloadBackup = async () => {
 		setIsBackingUp(true);
+		setBackupProgress({ completedTables: 0, totalTables: BACKUP_TABLES.length, currentTable: 'Memulai...', totalRowsFetched: 0 });
 		try {
-			const response = await fetch('/api/backup');
-
-			if (response.status === 401) {
-				throw new Error('Sesi tidak valid. Harap login ulang.');
-			}
-			if (response.status === 403) {
-				throw new Error('Akses ditolak. Hanya Admin yang dapat melakukan backup.');
-			}
-			if (!response.ok) {
-				const errData = await response.json().catch(() => ({}));
-				throw new Error(errData.error || 'Gagal menghubungi server backup.');
-			}
-
-			const blob = await response.blob();
-			const contentDisposition = response.headers.get('Content-Disposition') || '';
-			const filenameMatch = contentDisposition.match(/filename="([^"]+)"/);
-			const filename = filenameMatch ? filenameMatch[1] : 'backup_guru-app.xlsx';
-
-			const url = URL.createObjectURL(blob);
-			const a = document.createElement('a');
-			a.href = url;
-			a.download = filename;
-			document.body.appendChild(a);
-			a.click();
-			document.body.removeChild(a);
-			URL.revokeObjectURL(url);
+			const { filename, totalRows, fileSizeBytes } = await downloadExcelBackup({
+				onProgress: (p) => setBackupProgress(p),
+			});
 
 			const now = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
 			localStorage.setItem('last_backup_time', now);
 			setLastBackupTime(now);
 
+			const sizeMb = (fileSizeBytes / (1024 * 1024)).toFixed(2);
 			Swal.fire({
 				icon: 'success',
 				title: 'Backup Berhasil!',
-				text: `File cadangan "${filename}" telah berhasil diunduh ke komputer Anda.`,
+				text: `File "${filename}" (${totalRows.toLocaleString('id-ID')} baris, ${sizeMb} MB) berhasil diunduh.`,
 				confirmButtonColor: '#00A693',
 			});
 		} catch (err) {
@@ -120,6 +87,7 @@ export default function BackupPage() {
 			});
 		} finally {
 			setIsBackingUp(false);
+			setBackupProgress(null);
 		}
 	};
 
@@ -180,36 +148,24 @@ export default function BackupPage() {
 
 		setIsRestoring(true);
 		setRestoreReport(null);
-		setRestoreProgress({ current: 0, total: TABLE_INFO.length, tableName: 'Mempersiapkan data...' });
+		setRestoreProgress({ completedTables: 0, totalTables: BACKUP_TABLES.length, tableName: 'Mempersiapkan data...', rowsProcessed: 0 });
 
 		try {
-			const formData = new FormData();
-			formData.append('file', selectedFile);
-
-			const response = await fetch('/api/backup/restore', {
-				method: 'POST',
-				body: formData,
+			const report = await restoreExcelBackup(selectedFile, {
+				onProgress: (p) => setRestoreProgress(p),
 			});
 
-			if (response.status === 401) throw new Error('Sesi tidak valid. Harap login ulang.');
-			if (response.status === 403) throw new Error('Akses ditolak. Hanya Admin yang dapat melakukan restore.');
-
-			const result = await response.json();
-
-			if (!response.ok) {
-				throw new Error(result.error || 'Terjadi kesalahan saat restore.');
-			}
-
-			setRestoreReport(result.report);
+			setRestoreReport(report);
 			setRestoreProgress(null);
 
-			const successCount = result.report.filter((r) => r.status === 'success').length;
-			const failCount = result.report.filter((r) => r.status === 'partial').length;
+			const successCount = report.filter((r) => r.status === 'success').length;
+			const partialCount = report.filter((r) => r.status === 'partial').length;
+			const errorCount = report.filter((r) => r.status === 'error').length;
 
 			Swal.fire({
-				icon: failCount === 0 ? 'success' : 'warning',
+				icon: partialCount === 0 && errorCount === 0 ? 'success' : 'warning',
 				title: 'Restore Selesai',
-				text: `${successCount} tabel berhasil dipulihkan, ${failCount} tabel sebagian berhasil.`,
+				text: `${successCount} tabel berhasil dipulihkan${partialCount > 0 ? `, ${partialCount} sebagian` : ''}${errorCount > 0 ? `, ${errorCount} gagal` : ''}.`,
 				confirmButtonColor: '#00A693',
 			});
 		} catch (err) {
@@ -237,7 +193,7 @@ export default function BackupPage() {
 						Backup & Restore Database
 					</h1>
 					<p className='text-xs sm:text-sm font-medium text-gray-600 mt-1'>
-						Ekspor seluruh 18 tabel aplikasi ke satu file Excel (.xlsx) atau pulihkan data dari file cadangan resmi.
+						Ekspor seluruh {BACKUP_TABLES.length} tabel aplikasi ke satu file Excel (.xlsx) atau pulihkan data dari file cadangan resmi.
 					</p>
 				</div>
 
@@ -280,7 +236,7 @@ export default function BackupPage() {
 						<div className='space-y-1'>
 							<h3 className='text-sm font-black uppercase text-black'>Mekanisme Pencadangan Data</h3>
 							<p className='text-xs font-medium text-gray-700 leading-relaxed'>
-								Sistem akan mengekstrak seluruh data dari <b>18 tabel database Supabase</b> dan mengompilasinya ke dalam 1 file buku kerja Excel (.xlsx), di mana setiap tabel menjadi satu sheet mandiri yang rapi.
+								Sistem akan mengekstrak seluruh data dari <b>{BACKUP_TABLES.length} tabel database Supabase</b> dan mengompilasinya ke dalam 1 file buku kerja Excel (.xlsx), di mana setiap tabel menjadi satu sheet mandiri yang rapi.
 							</p>
 						</div>
 					</div>
@@ -288,26 +244,31 @@ export default function BackupPage() {
 					{/* Tabel List Grid */}
 					<div className='bg-white border-2 border-black rounded-2xl p-6 shadow-[5px_5px_0px_0px_#0D0D0D] space-y-4'>
 						<h3 className='text-base font-black text-black uppercase tracking-tight flex items-center gap-2'>
-							<span>📋</span> Cakupan 18 Tabel Data Cadangan
+							<span>📋</span> Cakupan {BACKUP_TABLES.length} Tabel Data Cadangan
 						</h3>
 
 						<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3'>
-							{TABLE_INFO.map((t) => (
+							{BACKUP_TABLES.map((t) => (
 								<div
 									key={t.name}
 									className='border-2 border-black rounded-xl p-3.5 bg-yellow-50/40 shadow-[2px_2px_0px_0px_#0D0D0D] flex items-center gap-3'>
 									<span className='text-2xl'>{t.icon}</span>
-									<div className='min-w-0'>
+									<div className='min-w-0 flex-1'>
 										<p className='text-xs sm:text-sm font-black text-black truncate'>{t.label}</p>
 										<p className='text-[10px] font-mono font-bold text-gray-500 truncate'>{t.name}</p>
 									</div>
+									{t.category && (
+										<span className='shrink-0 px-2 py-0.5 text-[10px] font-bold bg-white border border-black/30 rounded-md text-gray-700'>
+											{t.category}
+										</span>
+									)}
 								</div>
 							))}
 						</div>
 					</div>
 
 					{/* Download Trigger */}
-					<div className='flex justify-start'>
+					<div className='space-y-4'>
 						<button
 							onClick={handleDownloadBackup}
 							disabled={isBackingUp}
@@ -315,7 +276,7 @@ export default function BackupPage() {
 							{isBackingUp ? (
 								<>
 									<div className='w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin'></div>
-									<span>Menghasilkan Spreadsheet Excel...</span>
+									<span>Mengambil &amp; Menyusun Excel...</span>
 								</>
 							) : (
 								<>
@@ -326,6 +287,25 @@ export default function BackupPage() {
 								</>
 							)}
 						</button>
+
+						{isBackingUp && backupProgress && (
+							<div className='bg-white border-2 border-black rounded-2xl p-5 shadow-[4px_4px_0px_0px_#0D0D0D] space-y-2'>
+								<div className='flex items-center justify-between text-xs font-black uppercase text-black'>
+									<span>{backupProgress.currentTable}</span>
+									<span>
+										{backupProgress.completedTables}/{backupProgress.totalTables} tabel &bull;{' '}
+										{backupProgress.totalRowsFetched.toLocaleString('id-ID')} baris
+									</span>
+								</div>
+								<div className='w-full bg-gray-200 border-2 border-black rounded-full h-4 overflow-hidden p-0.5'>
+									<div
+										className='bg-emerald-400 h-full rounded-full transition-all duration-200'
+										style={{
+											width: `${Math.round((backupProgress.completedTables / Math.max(1, backupProgress.totalTables)) * 100)}%`,
+										}}></div>
+								</div>
+							</div>
+						)}
 					</div>
 				</div>
 			)}
@@ -409,13 +389,20 @@ export default function BackupPage() {
 					{isRestoring && restoreProgress && (
 						<div className='bg-white border-2 border-black rounded-2xl p-5 shadow-[4px_4px_0px_0px_#0D0D0D] space-y-2'>
 							<div className='flex items-center justify-between text-xs font-black uppercase text-black'>
-								<span>Memproses Restore Database...</span>
-								<span>Harap Tunggu</span>
+								<span>{restoreProgress.tableName || 'Memproses Restore Database...'}</span>
+								<span>
+									{restoreProgress.completedTables ?? 0}/{restoreProgress.totalTables ?? BACKUP_TABLES.length} tabel &bull;{' '}
+									{(restoreProgress.rowsProcessed ?? 0).toLocaleString('id-ID')} baris
+								</span>
 							</div>
 							<div className='w-full bg-gray-200 border-2 border-black rounded-full h-4 overflow-hidden p-0.5'>
-								<div className='bg-emerald-400 h-full rounded-full animate-pulse' style={{ width: '100%' }}></div>
+								<div
+									className='bg-emerald-400 h-full rounded-full transition-all duration-200'
+									style={{
+										width: `${Math.round(((restoreProgress.completedTables ?? 0) / Math.max(1, restoreProgress.totalTables ?? BACKUP_TABLES.length)) * 100)}%`,
+									}}></div>
 							</div>
-							<p className='text-xs font-bold text-gray-600 animate-pulse'>Mengirim dan menyusun data ke tabel Supabase...</p>
+							<p className='text-xs font-bold text-gray-600'>Mengirim batch data ke tabel Supabase sesuai urutan dependensi...</p>
 						</div>
 					)}
 
@@ -426,38 +413,49 @@ export default function BackupPage() {
 								<h3 className='text-base font-black text-black uppercase tracking-tight flex items-center gap-2'>
 									<span>📋</span> Laporan Rinci Hasil Restore
 								</h3>
-								<div className='flex items-center gap-2 text-xs font-black'>
+								<div className='flex flex-wrap items-center gap-2 text-xs font-black'>
 									<span className='text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300'>
 										Berhasil: {restoreReport.filter((r) => r.status === 'success').length}
 									</span>
 									<span className='text-yellow-800 bg-yellow-100 px-2 py-0.5 rounded border border-yellow-300'>
 										Sebagian: {restoreReport.filter((r) => r.status === 'partial').length}
 									</span>
+									{restoreReport.some((r) => r.status === 'error') && (
+										<span className='text-rose-800 bg-rose-100 px-2 py-0.5 rounded border border-rose-300'>
+											Gagal: {restoreReport.filter((r) => r.status === 'error').length}
+										</span>
+									)}
 								</div>
 							</div>
 
 							<div className='divide-y-2 divide-black/10'>
-								{restoreReport.map((r) => (
-									<div key={r.table} className='py-3 flex items-center justify-between gap-4'>
-										<div className='flex items-center gap-3'>
-											<span className='text-xl'>
-												{TABLE_INFO.find((t) => t.name === r.table)?.icon || '📄'}
-											</span>
-											<div>
-												<p className='text-sm font-black text-black'>
-													{TABLE_INFO.find((t) => t.name === r.table)?.label || r.table}
-												</p>
-												<p className='text-[10px] font-mono font-bold text-gray-500'>{r.table}</p>
+								{restoreReport.map((r) => {
+									const tableMeta = BACKUP_TABLES.find((t) => t.name === r.table);
+									return (
+										<div key={r.table} className='py-3 flex flex-col gap-1.5'>
+											<div className='flex items-center justify-between gap-4'>
+												<div className='flex items-center gap-3'>
+													<span className='text-xl'>{tableMeta?.icon || '📄'}</span>
+													<div>
+														<p className='text-sm font-black text-black'>{tableMeta?.label || r.table}</p>
+														<p className='text-[10px] font-mono font-bold text-gray-500'>{r.table}</p>
+													</div>
+												</div>
+												<div className='flex items-center gap-3'>
+													{r.status !== 'skipped' && (
+														<span className='text-xs font-mono font-bold text-gray-600'>{r.count} baris</span>
+													)}
+													<StatusBadge status={r.status} />
+												</div>
 											</div>
-										</div>
-										<div className='flex items-center gap-3'>
-											{r.status !== 'skipped' && (
-												<span className='text-xs font-mono font-bold text-gray-600'>{r.count} baris</span>
+											{r.errors && r.errors.length > 0 && (
+												<p className='text-xs font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-1.5 ml-9'>
+													{r.errors.join(' | ')}
+												</p>
 											)}
-											<StatusBadge status={r.status} />
 										</div>
-									</div>
-								))}
+									);
+								})}
 							</div>
 						</div>
 					)}
