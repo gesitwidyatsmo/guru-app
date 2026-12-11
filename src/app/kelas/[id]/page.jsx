@@ -138,14 +138,19 @@ export default function KelasDetail() {
 			const res = await fetch('/api/kelas', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ id, ...editFormData }),
+				body: JSON.stringify({
+					id,
+					nama_kelas: editFormData.kelas,
+					wali_kelas: editFormData.wali_kelas,
+				}),
 			});
 
-			if (!res.ok) throw new Error('Gagal update kelas');
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(data.error || 'Gagal update kelas');
 
 			await swalSuccess('Berhasil', 'Data kelas diperbarui');
-			// Refresh data manual atau reload page
-			fetchKelasData();
+			// Refresh data manual
+			await fetchKelasData();
 		} catch (error) {
 			swalError('Gagal', error.message);
 		}

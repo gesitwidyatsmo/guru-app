@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
 
+export const dynamic = 'force-dynamic';
+
 // Helper nomor surat: SRT-KM/YYYYMMDD/XXXX
 function generateNomorSurat(tanggal) {
 	const cleanDate = (tanggal || getTodayDateString()).replace(/[^0-9]/g, '');

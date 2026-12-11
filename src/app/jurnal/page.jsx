@@ -810,8 +810,20 @@ export default function JurnalPage() {
 			preConfirm: async () => {
 				try {
 					const supabase = createClient();
-					const { error } = await supabase.from('jurnal').delete().eq('id', id);
-					if (error) throw error;
+					const { data: deletedRows, error } = await supabase.from('jurnal').delete().eq('id', id).select();
+					if (error || !deletedRows || deletedRows.length === 0) {
+						const res = await fetch(`/api/jurnal?id=${encodeURIComponent(id)}`, {
+							method: 'DELETE',
+							headers: {
+								'x-user-id': userId || '',
+								'x-user-role': userRole || '',
+							},
+						});
+						if (!res.ok) {
+							const resData = await res.json().catch(() => ({}));
+							throw new Error(resData.error || error?.message || 'Gagal menghapus jurnal (akses ditolak atau data tidak ditemukan).');
+						}
+					}
 					if (targetJurnal) {
 						await renumberPertemuan(targetJurnal.kelas, targetJurnal.mapel);
 					}
@@ -1124,7 +1136,7 @@ export default function JurnalPage() {
 
 				// 1. Coba update via Supabase client langsung
 				try {
-					let { error } = await supabase.from('jurnal').update(cleanUpdates).eq('id', id);
+					let { data: updatedRows, error } = await supabase.from('jurnal').update(cleanUpdates).eq('id', id).select();
 					if (error) {
 						const isMissingCol =
 							error.code === 'PGRST204' ||
@@ -1150,11 +1162,15 @@ export default function JurnalPage() {
 								fallback.kegiatan = `[Metode: ${cleanUpdates.metode}] ${fallback.kegiatan}`.trim();
 							}
 
-							const retry = await supabase.from('jurnal').update(fallback).eq('id', id);
+							const retry = await supabase.from('jurnal').update(fallback).eq('id', id).select();
 							error = retry.error;
+							updatedRows = retry.data;
 						}
 					}
 					if (error) throw error;
+					if (!updatedRows || updatedRows.length === 0) {
+						throw new Error('Direct Supabase update tidak mengubah baris (terhalang RLS atau data tidak ditemukan).');
+					}
 					updateSuccess = true;
 				} catch (clientErr) {
 					console.warn('Direct Supabase update gagal, mencoba fallback via /api/jurnal:', clientErr);

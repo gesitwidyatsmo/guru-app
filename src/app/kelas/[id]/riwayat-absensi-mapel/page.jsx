@@ -206,8 +206,11 @@ export default function RiwayatAbsensiMapelPage() {
 				if (checkNew) {
 					throw new Error('Sesi untuk tanggal dan jam tersebut sudah ada');
 				}
-				const { error: updErr } = await supabase.from('absensi_mapel').update({ tanggal: tanggalEdit, jam_ke: jamKeEdit }).eq('sesi_id', sesiId);
+				const { data: updatedSesi, error: updErr } = await supabase.from('absensi_mapel').update({ tanggal: tanggalEdit, jam_ke: jamKeEdit }).eq('sesi_id', sesiId).select();
 				if (updErr) throw updErr;
+				if (!updatedSesi || updatedSesi.length === 0) {
+					throw new Error('Gagal memperbarui sesi absensi (akses ditolak atau sesi tidak ditemukan).');
+				}
 			}
 
 			const { error: delErr } = await supabase.from('absensi_mapel_siswa').delete().eq('sesi_id', sesiId);
@@ -265,8 +268,17 @@ export default function RiwayatAbsensiMapelPage() {
 			preConfirm: async () => {
 				try {
 					const supabase = createClient();
-					const { error } = await supabase.from('absensi_mapel').delete().eq('kelas', namaKelas).eq('mapel', selectedMapel).eq('tanggal', selectedTanggal).eq('jam_ke', selectedJamKe);
-					if (error) throw error;
+					const { data: deletedSesi, error } = await supabase.from('absensi_mapel').delete().eq('kelas', namaKelas).eq('mapel', selectedMapel).eq('tanggal', selectedTanggal).eq('jam_ke', selectedJamKe).select();
+					if (error || !deletedSesi || deletedSesi.length === 0) {
+						const res = await fetch(
+							`/api/absensi-mapel?kelas=${encodeURIComponent(namaKelas)}&mapel=${encodeURIComponent(selectedMapel)}&tanggal=${encodeURIComponent(selectedTanggal)}&jam_ke=${encodeURIComponent(selectedJamKe)}`,
+							{ method: 'DELETE' }
+						);
+						if (!res.ok) {
+							const errData = await res.json().catch(() => ({}));
+							throw new Error(errData.error || error?.message || 'Gagal menghapus sesi absensi (akses ditolak).');
+						}
+					}
 					return true;
 				} catch (err) {
 					Swal.showValidationMessage(err.message || 'Gagal menghapus sesi absen mapel');

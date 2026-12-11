@@ -163,7 +163,7 @@ export default function BerkasPage() {
 	const fetchFiles = async () => {
 		try {
 			setLoading(true);
-			const res = await fetch('/api/berkas');
+			const res = await fetch('/api/berkas', { cache: 'no-store' });
 			const json = await res.json();
 			if (res.ok && json.success) {
 				setFiles(json.data || []);
@@ -258,7 +258,7 @@ export default function BerkasPage() {
 				setUploadDescription('');
 				if (fileInputRef.current) fileInputRef.current.value = '';
 				// Refresh List
-				fetchFiles();
+				await fetchFiles();
 			} else {
 				throw new Error(result.error || 'Gagal mengunggah berkas');
 			}

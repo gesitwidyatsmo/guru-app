@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 
+export const dynamic = 'force-dynamic';
+
 const generateRandomId = (index = 0) =>
 	`${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 900 + 100)}${index % 10}`;
 
@@ -41,7 +43,9 @@ export async function GET(req) {
 
 		if (error) throw error;
 
-		return NextResponse.json(jadwalArray || []);
+		return NextResponse.json(jadwalArray || [], {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('GET Jadwal Error:', error);
 		return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });

@@ -36,9 +36,9 @@ export default function AdminMapelPage() {
 		try {
 			setLoading(true);
 			const [resMapel, resKBM, resAuth] = await Promise.all([
-				fetch('/api/mapel?all=true'),
-				fetch('/api/penugasan').catch(() => ({ ok: false })),
-				fetch('/api/auth/me'),
+				fetch('/api/mapel?all=true', { cache: 'no-store' }),
+				fetch('/api/penugasan', { cache: 'no-store' }).catch(() => ({ ok: false })),
+				fetch('/api/auth/me', { cache: 'no-store' }),
 			]);
 
 			if (resAuth.ok) {

@@ -1,5 +1,9 @@
 ﻿import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
+import { getERaporAuth } from '@/lib/eraporAuth';
+
+export const dynamic = 'force-dynamic';
 
 function generateId() {
 	return 'POIN-' + Date.now() + Math.floor(Math.random() * 1000);
@@ -21,9 +25,10 @@ async function getTAAktif(supabase) {
 // =====================
 export async function GET(req) {
 	try {
-		const role = req.headers.get('x-user-role');
-		const userId = req.headers.get('x-user-id');
-		const userName = decodeURIComponent(req.headers.get('x-user-name') || '');
+		const db = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, db);
+		const role = auth?.role || req.headers.get('x-user-role');
+		const userId = auth?.userId || req.headers.get('x-user-id');
 
 		const { searchParams } = new URL(req.url);
 		const kelas = searchParams.get('kelas');
@@ -32,9 +37,7 @@ export async function GET(req) {
 		const tahunAjar = searchParams.get('tahun_ajar');
 		const semester = searchParams.get('semester');
 
-		const supabase = await createClient();
-
-		let query = supabase.from('poin').select(`
+		let query = db.from('poin').select(`
 			id,
 			siswa_id,
 			guru_id,
@@ -82,8 +85,8 @@ export async function GET(req) {
 
 		if (role === 'Guru') {
 			const [resKbm, resWali] = await Promise.all([
-				supabase.from('guru_kbm').select('kelas').eq('id_user', userId),
-				supabase.from('kelas').select('nama_kelas').eq('id_wali_kelas', userId),
+				db.from('guru_kbm').select('kelas').eq('id_user', userId),
+				db.from('kelas').select('nama_kelas').eq('id_wali_kelas', userId),
 			]);
 			const kbmClasses = resKbm.data ? resKbm.data.map(r => r.kelas) : [];
 			const waliClasses = resWali.data ? resWali.data.map(r => r.nama_kelas) : [];
@@ -99,7 +102,9 @@ export async function GET(req) {
 		// Remove temp field
 		result.forEach(d => delete d._kelas);
 
-		return NextResponse.json(result);
+		return NextResponse.json(result, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('❌ Error GET poin:', error);
 		return NextResponse.json({ error: 'Gagal mengambil data poin' }, { status: 500 });
@@ -111,12 +116,17 @@ export async function GET(req) {
 // =====================
 export async function POST(req) {
 	try {
-		const role = req.headers.get('x-user-role');
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
+		const db = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, db);
+		const role = auth?.role;
+		const userId = auth?.userId;
+		if (!role || !userId) {
+			return NextResponse.json({ error: 'Unauthorized: Sesi login tidak valid.' }, { status: 401 });
+		}
+		if (role === 'Kepala Sekolah' || role === 'Bendahara') {
+			return NextResponse.json({ error: 'Akses Ditolak: Anda hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
 		}
 
-		const userId = req.headers.get('x-user-id');
 		const body = await req.json();
 		const { siswa_id, siswa_ids, tanggal, tipe, kategori, aktifitas, poin, keterangan, tahun_ajar, semester } = body;
 
@@ -129,10 +139,8 @@ export async function POST(req) {
 			return NextResponse.json({ error: 'Field wajib: siswa_id/siswa_ids, tanggal, tipe, aktifitas, poin' }, { status: 400 });
 		}
 
-		const supabase = await createClient();
-
 		// Gunakan tahun ajar dari body; jika tidak ada, ambil yang aktif dari DB
-		const taAktif = (!tahun_ajar || !semester) ? await getTAAktif(supabase) : null;
+		const taAktif = (!tahun_ajar || !semester) ? await getTAAktif(db) : null;
 		
 		const inserts = targetSiswa.map((id, index) => ({
 			id: generateId() + (index > 0 ? `-${index}` : ''),
@@ -148,11 +156,14 @@ export async function POST(req) {
 			semester: semester ? parseInt(semester) : taAktif.semester,
 		}));
 
-		const { error } = await supabase.from('poin').insert(inserts);
+		const { data: inserted, error } = await db.from('poin').insert(inserts).select();
 
 		if (error) throw error;
+		if (!inserted || inserted.length === 0) {
+			return NextResponse.json({ error: 'Gagal menyimpan catatan poin.' }, { status: 500 });
+		}
 
-		return NextResponse.json({ success: true, count: inserts.length }, { status: 201 });
+		return NextResponse.json({ success: true, count: inserted.length, data: inserted }, { status: 201 });
 	} catch (error) {
 		console.error('❌ Error POST poin:', error);
 		return NextResponse.json({ error: 'Gagal menyimpan poin' }, { status: 500 });
@@ -164,11 +175,16 @@ export async function POST(req) {
 // =====================
 export async function PUT(req) {
 	try {
-		const role = req.headers.get('x-user-role');
-		const userId = req.headers.get('x-user-id');
+		const db = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, db);
+		const role = auth?.role;
+		const userId = auth?.userId;
 
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
+		if (!role || !userId) {
+			return NextResponse.json({ error: 'Unauthorized: Sesi login tidak valid.' }, { status: 401 });
+		}
+		if (role === 'Kepala Sekolah' || role === 'Bendahara') {
+			return NextResponse.json({ error: 'Akses Ditolak: Anda hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
 		}
 
 		const body = await req.json();
@@ -176,9 +192,7 @@ export async function PUT(req) {
 
 		if (!id) return NextResponse.json({ error: 'ID diperlukan' }, { status: 400 });
 
-		const supabase = await createClient();
-
-		const { data: row, error: fetchError } = await supabase.from('poin').select('guru_id, siswa_id').eq('id', id).single();
+		const { data: row, error: fetchError } = await db.from('poin').select('guru_id, siswa_id').eq('id', id).single();
 
 		if (fetchError || !row) return NextResponse.json({ error: 'Data poin tidak ditemukan' }, { status: 404 });
 
@@ -186,9 +200,9 @@ export async function PUT(req) {
 			const isPembuat = String(row.guru_id) === String(userId);
 			let isWaliKelas = false;
 
-			const { data: siswaData } = await supabase.from('siswa').select('kelas').eq('id', row.siswa_id).single();
+			const { data: siswaData } = await db.from('siswa').select('kelas').eq('id', row.siswa_id).single();
 			if (siswaData) {
-				const { data: klsData } = await supabase.from('kelas').select('id_wali_kelas').eq('nama_kelas', siswaData.kelas).single();
+				const { data: klsData } = await db.from('kelas').select('id_wali_kelas').eq('nama_kelas', siswaData.kelas).single();
 				if (klsData && klsData.id_wali_kelas === userId) {
 					isWaliKelas = true;
 				}
@@ -207,10 +221,13 @@ export async function PUT(req) {
 			}
 		});
 
-		const { error } = await supabase.from('poin').update(validUpdates).eq('id', id);
+		const { data: updated, error } = await db.from('poin').update(validUpdates).eq('id', id).select();
 		if (error) throw error;
+		if (!updated || updated.length === 0) {
+			return NextResponse.json({ error: 'Data poin tidak ditemukan atau gagal diperbarui.' }, { status: 404 });
+		}
 
-		return NextResponse.json({ success: true });
+		return NextResponse.json({ success: true, data: updated[0] });
 	} catch (error) {
 		console.error('❌ Error PUT poin:', error);
 		return NextResponse.json({ error: 'Gagal update poin' }, { status: 500 });
@@ -222,11 +239,16 @@ export async function PUT(req) {
 // =====================
 export async function DELETE(req) {
 	try {
-		const role = req.headers.get('x-user-role');
-		const userId = req.headers.get('x-user-id');
+		const db = supabaseAdmin || (await createClient());
+		const auth = await getERaporAuth(req, db);
+		const role = auth?.role;
+		const userId = auth?.userId;
 
-		if (role === 'Kepala Sekolah') {
-			return NextResponse.json({ error: 'Akses Ditolak: Kepala Sekolah hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
+		if (!role || !userId) {
+			return NextResponse.json({ error: 'Unauthorized: Sesi login tidak valid.' }, { status: 401 });
+		}
+		if (role === 'Kepala Sekolah' || role === 'Bendahara') {
+			return NextResponse.json({ error: 'Akses Ditolak: Anda hanya memiliki hak akses pantau (read-only).' }, { status: 403 });
 		}
 
 		const { searchParams } = new URL(req.url);
@@ -234,9 +256,7 @@ export async function DELETE(req) {
 
 		if (!id) return NextResponse.json({ error: 'ID diperlukan' }, { status: 400 });
 
-		const supabase = await createClient();
-
-		const { data: row, error: fetchError } = await supabase.from('poin').select('guru_id, siswa_id').eq('id', id).single();
+		const { data: row, error: fetchError } = await db.from('poin').select('guru_id, siswa_id').eq('id', id).single();
 
 		if (fetchError || !row) return NextResponse.json({ error: 'Data poin tidak ditemukan' }, { status: 404 });
 
@@ -244,9 +264,9 @@ export async function DELETE(req) {
 			const isPembuat = String(row.guru_id) === String(userId);
 			let isWaliKelas = false;
 
-			const { data: siswaData } = await supabase.from('siswa').select('kelas').eq('id', row.siswa_id).single();
+			const { data: siswaData } = await db.from('siswa').select('kelas').eq('id', row.siswa_id).single();
 			if (siswaData) {
-				const { data: klsData } = await supabase.from('kelas').select('id_wali_kelas').eq('nama_kelas', siswaData.kelas).single();
+				const { data: klsData } = await db.from('kelas').select('id_wali_kelas').eq('nama_kelas', siswaData.kelas).single();
 				if (klsData && klsData.id_wali_kelas === userId) {
 					isWaliKelas = true;
 				}
@@ -257,8 +277,11 @@ export async function DELETE(req) {
 			}
 		}
 
-		const { error } = await supabase.from('poin').delete().eq('id', id);
+		const { data: deleted, error } = await db.from('poin').delete().eq('id', id).select();
 		if (error) throw error;
+		if (!deleted || deleted.length === 0) {
+			return NextResponse.json({ error: 'Data poin tidak ditemukan atau gagal dihapus.' }, { status: 404 });
+		}
 
 		return NextResponse.json({ success: true });
 	} catch (error) {

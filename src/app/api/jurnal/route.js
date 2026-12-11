@@ -5,6 +5,8 @@ import { getTimeWIB, calculateDurationMinutes, determineKBMStatus, resolveJamMul
 import { findConflictingSession, checkJamOverlap, normalizeJamKe } from '@/lib/absensiUtils';
 import { autoResolveFreedDrafts } from '@/lib/kbmConflictAutoResolver';
 
+export const dynamic = 'force-dynamic';
+
 function generateId() {
 	return Math.random().toString(36).substring(2, 11);
 }
@@ -104,7 +106,10 @@ export async function GET(req) {
 
 		return NextResponse.json(enrichedData, {
 			status: 200,
-			headers: { 'x-server-time': new Date().toISOString() },
+			headers: {
+				'x-server-time': new Date().toISOString(),
+				'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+			},
 		});
 	} catch (error) {
 		console.error('❌ Error GET jurnal:', error);
@@ -504,7 +509,7 @@ async function executeUpdateJurnal(supabase, body, userId, role) {
 	delete updates.sync_absensi;
 	delete updates.override_conflict;
 
-	let { error } = await supabase.from('jurnal').update(updates).eq('id', id);
+	let { data: updatedRows, error } = await supabase.from('jurnal').update(updates).eq('id', id).select();
 
 	// Fallback jika kolom baru belum ada di tabel Supabase
 	if (error) {
@@ -525,12 +530,16 @@ async function executeUpdateJurnal(supabase, body, userId, role) {
 			delete fallbackUpdates.status_verifikasi;
 			delete fallbackUpdates.konflik_dengan_id;
 			delete fallbackUpdates.catatan_admin;
-			const retry = await supabase.from('jurnal').update(fallbackUpdates).eq('id', id);
+			const retry = await supabase.from('jurnal').update(fallbackUpdates).eq('id', id).select();
 			error = retry.error;
+			updatedRows = retry.data;
 		}
 	}
 
 	if (error) throw error;
+	if (!updatedRows || updatedRows.length === 0) {
+		return NextResponse.json({ error: 'Data jurnal tidak ditemukan atau akses ubah ditolak.' }, { status: 403 });
+	}
 
 	// Otomatis cek & sahkan draft rekan yang sebelumnya terblokir jika kelas/tanggal/jam KBM ini dipindahkan
 	await autoResolveFreedDrafts({
@@ -619,8 +628,11 @@ export async function DELETE(req) {
 			}
 		}
 
-		const { error } = await supabase.from('jurnal').delete().eq('id', id);
+		const { data: deletedRows, error } = await supabase.from('jurnal').delete().eq('id', id).select();
 		if (error) throw error;
+		if (!deletedRows || deletedRows.length === 0) {
+			return NextResponse.json({ error: 'Data jurnal tidak ditemukan atau akses hapus ditolak.' }, { status: 403 });
+		}
 
 		// Otomatis bebaskan draft antrean yang sebelumnya terhalang oleh jurnal ini
 		if (targetJournal) {

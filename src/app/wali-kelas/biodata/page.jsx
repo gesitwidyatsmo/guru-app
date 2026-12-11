@@ -26,6 +26,13 @@ import ModalMassalDiterimaSiswa from '@/app/components/ModalMassalDiterimaSiswa'
 
 const getPhone = (s) => s?.no_hp || s?.telepon_siswa || '';
 const getWaliName = (s) => s?.nama_wali || s?.wali_siswa || '';
+const sortSiswaByAbsenAndName = (list = []) =>
+	[...list].sort((a, b) => {
+		const absA = a?.nomor_absen ?? Number.POSITIVE_INFINITY;
+		const absB = b?.nomor_absen ?? Number.POSITIVE_INFINITY;
+		if (absA !== absB) return absA - absB;
+		return String(a?.nama_lengkap || '').localeCompare(String(b?.nama_lengkap || ''), 'id');
+	});
 
 function WaliKelasBiodataContent() {
 	const router = useRouter();
@@ -48,34 +55,49 @@ function WaliKelasBiodataContent() {
 	const [selectedSiswa, setSelectedSiswa] = useState(null);
 	const [isMassalDiterimaOpen, setIsMassalDiterimaOpen] = useState(false);
 
-	const fetchHubData = useCallback(async () => {
-		try {
-			setRefreshing(true);
-			const url = requestedKelasId
-				? `/api/wali-kelas/my-class?id_kelas=${encodeURIComponent(requestedKelasId)}`
-				: '/api/wali-kelas/my-class';
-			const res = await fetch(url, { cache: 'no-store' });
-			if (!res.ok) {
-				if (res.status === 401) {
-					router.replace('/login');
-					return;
+	const fetchHubData = useCallback(
+		async ({ silent = false } = {}) => {
+			try {
+				setRefreshing(true);
+				const params = new URLSearchParams({
+					scope: 'biodata',
+					_t: String(Date.now()),
+				});
+				if (requestedKelasId) {
+					params.set('id_kelas', requestedKelasId);
 				}
-				throw new Error('Gagal memuat data rombel wali kelas.');
+				const url = `/api/wali-kelas/my-class?${params.toString()}`;
+				const res = await fetch(url, {
+					cache: 'no-store',
+					headers: { 'Cache-Control': 'no-cache' },
+				});
+				if (!res.ok) {
+					if (res.status === 401) {
+						router.replace('/login');
+						return false;
+					}
+					throw new Error('Gagal memuat data rombel wali kelas.');
+				}
+				const data = await res.json();
+				setDataHub(data);
+				return true;
+			} catch (err) {
+				console.error('Error load wali kelas data:', err);
+				if (!silent) {
+					Swal.fire({
+						icon: 'error',
+						title: 'Gagal Memuat Data',
+						text: err.message || 'Terjadi kesalahan sistem',
+					});
+				}
+				return false;
+			} finally {
+				setLoading(false);
+				setRefreshing(false);
 			}
-			const data = await res.json();
-			setDataHub(data);
-		} catch (err) {
-			console.error('Error load wali kelas data:', err);
-			Swal.fire({
-				icon: 'error',
-				title: 'Gagal Memuat Data',
-				text: err.message || 'Terjadi kesalahan sistem',
-			});
-		} finally {
-			setLoading(false);
-			setRefreshing(false);
-		}
-	}, [router, requestedKelasId]);
+		},
+		[router, requestedKelasId]
+	);
 
 	useEffect(() => {
 		fetchHubData();
@@ -156,12 +178,43 @@ function WaliKelasBiodataContent() {
 				json = {};
 			}
 
-			if (!res.ok) {
+			if (!res.ok || json.success !== true) {
 				throw new Error(json.error || `Gagal menyimpan biodata siswa (HTTP ${res.status}).`);
 			}
 
+			const savedRow = json.data && typeof json.data === 'object' ? json.data : payload;
+			if (savedRow) {
+				setDataHub((prev) => {
+					if (!prev) return prev;
+					const currentAll = Array.isArray(prev.allSiswa)
+						? prev.allSiswa
+						: Array.isArray(prev.siswaList)
+							? prev.siswaList
+							: [];
+					const targetKelasNama = prev.kelas?.nama_kelas || '';
+					let nextAll;
+					if (isCreate) {
+						const exists = savedRow.id && currentAll.some((s) => String(s.id) === String(savedRow.id));
+						nextAll = exists
+							? currentAll.map((s) => (String(s.id) === String(savedRow.id) ? { ...s, ...savedRow } : s))
+							: [...currentAll, savedRow];
+					} else {
+						nextAll = currentAll
+							.map((s) => (String(s.id) === String(savedRow.id) ? { ...s, ...savedRow } : s))
+							.filter((s) => !targetKelasNama || !s.kelas || s.kelas === targetKelasNama);
+					}
+					const sortedAll = sortSiswaByAbsenAndName(nextAll);
+					return {
+						...prev,
+						allSiswa: sortedAll,
+						siswaList: sortedAll.filter((s) => s.status === 'Aktif'),
+					};
+				});
+			}
+
 			setIsModalOpen(false);
-			await fetchHubData();
+			setSelectedSiswa(null);
+			await fetchHubData({ silent: true });
 			swalSuccess(
 				'Berhasil!',
 				customSuccessMsg || (isCreate ? 'Siswa baru berhasil ditambahkan ke rombel.' : 'Biodata siswa berhasil diperbarui.'),
@@ -235,7 +288,17 @@ function WaliKelasBiodataContent() {
 		});
 
 		if (result.isConfirmed) {
-			await fetchHubData();
+			setDataHub((prev) => {
+				if (!prev) return prev;
+				const currentAll = Array.isArray(prev.allSiswa) ? prev.allSiswa : prev.siswaList || [];
+				const nextAll = currentAll.filter((s) => String(s.id) !== String(siswa.id));
+				return {
+					...prev,
+					allSiswa: nextAll,
+					siswaList: nextAll.filter((s) => s.status === 'Aktif'),
+				};
+			});
+			await fetchHubData({ silent: true });
 			swalSuccess('Terhapus!', 'Data siswa berhasil dihapus.', 2000);
 		}
 	};
@@ -451,7 +514,7 @@ function WaliKelasBiodataContent() {
 
 						{/* Refresh */}
 						<button
-							onClick={fetchHubData}
+							onClick={() => fetchHubData()}
 							disabled={refreshing}
 							className='self-start lg:self-auto px-3 py-1.5 bg-yellow-100 hover:bg-yellow-200 text-black text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5 cursor-pointer'>
 							<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -831,7 +894,7 @@ function WaliKelasBiodataContent() {
 				<ModalMassalDiterimaSiswa
 					isOpen={isMassalDiterimaOpen}
 					onClose={() => setIsMassalDiterimaOpen(false)}
-					onSuccess={fetchHubData}
+					onSuccess={() => fetchHubData()}
 					defaultKelas={kelas?.nama_kelas || ''}
 					students={allStudents}
 					lockKelas={true}

@@ -5,6 +5,7 @@ import Swal from 'sweetalert2';
 import { X, Edit3, UserPlus, Check } from 'lucide-react';
 
 const EMPTY_KELAS_LIST = [];
+const JENIS_TINGGAL_OPTIONS = ['Bersama orang tua', 'Asrama', 'Kost', 'Wali', 'Lainnya'];
 
 const EMPTY_BIODATA_FORM = {
 	id: '',
@@ -539,6 +540,9 @@ export default function ModalEditBiodataSiswa({
 										<option value='Kost'>Kost</option>
 										<option value='Wali'>Wali</option>
 										<option value='Lainnya'>Lainnya</option>
+										{formData.jenis_tinggal && !JENIS_TINGGAL_OPTIONS.includes(formData.jenis_tinggal) && (
+											<option value={formData.jenis_tinggal}>{formData.jenis_tinggal}</option>
+										)}
 									</select>
 								</div>
 								<div>

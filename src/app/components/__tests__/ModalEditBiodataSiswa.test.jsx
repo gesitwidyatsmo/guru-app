@@ -55,6 +55,37 @@ describe('Biodata Modals Regression Tests', () => {
 		expect(screen.getByDisplayValue('Pak Joko')).toBeInTheDocument();
 	});
 
+	it('preserves non-preset jenis_tinggal values like Pesantren when editing', () => {
+		const onSubmit = jest.fn();
+		render(
+			<ModalEditBiodataSiswa
+				isOpen={true}
+				onClose={jest.fn()}
+				onSubmit={onSubmit}
+				defaultKelas='VII.A'
+				isCreate={false}
+				initialData={{
+					id: 'SIS-2',
+					nama_lengkap: 'Ahmad Zaki',
+					kelas: 'VII.A',
+					jenis_tinggal: 'Pesantren',
+				}}
+			/>
+		);
+
+		fireEvent.click(screen.getByText(/Alamat & Kontak/i));
+		expect(screen.getByDisplayValue('Pesantren')).toBeInTheDocument();
+
+		fireEvent.click(screen.getByText(/Simpan Perubahan/i));
+		expect(onSubmit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				id: 'SIS-2',
+				jenis_tinggal: 'Pesantren',
+			}),
+			false
+		);
+	});
+
 	it('allows typing diterima_di_kelas in ModalMassalDiterimaSiswa when kelasList prop is omitted', () => {
 		render(
 			<ModalMassalDiterimaSiswa

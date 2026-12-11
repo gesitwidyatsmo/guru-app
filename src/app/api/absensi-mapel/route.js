@@ -4,6 +4,8 @@ import { calculateAttendanceSummary, findConflictingSession, normalizeJamKe } fr
 import { verifyGeofence } from '@/lib/geofenceServer';
 import { getTimeWIB } from '@/lib/kbmRealtimeUtils';
 
+export const dynamic = 'force-dynamic';
+
 const generateId = () => Math.random().toString(36).slice(2, 11);
 const normDate = (v) => String(v ?? '').slice(0, 10);
 
@@ -179,7 +181,9 @@ export async function GET(req) {
 		});
 
 		pertemuan.sort((a, b) => new Date(a.tanggal) - new Date(b.tanggal));
-		return NextResponse.json(pertemuan);
+		return NextResponse.json(pertemuan, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('GET /absensi-mapel Error:', error);
 		return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -326,19 +330,24 @@ export async function POST(req) {
 			}
 			updates.updated_at = new Date().toISOString();
 			
-			let { error: updErr } = await supabase.from('absensi_mapel').update(updates).eq('sesi_id', sesiId);
+			let { data: updatedMapel, error: updErr } = await supabase.from('absensi_mapel').update(updates).eq('sesi_id', sesiId).select();
 			if (updErr && (updErr.code === 'PGRST204' || updErr.code === '42703' || String(updErr.message || '').includes('column'))) {
 				const safeUpdates = { ...updates };
 				delete safeUpdates.updated_at;
 				delete safeUpdates.waktu_absen;
 				if (Object.keys(safeUpdates).length > 0) {
-					const retry = await supabase.from('absensi_mapel').update(safeUpdates).eq('sesi_id', sesiId);
+					const retry = await supabase.from('absensi_mapel').update(safeUpdates).eq('sesi_id', sesiId).select();
 					updErr = retry.error;
+					updatedMapel = retry.data;
 				} else {
 					updErr = null;
+					updatedMapel = [existingSesi];
 				}
 			}
 			if (updErr) throw updErr;
+			if (!updatedMapel || updatedMapel.length === 0) {
+				throw new Error('Sesi absensi mapel tidak ditemukan atau akses ubah ditolak.');
+			}
 
 			const { error: delErr } = await supabase.from('absensi_mapel_siswa').delete().eq('sesi_id', sesiId);
 			if (delErr) throw delErr;

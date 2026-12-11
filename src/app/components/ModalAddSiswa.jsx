@@ -212,10 +212,10 @@ export function ModalAddSiswa({ isOpen, onClose, onRefresh, currentKelas }) {
 
 			const result = await res.json();
 			Swal.close();
-			await swalSuccess('Tersimpan', 'Data berhasil disimpan');
 
 			if (!res.ok) throw new Error(result.error || 'Gagal import data');
 
+			await swalSuccess('Tersimpan', result.message || 'Data berhasil disimpan');
 			await onRefresh();
 			onClose();
 			setFile(null);

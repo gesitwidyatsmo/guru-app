@@ -41,9 +41,9 @@ export default function KurikulumKelasPage() {
 		try {
 			setLoading(true);
 			const [resKelas, resUsers, resSiswa, pProfile] = await Promise.all([
-				fetch('/api/kelas?all=true'),
-				fetch('/api/users'),
-				fetch('/api/siswa'),
+				fetch('/api/kelas?all=true', { cache: 'no-store' }),
+				fetch('/api/users', { cache: 'no-store' }),
+				fetch('/api/siswa', { cache: 'no-store' }),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
 
@@ -141,8 +141,8 @@ export default function KurikulumKelasPage() {
 			const url = '/api/kelas';
 			const method = isEditMode ? 'PUT' : 'POST';
 			const body = isEditMode
-				? { id: editId, kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null }
-				: { kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null };
+				? { id: editId, nama_kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null }
+				: { nama_kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null };
 
 			const res = await fetch(url, {
 				method,
@@ -163,7 +163,7 @@ export default function KurikulumKelasPage() {
 			});
 
 			setIsModalOpen(false);
-			loadData();
+			await loadData();
 		} catch (err) {
 			Swal.fire('Gagal Menyimpan', err.message, 'error');
 		} finally {
@@ -205,7 +205,7 @@ export default function KurikulumKelasPage() {
 			if (!res.ok) throw new Error(data.error || 'Gagal menghapus rombel kelas.');
 
 			Swal.fire('Terhapus!', `Rombel ${item.kelas} berhasil dihapus.`, 'success');
-			loadData();
+			await loadData();
 		} catch (err) {
 			Swal.fire('Error', err.message, 'error');
 		}

@@ -11,6 +11,8 @@ import {
 } from '@/lib/eraporAuth';
 import { fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
 
+export const dynamic = 'force-dynamic';
+
 async function requireMapelWriteAuth(request) {
 	const db = supabaseAdmin || (await createClient());
 	const auth = await getERaporAuth(request, db);

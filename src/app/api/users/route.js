@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
+export const dynamic = 'force-dynamic';
+
 function generateUID() {
 	return 'UID-' + Date.now() + Math.random().toString(36).substring(2, 6).toUpperCase();
 }
@@ -30,7 +32,10 @@ export async function GET(req) {
 
 		if (error) throw error;
 
-		return NextResponse.json(users || [], { status: 200 });
+		return NextResponse.json(users || [], {
+			status: 200,
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('Error GET Pengguna:', error);
 		return NextResponse.json({ error: 'Terjadi kesalahan sistem.' }, { status: 500 });

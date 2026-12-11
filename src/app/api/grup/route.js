@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { getTodayDateString } from '@/lib/dateUtils';
 
+export const dynamic = 'force-dynamic';
+
 function generateId() {
 	return 'GRP-' + Date.now().toString(36).toUpperCase();
 }
@@ -77,7 +79,9 @@ export async function GET(req) {
 			};
 		});
 
-		return NextResponse.json(groups);
+		return NextResponse.json(groups, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('API Error:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });
@@ -141,11 +145,14 @@ export async function PUT(req) {
 		}
 
 		// UPDATE DATA
-		const { error } = await supabase.from('grup').update({
+		const { data: updatedGrup, error } = await supabase.from('grup').update({
 			data_json: data_grup
-		}).eq('id', id);
+		}).eq('id', id).select();
 
 		if (error) throw error;
+		if (!updatedGrup || updatedGrup.length === 0) {
+			return NextResponse.json({ error: 'Grup tidak ditemukan atau akses ubah ditolak.' }, { status: 403 });
+		}
 
 		return NextResponse.json({ success: true, message: 'Berhasil diupdate' });
 	} catch (error) {
@@ -180,9 +187,12 @@ export async function DELETE(req) {
 			return NextResponse.json({ error: 'Akses Ditolak: Anda mencoba menghapus Formasi Grup kolega.' }, { status: 403 });
 		}
 
-		const { error } = await supabase.from('grup').delete().eq('id', id);
+		const { data: deletedGrup, error } = await supabase.from('grup').delete().eq('id', id).select();
 
 		if (error) throw error;
+		if (!deletedGrup || deletedGrup.length === 0) {
+			return NextResponse.json({ error: 'Grup tidak ditemukan atau akses hapus ditolak.' }, { status: 403 });
+		}
 
 		return NextResponse.json({ success: true, message: 'Grup berhasil dihapus' });
 	} catch (error) {

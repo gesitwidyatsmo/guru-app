@@ -14,6 +14,12 @@ import {
 } from '@/lib/eraporAuth';
 import { fetchPeriodKbmAndJadwal, isMissingColumnError } from '@/lib/eraporServerUtils';
 
+export const dynamic = 'force-dynamic';
+
+const NO_STORE_HEADERS = {
+	'Cache-Control': 'no-store, no-cache, must-revalidate',
+};
+
 const SISWA_FULL_READ_ROLES = new Set([
 	...PRIVILEGED_ROLES,
 	'Kesiswaan',
@@ -31,21 +37,28 @@ async function mutateSiswaWithLegacyMirror(db, mode, payload, id = null, rawBody
 		mirrored.wali_siswa = mirrored.nama_wali;
 	}
 
-	const runMutation = (dataToSave) =>
-		mode === 'insert'
-			? db.from('siswa').insert(dataToSave)
-			: db.from('siswa').update(dataToSave).eq('id', id);
+	const runMutation = (dataToSave) => {
+		const baseQuery =
+			mode === 'insert'
+				? db.from('siswa').insert(dataToSave)
+				: db.from('siswa').update(dataToSave).eq('id', id);
+		return typeof baseQuery?.select === 'function' ? baseQuery.select('*') : baseQuery;
+	};
 
-	let { error } = await runMutation(mirrored);
+	let { data, error } = await runMutation(mirrored);
 	if (
 		isMissingColumnError(error) &&
 		('telepon_siswa' in mirrored || 'wali_siswa' in mirrored)
 	) {
 		const { telepon_siswa: _t, wali_siswa: _w, ...withoutLegacy } = mirrored;
 		const retry = await runMutation(withoutLegacy);
+		data = retry.data;
 		error = retry.error;
 	}
-	return error;
+	return {
+		data: Array.isArray(data) ? data : data ? [data] : null,
+		error,
+	};
 }
 
 // --- METHOD GET (Ambil Data) ---
@@ -141,7 +154,7 @@ export async function GET(req) {
 			throw error;
 		}
 
-		return NextResponse.json(siswaList || []);
+		return NextResponse.json(siswaList || [], { headers: NO_STORE_HEADERS });
 	} catch (error) {
 		console.error('GET Siswa Error:', error);
 		return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -206,10 +219,14 @@ export async function POST(request) {
 				}
 			});
 
-			const error = await mutateSiswaWithLegacyMirror(db, 'insert', newStudent);
+			const { data: insertedRows, error } = await mutateSiswaWithLegacyMirror(db, 'insert', newStudent);
 
 			if (error) throw error;
-			return NextResponse.json({ success: true, message: 'Berhasil menambah siswa baru' });
+			const createdStudent = insertedRows?.[0] || newStudent;
+			return NextResponse.json(
+				{ success: true, message: 'Berhasil menambah siswa baru', data: createdStudent },
+				{ headers: NO_STORE_HEADERS }
+			);
 		}
 
 		// === CASE 2: BULK IMPORT (FormData) ===
@@ -306,10 +323,20 @@ export async function PUT(req) {
 			}
 		});
 
-		const error = await mutateSiswaWithLegacyMirror(db, 'update', updates, id, body);
+		const { data: updatedRows, error } = await mutateSiswaWithLegacyMirror(db, 'update', updates, id, body);
 		if (error) throw error;
+		if (Array.isArray(updatedRows) && updatedRows.length === 0) {
+			return NextResponse.json(
+				{ error: 'Perubahan biodata gagal diterapkan ke database (tidak ada baris siswa yang diperbarui).' },
+				{ status: 500, headers: NO_STORE_HEADERS }
+			);
+		}
+		const updatedStudent = updatedRows?.[0] || { ...targetSiswa, ...updates, id };
 
-		return NextResponse.json({ success: true, message: 'Data berhasil diperbarui' });
+		return NextResponse.json(
+			{ success: true, message: 'Data berhasil diperbarui', data: updatedStudent },
+			{ headers: NO_STORE_HEADERS }
+		);
 	} catch (error) {
 		console.error('PUT Error:', error);
 		return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });

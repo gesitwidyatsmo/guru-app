@@ -66,8 +66,8 @@ export default function KurikulumMapelPage() {
 		try {
 			setLoading(true);
 			const [resMapel, resKktp, prof] = await Promise.all([
-				fetch('/api/mapel?all=true'),
-				fetch('/api/kktp'),
+				fetch('/api/mapel?all=true', { cache: 'no-store' }),
+				fetch('/api/kktp', { cache: 'no-store' }),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
 

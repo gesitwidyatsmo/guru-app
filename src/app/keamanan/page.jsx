@@ -142,8 +142,8 @@ export default function KeamananDashboard() {
 	// 2. Fetch Master Kelas & Siswa
 	useEffect(() => {
 		Promise.all([
-			fetch('/api/kelas').then((r) => (r.ok ? r.json() : [])),
-			fetch('/api/siswa').then((r) => (r.ok ? r.json() : [])),
+			fetch('/api/kelas', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+			fetch('/api/siswa', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
 		])
 			.then(([dataKelas, dataSiswa]) => {
 				setKelasList(Array.isArray(dataKelas) ? dataKelas : []);
@@ -170,7 +170,7 @@ export default function KeamananDashboard() {
 				params.append('gender', selectedGenderFilter);
 			}
 
-			const res = await fetch(`/api/keamanan/surat?${params.toString()}`);
+			const res = await fetch(`/api/keamanan/surat?${params.toString()}`, { cache: 'no-store' });
 			if (res.ok) {
 				const json = await res.json();
 				setSuratList(json.data || []);
@@ -469,7 +469,7 @@ export default function KeamananDashboard() {
 				timer: 1500,
 				showConfirmButton: false,
 			});
-			fetchSuratList();
+			await fetchSuratList();
 		} catch (err) {
 			Swal.fire('Error', err.message, 'error');
 		}
@@ -500,7 +500,7 @@ export default function KeamananDashboard() {
 			});
 			if (!res.ok) throw new Error('Gagal membatalkan surat');
 			Swal.fire('Dibatalkan', 'Surat telah ditandai batal.', 'success');
-			fetchSuratList();
+			await fetchSuratList();
 		} catch (err) {
 			Swal.fire('Error', err.message, 'error');
 		}

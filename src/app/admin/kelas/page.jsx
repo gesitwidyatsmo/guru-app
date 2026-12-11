@@ -39,10 +39,10 @@ export default function AdminKelasPage() {
 		try {
 			setLoading(true);
 			const [resKelas, resUsers, resSiswa, resAuth] = await Promise.all([
-				fetch('/api/kelas?all=true'),
-				fetch('/api/users'),
-				fetch('/api/siswa'),
-				fetch('/api/auth/me'),
+				fetch('/api/kelas?all=true', { cache: 'no-store' }),
+				fetch('/api/users', { cache: 'no-store' }),
+				fetch('/api/siswa', { cache: 'no-store' }),
+				fetch('/api/auth/me', { cache: 'no-store' }),
 			]);
 
 			if (resAuth.ok) {
@@ -143,8 +143,8 @@ export default function AdminKelasPage() {
 			const url = '/api/kelas';
 			const method = isEditMode ? 'PUT' : 'POST';
 			const body = isEditMode
-				? { id: editId, kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null }
-				: { kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null };
+				? { id: editId, nama_kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null }
+				: { nama_kelas: namaKelas, id_wali_kelas: formData.id_wali_kelas || null };
 
 			const res = await fetch(url, {
 				method,

@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES } from '@/lib/eraporAuth';
 import { fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
 
+export const dynamic = 'force-dynamic';
+
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
 async function requireKelasManageAuth(request, actionLabel = 'mengelola kelas') {
@@ -126,7 +128,9 @@ export async function GET(request) {
 			};
 		});
 
-		return NextResponse.json(formattedData);
+		return NextResponse.json(formattedData, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('Error in GET /api/kelas:', error);
 		return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -140,15 +144,16 @@ export async function POST(request) {
 		if (authErr) return authErr;
 
 		const body = await request.json();
-		const { nama_kelas, id_wali_kelas } = body;
+		const { nama_kelas, kelas, id_wali_kelas } = body;
+		const resolvedNamaKelas = String(nama_kelas !== undefined ? nama_kelas : (kelas || '')).trim();
 
-		if (!nama_kelas) {
+		if (!resolvedNamaKelas) {
 			return NextResponse.json({ error: 'Nama kelas wajib diisi' }, { status: 400 });
 		}
 
 		const newKelas = {
 			id: `KLS-${generateId().toUpperCase()}`,
-			nama_kelas,
+			nama_kelas: resolvedNamaKelas,
 			id_wali_kelas: id_wali_kelas || null,
 			created_at: new Date().toISOString(),
 		};
@@ -170,15 +175,34 @@ export async function PUT(request) {
 		if (authErr) return authErr;
 
 		const body = await request.json();
-		const { id, nama_kelas, id_wali_kelas } = body;
+		const { id, nama_kelas, kelas, id_wali_kelas, wali_kelas } = body;
 
 		if (!id) {
 			return NextResponse.json({ error: 'ID Kelas wajib diisi' }, { status: 400 });
 		}
 
+		const resolvedNamaKelas = nama_kelas !== undefined ? nama_kelas : kelas;
 		const updateData = {};
-		if (nama_kelas !== undefined) updateData.nama_kelas = nama_kelas;
-		if (id_wali_kelas !== undefined) updateData.id_wali_kelas = id_wali_kelas;
+		if (resolvedNamaKelas !== undefined && String(resolvedNamaKelas).trim() !== '') {
+			updateData.nama_kelas = String(resolvedNamaKelas).trim();
+		}
+		if (id_wali_kelas !== undefined) {
+			updateData.id_wali_kelas = id_wali_kelas || null;
+		} else if (wali_kelas && wali_kelas !== 'Belum ditentukan') {
+			// Dukungan kompatibilitas jika UI detail kelas mengirim nama wali kelas
+			const { data: waliUser } = await db
+				.from('users')
+				.select('id_user')
+				.ilike('nama_lengkap', String(wali_kelas).trim())
+				.maybeSingle();
+			if (waliUser?.id_user) {
+				updateData.id_wali_kelas = waliUser.id_user;
+			}
+		}
+
+		if (Object.keys(updateData).length === 0) {
+			return NextResponse.json({ error: 'Tidak ada data perubahan yang valid dikirim.' }, { status: 400 });
+		}
 
 		const { data, error } = await db
 			.from('kelas')
@@ -187,6 +211,9 @@ export async function PUT(request) {
 			.select();
 
 		if (error) throw error;
+		if (!data || data.length === 0) {
+			return NextResponse.json({ error: 'Data kelas tidak ditemukan atau gagal diperbarui.' }, { status: 404 });
+		}
 		return NextResponse.json(data[0]);
 	} catch (error) {
 		console.error('Error in PUT /api/kelas:', error);
@@ -207,10 +234,13 @@ export async function DELETE(request) {
 			return NextResponse.json({ error: 'ID Kelas wajib disertakan' }, { status: 400 });
 		}
 
-		const { error } = await db.from('kelas').delete().eq('id', id);
+		const { data: deleted, error } = await db.from('kelas').delete().eq('id', id).select();
 		if (error) throw error;
+		if (!deleted || deleted.length === 0) {
+			return NextResponse.json({ error: 'Data kelas tidak ditemukan' }, { status: 404 });
+		}
 
-		return NextResponse.json({ message: 'Kelas berhasil dihapus' });
+		return NextResponse.json({ success: true, message: 'Kelas berhasil dihapus' });
 	} catch (error) {
 		console.error('Error in DELETE /api/kelas:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });

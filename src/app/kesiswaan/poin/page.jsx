@@ -88,9 +88,9 @@ export default function KesiswaanPoinPage() {
 			setLoading(true);
 			const periodeQuery = buildPeriodeQuery();
 			const [resPoin, resSiswa, resKelas, resProfile] = await Promise.all([
-				fetch(`/api/poin?${periodeQuery}`).catch(() => ({ ok: false })),
-				fetch('/api/siswa').catch(() => ({ ok: false })),
-				fetch('/api/kelas').catch(() => ({ ok: false })),
+				fetch(`/api/poin?${periodeQuery}`, { cache: 'no-store' }).catch(() => ({ ok: false })),
+				fetch('/api/siswa', { cache: 'no-store' }).catch(() => ({ ok: false })),
+				fetch('/api/kelas', { cache: 'no-store' }).catch(() => ({ ok: false })),
 				fetchSchoolProfile().catch(() => null),
 			]);
 
@@ -412,7 +412,7 @@ export default function KesiswaanPoinPage() {
 					timer: 1500,
 				});
 
-				fetchData();
+				await fetchData();
 			} catch (err) {
 				Swal.fire({
 					icon: 'error',

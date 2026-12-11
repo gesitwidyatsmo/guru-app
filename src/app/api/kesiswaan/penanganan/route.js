@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req) {
 	try {
 		const { searchParams } = new URL(req.url);
@@ -111,6 +113,8 @@ export async function GET(req) {
 			kelasList,
 			waliKelasMap,
 			allSiswa,
+		}, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
 		});
 	} catch (err) {
 		console.error('API Penanganan GET Error:', err);

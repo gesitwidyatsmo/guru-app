@@ -5,51 +5,66 @@ import { normStatus, evaluateDailyAttendance, calculateHariAlfa, isJumatOrLibur 
 import { getERaporAuth, getWaliClassesForUser } from '@/lib/eraporAuth';
 import { fetchSiswaSafe } from '@/utils/erapor';
 
+export const dynamic = 'force-dynamic';
+
+const NO_STORE_HEADERS = {
+	'Cache-Control': 'no-store, no-cache, must-revalidate',
+};
+
 export async function GET(req) {
 	try {
 		const { searchParams } = new URL(req.url);
 		const requestedKelasId = searchParams.get('id_kelas');
+		const scope = searchParams.get('scope') || 'full';
 
 		// Ambil identitas user secara aman dari token tertandatangani / Supabase Auth
 		const { userId, role: userRole, userName } = await getERaporAuth(req, supabaseAdmin);
 
 		if (!userId) {
-			return NextResponse.json({ error: 'Belum terautentikasi' }, { status: 401 });
+			return NextResponse.json({ error: 'Belum terautentikasi' }, { status: 401, headers: NO_STORE_HEADERS });
 		}
 
-		// Ambil tahun ajar aktif
-		const { data: activeTA } = await supabaseAdmin
-			.from('tahun_ajar')
-			.select('id, nama, semester, is_aktif')
-			.eq('is_aktif', true)
-			.maybeSingle();
+		// Ambil tahun ajar aktif & kelas binaan secara paralel
+		const canPreviewRequestedClass = Boolean(
+			requestedKelasId && ['Admin', 'Kepala Sekolah', 'Kurikulum', 'Superadmin'].includes(userRole)
+		);
 
-		// Cari kelas binaan
-		let targetKelas = null;
+		const [activeTARes, initialKelasRes] = await Promise.all([
+			supabaseAdmin
+				.from('tahun_ajar')
+				.select('id, nama, semester, is_aktif')
+				.eq('is_aktif', true)
+				.maybeSingle(),
+			canPreviewRequestedClass
+				? supabaseAdmin
+						.from('kelas')
+						.select('id, nama_kelas, wali_kelas, id_wali_kelas')
+						.eq('id', requestedKelasId)
+						.maybeSingle()
+				: getWaliClassesForUser(supabaseAdmin, { userId, userName }),
+		]);
 
-		// Jika Admin, Kurikulum, Kepsek, atau Superadmin meminta preview kelas tertentu
-		if (requestedKelasId && ['Admin', 'Kepala Sekolah', 'Kurikulum', 'Superadmin'].includes(userRole)) {
-			const { data: kls } = await supabaseAdmin
-				.from('kelas')
-				.select('id, nama_kelas, wali_kelas, id_wali_kelas')
-				.eq('id', requestedKelasId)
-				.maybeSingle();
-			if (kls) targetKelas = kls;
-		}
+		const activeTA = activeTARes?.data || null;
+		let targetKelas = canPreviewRequestedClass
+			? initialKelasRes?.data || null
+			: (initialKelasRes || [])[0] || null;
 
-		// Jika belum ketemu, cek daftar kelas wali secara konsisten
-		if (!targetKelas && userId) {
+		// Jika preview kelas tidak ditemukan, fallback ke daftar kelas wali milik user
+		if (!targetKelas && canPreviewRequestedClass && userId) {
 			const waliClasses = await getWaliClassesForUser(supabaseAdmin, { userId, userName });
 			targetKelas = waliClasses[0] || null;
 		}
 
 		// Jika bukan wali kelas aktif
 		if (!targetKelas) {
-			return NextResponse.json({
-				isWaliKelas: false,
-				message: 'User tidak memiliki rombel kelas binaan aktif.',
-				kelas: null,
-			});
+			return NextResponse.json(
+				{
+					isWaliKelas: false,
+					message: 'User tidak memiliki rombel kelas binaan aktif.',
+					kelas: null,
+				},
+				{ headers: NO_STORE_HEADERS }
+			);
 		}
 
 		const namaKelas = targetKelas.nama_kelas;
@@ -69,16 +84,83 @@ export async function GET(req) {
 		const totalPerempuan = siswaList.filter((s) => s.jenis_kelamin === 'Perempuan').length;
 		const siswaIds = siswaList.map((s) => s.id);
 
-		// 4. AMBIL STATUS ABSENSI HARI INI (HARIAN & MAPEL)
+		// Mode ringan khusus halaman CRUD Biodata (tanpa beban query absensi/poin harian)
+		if (scope === 'biodata') {
+			return NextResponse.json(
+				{
+					isWaliKelas: true,
+					userRole,
+					kelas: {
+						id: targetKelas.id,
+						nama_kelas: targetKelas.nama_kelas,
+						wali_kelas: targetKelas.wali_kelas || userName,
+						id_wali_kelas: targetKelas.id_wali_kelas,
+					},
+					tahunAjar: activeTA || { nama: '2026/2027', semester: 1 },
+					stats: {
+						totalSiswa,
+						lakiLaki: totalLaki,
+						perempuan: totalPerempuan,
+					},
+					siswaList,
+					allSiswa: siswaRaw || [],
+				},
+				{ headers: NO_STORE_HEADERS }
+			);
+		}
+
+		// 4. AMBIL STATUS ABSENSI HARI INI (HARIAN & MAPEL) + POIN SECARA PARALEL
 		const todayStr = getTodayDateString();
 
-		// 4A. Ambil sesi resmi absensi_harian jika sudah pernah disimpan
-		const { data: sesiHarianResmi } = await supabaseAdmin
-			.from('absensi_harian')
-			.select('sesi_id, tanggal, kelas')
-			.eq('kelas', namaKelas)
-			.eq('tanggal', todayStr)
-			.maybeSingle();
+		const buildPoinPromise = () => {
+			if (siswaIds.length === 0) return Promise.resolve({ data: [] });
+			let poinQuery = supabaseAdmin
+				.from('poin')
+				.select('id, siswa_id, tipe, poin, aktifitas, tanggal, keterangan, created_at')
+				.in('siswa_id', siswaIds)
+				.order('tanggal', { ascending: false });
+
+			// Filter per periode akademik aktif agar tidak akumulasi lintas tahun ajar
+			if (activeTA?.nama) poinQuery = poinQuery.eq('tahun_ajar', activeTA.nama);
+			if (activeTA?.semester) poinQuery = poinQuery.eq('semester', activeTA.semester);
+			return poinQuery;
+		};
+
+		const [sesiHarianRes, sesiMapelRes, poinRes] = await Promise.all([
+			// 4A. Ambil sesi resmi absensi_harian jika sudah pernah disimpan
+			supabaseAdmin
+				.from('absensi_harian')
+				.select('sesi_id, tanggal, kelas')
+				.eq('kelas', namaKelas)
+				.eq('tanggal', todayStr)
+				.maybeSingle(),
+			// 4B. Ambil semua sesi absensi_mapel hari ini untuk kelas ini (Live Feed dari Guru Mapel)
+			supabaseAdmin
+				.from('absensi_mapel')
+				.select(`
+					sesi_id,
+					guru_id,
+					tanggal,
+					jam_ke,
+					kelas,
+					mapel,
+					users!absensi_mapel_guru_id_fkey(nama_lengkap),
+					absensi_mapel_siswa (
+						siswa_id,
+						status,
+						keterangan
+					)
+				`)
+				.eq('kelas', namaKelas)
+				.eq('tanggal', todayStr)
+				.order('jam_ke', { ascending: true }),
+			// 5. Ambil data poin perilaku kelas (difilter per periode aktif)
+			buildPoinPromise(),
+		]);
+
+		const sesiHarianResmi = sesiHarianRes?.data || null;
+		const sesiMapelTodayRaw = sesiMapelRes?.data || [];
+		const poinRows = poinRes?.data || [];
 
 		let officialDetails = [];
 		if (sesiHarianResmi) {
@@ -88,27 +170,6 @@ export async function GET(req) {
 				.eq('sesi_id', sesiHarianResmi.sesi_id);
 			officialDetails = harianRows || [];
 		}
-
-		// 4B. Ambil semua sesi absensi_mapel hari ini untuk kelas ini (Live Feed dari Guru Mapel)
-		const { data: sesiMapelTodayRaw } = await supabaseAdmin
-			.from('absensi_mapel')
-			.select(`
-				sesi_id,
-				guru_id,
-				tanggal,
-				jam_ke,
-				kelas,
-				mapel,
-				users!absensi_mapel_guru_id_fkey(nama_lengkap),
-				absensi_mapel_siswa (
-					siswa_id,
-					status,
-					keterangan
-				)
-			`)
-			.eq('kelas', namaKelas)
-			.eq('tanggal', todayStr)
-			.order('jam_ke', { ascending: true });
 
 		const sesiMapelToday = (sesiMapelTodayRaw || []).map((s) => ({
 			sesi_id: s.sesi_id,
@@ -256,7 +317,7 @@ export async function GET(req) {
 			})),
 		};
 
-		// 5. Ambil data poin perilaku kelas (difilter per periode aktif)
+		// 5. Olah data poin perilaku kelas (sudah diambil secara paralel di atas)
 		let poinStats = {
 			totalPositif: 0,
 			totalNegatif: 0,
@@ -266,86 +327,75 @@ export async function GET(req) {
 
 		let siswaPerhatian = [];
 
-		if (siswaIds.length > 0) {
-			let poinQuery = supabaseAdmin
-				.from('poin')
-				.select('id, siswa_id, tipe, poin, aktifitas, tanggal, keterangan, created_at')
-				.in('siswa_id', siswaIds)
-				.order('tanggal', { ascending: false });
+		if (siswaIds.length > 0 && poinRows && poinRows.length > 0) {
+			let pos = 0;
+			let neg = 0;
+			const siswaPoinMap = {};
 
-			// Filter per periode akademik aktif agar tidak akumulasi lintas tahun ajar
-			if (activeTA?.nama) poinQuery = poinQuery.eq('tahun_ajar', activeTA.nama);
-			if (activeTA?.semester) poinQuery = poinQuery.eq('semester', activeTA.semester);
+			poinRows.forEach((p) => {
+				const val = Math.abs(parseInt(p.poin || '0', 10));
+				if (String(p.tipe || '').toLowerCase() === 'positif') {
+					pos += val;
+					siswaPoinMap[p.siswa_id] = (siswaPoinMap[p.siswa_id] || 0) + val;
+				} else {
+					neg += val;
+					siswaPoinMap[p.siswa_id] = (siswaPoinMap[p.siswa_id] || 0) - val;
+				}
+			});
 
-			const { data: poinRows } = await poinQuery;
+			poinStats = {
+				totalPositif: pos,
+				totalNegatif: neg,
+				totalLog: poinRows.length,
+				recentLogs: poinRows.slice(0, 10).map((p) => {
+					const s = siswaList.find((sw) => String(sw.id) === String(p.siswa_id));
+					return {
+						...p,
+						nama_siswa: s?.nama_lengkap || 'Siswa',
+					};
+				}),
+			};
 
-			if (poinRows && poinRows.length > 0) {
-				let pos = 0;
-				let neg = 0;
-				const siswaPoinMap = {};
+			// Radar perhatian: Siswa dengan poin minus paling besar
+			const minusStudents = siswaList
+				.map((s) => ({
+					id: s.id,
+					nama_lengkap: s.nama_lengkap,
+					nis: s.nis,
+					skorPoin: siswaPoinMap[s.id] || 0,
+				}))
+				.filter((s) => s.skorPoin < 0)
+				.sort((a, b) => a.skorPoin - b.skorPoin);
 
-				poinRows.forEach((p) => {
-					const val = Math.abs(parseInt(p.poin || '0', 10));
-					if (String(p.tipe || '').toLowerCase() === 'positif') {
-						pos += val;
-						siswaPoinMap[p.siswa_id] = (siswaPoinMap[p.siswa_id] || 0) + val;
-					} else {
-						neg += val;
-						siswaPoinMap[p.siswa_id] = (siswaPoinMap[p.siswa_id] || 0) - val;
-					}
-				});
-
-				poinStats = {
-					totalPositif: pos,
-					totalNegatif: neg,
-					totalLog: poinRows.length,
-					recentLogs: poinRows.slice(0, 10).map((p) => {
-						const s = siswaList.find((sw) => String(sw.id) === String(p.siswa_id));
-						return {
-							...p,
-							nama_siswa: s?.nama_lengkap || 'Siswa',
-						};
-					}),
-				};
-
-				// Radar perhatian: Siswa dengan poin minus paling besar
-				const minusStudents = siswaList
-					.map((s) => ({
-						id: s.id,
-						nama_lengkap: s.nama_lengkap,
-						nis: s.nis,
-						skorPoin: siswaPoinMap[s.id] || 0,
-					}))
-					.filter((s) => s.skorPoin < 0)
-					.sort((a, b) => a.skorPoin - b.skorPoin);
-
-				siswaPerhatian = minusStudents.slice(0, 5);
-			}
+			siswaPerhatian = minusStudents.slice(0, 5);
 		}
 
-		return NextResponse.json({
-			isWaliKelas: true,
-			userRole,
-			kelas: {
-				id: targetKelas.id,
-				nama_kelas: targetKelas.nama_kelas,
-				wali_kelas: targetKelas.wali_kelas || userName,
-				id_wali_kelas: targetKelas.id_wali_kelas,
+		return NextResponse.json(
+			{
+				isWaliKelas: true,
+				userRole,
+				kelas: {
+					id: targetKelas.id,
+					nama_kelas: targetKelas.nama_kelas,
+					wali_kelas: targetKelas.wali_kelas || userName,
+					id_wali_kelas: targetKelas.id_wali_kelas,
+				},
+				tahunAjar: activeTA || { nama: '2026/2027', semester: 1 },
+				stats: {
+					totalSiswa,
+					lakiLaki: totalLaki,
+					perempuan: totalPerempuan,
+					absensiHariIni: absensiHariIniStats,
+					poin: poinStats,
+				},
+				siswaList,
+				allSiswa: siswaRaw || [],
+				siswaPerhatian,
+				siswaBolosList,
+				siswaMapelBreakdown,
 			},
-			tahunAjar: activeTA || { nama: '2026/2027', semester: 1 },
-			stats: {
-				totalSiswa,
-				lakiLaki: totalLaki,
-				perempuan: totalPerempuan,
-				absensiHariIni: absensiHariIniStats,
-				poin: poinStats,
-			},
-			siswaList,
-			allSiswa: siswaRaw || [],
-			siswaPerhatian,
-			siswaBolosList,
-			siswaMapelBreakdown,
-		});
+			{ headers: NO_STORE_HEADERS }
+		);
 	} catch (error) {
 		console.error('Error GET /api/wali-kelas/my-class:', error);
 		return NextResponse.json(

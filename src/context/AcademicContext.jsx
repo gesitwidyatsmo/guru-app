@@ -29,8 +29,8 @@ export function AcademicProvider({ children }) {
 
 			// Fetch periode aktif + list semua periode secara paralel
 			const [resAktif, resList] = await Promise.all([
-				fetch('/api/tahun-ajar/aktif'),
-				fetch('/api/tahun-ajar'),
+				fetch('/api/tahun-ajar/aktif', { cache: 'no-store' }),
+				fetch('/api/tahun-ajar', { cache: 'no-store' }),
 			]);
 
 			if (resAktif.ok) {
@@ -113,8 +113,8 @@ export function AcademicProvider({ children }) {
 	const refreshDaftar = useCallback(async () => {
 		try {
 			const [resAktif, resList] = await Promise.all([
-				fetch('/api/tahun-ajar/aktif'),
-				fetch('/api/tahun-ajar'),
+				fetch('/api/tahun-ajar/aktif', { cache: 'no-store' }),
+				fetch('/api/tahun-ajar', { cache: 'no-store' }),
 			]);
 			if (resAktif.ok) {
 				const aktif = await resAktif.json();

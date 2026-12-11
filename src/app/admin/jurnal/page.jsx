@@ -154,17 +154,17 @@ export default function AdminJurnalPage() {
 		try {
 			setLoading(true);
 			const [resConflicts, resJournals, resKelas, resUsers, resMapel, resAssignments, resWaSetting, resSchoolProfile] = await Promise.all([
-				fetch('/api/admin/jurnal?conflict_only=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : { conflicts: [] })),
-				fetch('/api/admin/jurnal', { credentials: 'include' }).then((r) => {
+				fetch('/api/admin/jurnal?conflict_only=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : { conflicts: [] })),
+				fetch('/api/admin/jurnal', { credentials: 'include', cache: 'no-store' }).then((r) => {
 					syncServerClockFromResponse(r);
 					return r.ok ? r.json() : [];
 				}),
-				fetch('/api/kelas?all=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/users', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/mapel?all=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/admin/jurnal?guru_assignments=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : { assignments: {} })),
-				fetch('/api/settings?key=wa_admin_jurnal', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-				fetch('/api/settings?key=profil_sekolah', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+				fetch('/api/kelas?all=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/users', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/mapel?all=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/admin/jurnal?guru_assignments=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : { assignments: {} })),
+				fetch('/api/settings?key=wa_admin_jurnal', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+				fetch('/api/settings?key=profil_sekolah', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
 			]);
 
 			const syncedToday = getTodayDateString();

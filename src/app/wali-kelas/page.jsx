@@ -83,7 +83,10 @@ function WaliKelasHubContent() {
 
 	const fetchHubData = useCallback(async () => {
 		try {
-			const res = await fetch('/api/wali-kelas/my-class');
+			const res = await fetch(`/api/wali-kelas/my-class?_t=${Date.now()}`, {
+				cache: 'no-store',
+				headers: { 'Cache-Control': 'no-cache' },
+			});
 			if (!res.ok) {
 				if (res.status === 401) {
 					router.replace('/login');

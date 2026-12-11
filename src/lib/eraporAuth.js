@@ -113,25 +113,36 @@ export async function getWaliClassesForUser(supabase, { userId, userName = '' } 
 	if (!userId) return [];
 
 	const db = supabaseAdmin || supabase;
-	const [{ data: directRows }, { data: relasiRows }, userRowRes] = await Promise.all([
+	const trimmedUserName = String(userName || '').trim();
+	const [{ data: directRows }, { data: relasiRows }, userRowRes, initialByNameRes] = await Promise.all([
 		db.from('kelas').select('id, nama_kelas, id_wali_kelas, wali_kelas').eq('id_wali_kelas', userId),
 		db
 			.from('wali_kelas')
 			.select('id_kelas, kelas:id_kelas(id, nama_kelas, id_wali_kelas, wali_kelas)')
 			.eq('user_id', userId)
 			.eq('is_active', true),
-		userName
-			? Promise.resolve({ data: { nama_lengkap: userName } })
+		trimmedUserName
+			? Promise.resolve({ data: { nama_lengkap: trimmedUserName } })
 			: db.from('users').select('nama_lengkap').eq('id_user', userId).maybeSingle(),
+		trimmedUserName
+			? db
+					.from('kelas')
+					.select('id, nama_kelas, id_wali_kelas, wali_kelas')
+					.ilike('wali_kelas', `%${trimmedUserName}%`)
+			: Promise.resolve({ data: null }),
 	]);
 
-	const resolvedName = String(userRowRes?.data?.nama_lengkap || userName || '').trim();
+	const resolvedName = String(userRowRes?.data?.nama_lengkap || trimmedUserName || '').trim();
 	let textRows = [];
 	if (resolvedName) {
-		const { data: byName } = await db
-			.from('kelas')
-			.select('id, nama_kelas, id_wali_kelas, wali_kelas')
-			.ilike('wali_kelas', `%${resolvedName}%`);
+		let byName = initialByNameRes?.data;
+		if (!trimmedUserName) {
+			const res = await db
+				.from('kelas')
+				.select('id, nama_kelas, id_wali_kelas, wali_kelas')
+				.ilike('wali_kelas', `%${resolvedName}%`);
+			byName = res?.data;
+		}
 		textRows = (byName || []).filter((r) => matchesWaliNameStrict(r.wali_kelas, resolvedName));
 	}
 

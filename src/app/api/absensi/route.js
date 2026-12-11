@@ -3,6 +3,8 @@ import { createClient } from '@/utils/supabase/server';
 import { verifyGeofence } from '@/lib/geofenceServer';
 import { getTimeWIB } from '@/lib/kbmRealtimeUtils';
 
+export const dynamic = 'force-dynamic';
+
 const generateId = () => Math.random().toString(36).slice(2, 11);
 const normDate = (v) => String(v ?? '').slice(0, 10);
 
@@ -106,7 +108,9 @@ export async function GET(req) {
 
 		pertemuan.sort((a, b) => new Date(a.tanggal) - new Date(b.tanggal));
 
-		return NextResponse.json(pertemuan);
+		return NextResponse.json(pertemuan, {
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('Error GET absensi harian:', error);
 		return NextResponse.json({ error: error?.message || 'Terjadi kesalahan' }, { status: 500 });
@@ -197,19 +201,24 @@ export async function POST(req) {
 			}
 			updates.updated_at = new Date().toISOString();
 
-			let { error: updErr } = await supabase.from('absensi_harian').update(updates).eq('sesi_id', sesiId);
+			let { data: updatedHarian, error: updErr } = await supabase.from('absensi_harian').update(updates).eq('sesi_id', sesiId).select();
 			if (updErr && (updErr.code === 'PGRST204' || updErr.code === '42703' || String(updErr.message || '').includes('column'))) {
 				const safeUpdates = { ...updates };
 				delete safeUpdates.updated_at;
 				delete safeUpdates.waktu_absen;
 				if (Object.keys(safeUpdates).length > 0) {
-					const retry = await supabase.from('absensi_harian').update(safeUpdates).eq('sesi_id', sesiId);
+					const retry = await supabase.from('absensi_harian').update(safeUpdates).eq('sesi_id', sesiId).select();
 					updErr = retry.error;
+					updatedHarian = retry.data;
 				} else {
 					updErr = null;
+					updatedHarian = [existingSesi];
 				}
 			}
 			if (updErr) throw updErr;
+			if (!updatedHarian || updatedHarian.length === 0) {
+				throw new Error('Sesi absensi harian tidak ditemukan atau akses ubah ditolak.');
+			}
 
 			// Delete old details
 			const { error: delErr } = await supabase.from('absensi_harian_siswa').delete().eq('sesi_id', sesiId);

@@ -181,12 +181,12 @@ export default function AdminAbsensiPage() {
 
 			// Parallel load: Sessions, Radar, Master Classes, Master Teachers, Master Mapel, School Profile, Assignments
 			const [resSessions, resRadar, resKelas, resUsers, resMapel, resAssign, pProfile] = await Promise.all([
-				fetch('/api/admin/absensi', { credentials: 'include' }).then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/admin/absensi?radar=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : { summary: {}, conflicts: [], unlinked: [], anomali: [] })),
-				fetch('/api/kelas?all=true').then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/users').then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/mapel?all=true').then((r) => (r.ok ? r.json() : [])),
-				fetch('/api/admin/absensi?teacher_assignments=true', { credentials: 'include' }).then((r) => (r.ok ? r.json() : { assignments: {} })),
+				fetch('/api/admin/absensi', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/admin/absensi?radar=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : { summary: {}, conflicts: [], unlinked: [], anomali: [] })),
+				fetch('/api/kelas?all=true', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/users', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/mapel?all=true', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+				fetch('/api/admin/absensi?teacher_assignments=true', { credentials: 'include', cache: 'no-store' }).then((r) => (r.ok ? r.json() : { assignments: {} })),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
 

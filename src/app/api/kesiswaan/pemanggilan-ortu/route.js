@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req) {
 	try {
 		const { searchParams } = new URL(req.url);

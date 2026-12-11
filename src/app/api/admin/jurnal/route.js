@@ -5,6 +5,8 @@ import { normalizeJamKe, findConflictingSession, checkJamOverlap } from '@/lib/a
 import { calculateDurationMinutes, getExpectedScheduleTimes } from '@/lib/kbmRealtimeUtils';
 import { autoResolveFreedDrafts } from '@/lib/kbmConflictAutoResolver';
 
+export const dynamic = 'force-dynamic';
+
 async function checkAdminAuth(req, supabase) {
 	let role = req.headers.get('x-user-role');
 	let userId = req.headers.get('x-user-id');

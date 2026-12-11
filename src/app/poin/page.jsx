@@ -54,7 +54,7 @@ export default function PoinGlobalPage() {
 
 	const fetchPoin = useCallback(async () => {
 		try {
-			const res = await fetch(`/api/poin?${buildPeriodeQuery()}`);
+			const res = await fetch(`/api/poin?${buildPeriodeQuery()}`, { cache: 'no-store' });
 			if (res.ok) {
 				const data = await res.json();
 				setPoinList(data);
@@ -69,10 +69,10 @@ export default function PoinGlobalPage() {
 		const initData = async () => {
 			try {
 				const [resKelas, resSiswa, resKategori, resAuth] = await Promise.all([
-					fetch('/api/kelas'),
-					fetch('/api/siswa'),
-					fetch('/api/poin/kategori'),
-					fetch('/api/auth/me'),
+					fetch('/api/kelas', { cache: 'no-store' }),
+					fetch('/api/siswa', { cache: 'no-store' }),
+					fetch('/api/poin/kategori', { cache: 'no-store' }),
+					fetch('/api/auth/me', { cache: 'no-store' }),
 				]);
 
 				if (resAuth.ok) {
@@ -162,15 +162,23 @@ export default function PoinGlobalPage() {
 		});
 
 		if (result.isConfirmed) {
-			await fetch(`/api/poin?id=${id}`, { method: 'DELETE' });
-			fetchPoin();
-			Swal.fire({
-				title: 'TERHAPUS!',
-				icon: 'success',
-				timer: 1000,
-				showConfirmButton: false,
-				customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
-			});
+			try {
+				const res = await fetch(`/api/poin?id=${id}`, { method: 'DELETE' });
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok || data.error) {
+					throw new Error(data.error || 'Gagal menghapus poin');
+				}
+				await fetchPoin();
+				Swal.fire({
+					title: 'TERHAPUS!',
+					icon: 'success',
+					timer: 1000,
+					showConfirmButton: false,
+					customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
+				});
+			} catch (err) {
+				Swal.fire('Gagal Menghapus', err.message || 'Gagal menghapus data', 'error');
+			}
 		}
 	};
 
@@ -201,9 +209,10 @@ export default function PoinGlobalPage() {
 				body: JSON.stringify(payload),
 			});
 
-			if (res.ok) {
+			const resData = await res.json().catch(() => ({}));
+			if (res.ok && !resData.error) {
 				setIsModalOpen(false);
-				fetchPoin();
+				await fetchPoin();
 				Swal.fire({
 					icon: 'success',
 					title: 'TERSIMPAN!',
@@ -212,10 +221,10 @@ export default function PoinGlobalPage() {
 					customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
 				});
 			} else {
-				throw new Error('Gagal API');
+				throw new Error(resData.error || 'Gagal menyimpan data');
 			}
 		} catch (error) {
-			Swal.fire('Error', 'Gagal menyimpan data', 'error');
+			Swal.fire('Error', error.message || 'Gagal menyimpan data', 'error');
 		} finally {
 			setSaving(false);
 		}

@@ -103,7 +103,7 @@ export default function KurikulumMasterJadwalPage() {
 				supabase.from('kelas').select('id, nama_kelas').order('nama_kelas', { ascending: true }),
 				supabase.from('mapel').select('id, mapel').order('mapel', { ascending: true }),
 				supabase.from('guru_kbm').select('id_user, kelas, mapel'),
-				fetch('/api/settings?key=profil_sekolah').catch(() => ({ ok: false })),
+				fetch('/api/settings?key=profil_sekolah', { cache: 'no-store' }).catch(() => ({ ok: false })),
 			]);
 
 			setJadwalList(resJadwal.data || []);

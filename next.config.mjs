@@ -26,14 +26,13 @@ const withPWA = withPWAInit({
         },
       },
       {
-        // Supabase REST (GET data DB): NetworkFirst agar data terbaru langsung tampil seketika setelah simpan/ubah/hapus
-        // PENTING: Mengecualikan auth/v1/ agar refresh token & login tidak di-cache/di-intercept SW.
+        // Supabase REST (GET data DB): NetworkFirst dengan timeout longgar (15d) agar refetch pasca-simpan/ubah/hapus tidak cepat fallback ke cache lama
         urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/v1\/.*/i,
         handler: 'NetworkFirst',
         method: 'GET',
         options: {
           cacheName: 'supabase-api',
-          networkTimeoutSeconds: 4,
+          networkTimeoutSeconds: 15,
           expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 * 7 }, // 7 Hari
         },
       },
@@ -48,16 +47,10 @@ const withPWA = withPWAInit({
         },
       },
       {
-        // Internal API (GET saja): NetworkFirst agar data selalu terkini
-        // Kecualikan /api/backup agar proses download Excel tidak kena timeout 5s SW atau memenuhi Cache Storage
-        urlPattern: /\/api\/(?!backup).*/i,
-        handler: 'NetworkFirst',
+        // Semua Internal API (/api/*): NetworkOnly agar data CRUD selalu real-time dari server & tidak pernah tertimpa cache SW
+        urlPattern: /\/api\/.*/i,
+        handler: 'NetworkOnly',
         method: 'GET',
-        options: {
-          cacheName: 'internal-api-cache',
-          networkTimeoutSeconds: 5,
-          expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 }, // 1 Hari
-        },
       },
       {
         // Aset statis (GET saja): CacheFirst karena tidak berubah antar deploy

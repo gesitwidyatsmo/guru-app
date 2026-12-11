@@ -158,39 +158,51 @@ export default function Page() {
 	async function submitKelas(e) {
 		e.preventDefault();
 		setLoading(true);
-		const res = await fetch('/api/kelas', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				kelas: kelasBaru,
-				id_wali_kelas: idWaliKelasBaru,
-			}),
-		});
-		setLoading(false);
-		if (res.ok) {
+		try {
+			const res = await fetch('/api/kelas', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					nama_kelas: kelasBaru,
+					id_wali_kelas: idWaliKelasBaru || null,
+				}),
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(data.error || 'Gagal menambah kelas.');
 			setKelasBaru('');
 			setIdWaliKelasBaru('');
 			setShowModal(false);
 			await fetchAll();
+			Swal.fire('Berhasil!', 'Kelas baru berhasil ditambahkan.', 'success');
+		} catch (err) {
+			Swal.fire('Gagal', err.message, 'error');
+		} finally {
+			setLoading(false);
 		}
 	}
 
 	async function updateKelas(e) {
 		e.preventDefault();
 		setLoading(true);
-		const res = await fetch('/api/kelas', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id: kelasEditId, kelas: kelasBaru, id_wali_kelas: idWaliKelasBaru }),
-		});
-		setLoading(false);
-		setShowModal(false);
-		setEditMode(false);
-		setKelasEditId(null);
-		setKelasBaru('');
-		setIdWaliKelasBaru('');
-		if (res.ok) {
+		try {
+			const res = await fetch('/api/kelas', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ id: kelasEditId, nama_kelas: kelasBaru, id_wali_kelas: idWaliKelasBaru || null }),
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(data.error || 'Gagal memperbarui kelas.');
+			setShowModal(false);
+			setEditMode(false);
+			setKelasEditId(null);
+			setKelasBaru('');
+			setIdWaliKelasBaru('');
 			await fetchAll();
+			Swal.fire('Berhasil!', 'Data kelas berhasil diperbarui.', 'success');
+		} catch (err) {
+			Swal.fire('Gagal', err.message, 'error');
+		} finally {
+			setLoading(false);
 		}
 	}
 
@@ -387,9 +399,17 @@ export default function Page() {
 													});
 													if (result.isConfirmed) {
 														setLoading(true);
-														await fetch(`/api/kelas?id=${kelas.id}`, { method: 'DELETE' });
-														setLoading(false);
-														fetch('/api/kelas').then((res) => res.json()).then(setKelasList);
+														try {
+															const res = await fetch(`/api/kelas?id=${kelas.id}`, { method: 'DELETE' });
+															const errBody = await res.json().catch(() => ({}));
+															if (!res.ok) throw new Error(errBody.error || 'Gagal menghapus kelas');
+															await fetchAll();
+															Swal.fire('Terhapus!', 'Kelas berhasil dihapus.', 'success');
+														} catch (err) {
+															Swal.fire('Gagal', err.message, 'error');
+														} finally {
+															setLoading(false);
+														}
 													}
 												}}
 												title="Hapus"

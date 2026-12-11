@@ -98,7 +98,7 @@ export default function PoinKelasPage() {
 
 	const fetchPoin = useCallback(async (namaKelas) => {
 		try {
-			const res = await fetch(`/api/poin?kelas=${encodeURIComponent(namaKelas)}`);
+			const res = await fetch(`/api/poin?kelas=${encodeURIComponent(namaKelas)}`, { cache: 'no-store' });
 			if (res.ok) {
 				const data = await res.json();
 				setPoinList(data);
@@ -146,15 +146,23 @@ export default function PoinKelasPage() {
 		});
 
 		if (result.isConfirmed) {
-			await fetch(`/api/poin?id=${id}`, { method: 'DELETE' });
-			fetchPoin(kelasInfo.kelas || kelasInfo.nama_kelas);
-			Swal.fire({
-				title: 'TERHAPUS!',
-				icon: 'success',
-				timer: 1000,
-				showConfirmButton: false,
-				customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
-			});
+			try {
+				const res = await fetch(`/api/poin?id=${id}`, { method: 'DELETE' });
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok || data.error) {
+					throw new Error(data.error || 'Gagal menghapus poin');
+				}
+				await fetchPoin(kelasInfo.kelas || kelasInfo.nama_kelas);
+				Swal.fire({
+					title: 'TERHAPUS!',
+					icon: 'success',
+					timer: 1000,
+					showConfirmButton: false,
+					customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
+				});
+			} catch (err) {
+				Swal.fire('Gagal Menghapus', err.message || 'Gagal menghapus data', 'error');
+			}
 		}
 	};
 
@@ -171,9 +179,10 @@ export default function PoinKelasPage() {
 				body: JSON.stringify(payload),
 			});
 
-			if (res.ok) {
+			const resData = await res.json().catch(() => ({}));
+			if (res.ok && !resData.error) {
 				setIsModalOpen(false);
-				fetchPoin(kelasInfo.kelas || kelasInfo.nama_kelas);
+				await fetchPoin(kelasInfo.kelas || kelasInfo.nama_kelas);
 				Swal.fire({
 					icon: 'success',
 					title: 'TERSIMPAN!',
@@ -182,10 +191,10 @@ export default function PoinKelasPage() {
 					customClass: { popup: 'rounded-none border-[4px] border-[#0D0D0D] shadow-[8px_8px_0px_0px_#0D0D0D]' },
 				});
 			} else {
-				throw new Error('Gagal API');
+				throw new Error(resData.error || 'Gagal menyimpan data');
 			}
 		} catch (error) {
-			Swal.fire('Error', 'Gagal menyimpan data', 'error');
+			Swal.fire('Error', error.message || 'Gagal menyimpan data', 'error');
 		} finally {
 			setSaving(false);
 		}

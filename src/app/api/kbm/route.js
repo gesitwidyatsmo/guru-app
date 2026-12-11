@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 
+export const dynamic = 'force-dynamic';
+
 function generateKBMId() {
 	return 'KBM-' + Date.now() + Math.random().toString(36).substring(2, 6).toUpperCase();
 }
@@ -52,7 +54,10 @@ export async function GET(req) {
 
 		result.sort((a, b) => a.nama_guru.localeCompare(b.nama_guru));
 
-		return NextResponse.json(result, { status: 200 });
+		return NextResponse.json(result, {
+			status: 200,
+			headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' },
+		});
 	} catch (error) {
 		console.error('Error GET Penugasan:', error);
 		return NextResponse.json({ error: 'Terjadi kegagalan penarikan data relasional.' }, { status: 500 });

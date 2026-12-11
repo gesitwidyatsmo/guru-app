@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/utils/supabase/admin';
 import { clearSchoolBrandingCache } from '@/lib/schoolBranding';
 import { getERaporAuth } from '@/lib/eraporAuth';
 
+export const dynamic = 'force-dynamic';
+
 const PUBLIC_READABLE_SETTINGS_KEYS = new Set(['profil_sekolah', 'maintenance_mode']);
 const PRIVILEGED_SETTINGS_LIST_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Kurikulum', 'Bendahara']);
 const BISAROH_SETTINGS_READ_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Bendahara']);
