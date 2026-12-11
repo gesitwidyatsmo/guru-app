@@ -46,7 +46,6 @@ export async function proxy(request) {
 
 	const publicPrefixRoutes = [
 		'/pemeliharaan',
-		'/api/maintenance',
 		'/login',
 		'/soal',
 		'/api/soal',
@@ -58,13 +57,14 @@ export async function proxy(request) {
 		'/offline',        // PWA: halaman fallback saat offline harus bisa diakses tanpa login
 		'/manifest.json',  // PWA: manifest harus selalu bisa diakses
 	];
-	// Hanya endpoint GET persis ini yang dibuka untuk kebutuhan halaman publik (/soal & ikon sekolah);
+	// Hanya endpoint GET persis ini yang dibuka untuk kebutuhan halaman publik (/soal, ikon sekolah, & status pemeliharaan);
 	// seluruh operasi tulis (POST/PUT/PATCH/DELETE) serta sub-route seperti /api/siswa/bulk-import
 	// dan /api/siswa/urutan wajib terautentikasi.
 	const publicExactGetRoutes = new Set([
 		'/api/kelas',
 		'/api/siswa',
 		'/api/settings',
+		'/api/maintenance',
 	]);
 	const isPublicRoute =
 		publicPrefixRoutes.some((route) => pathname === route || pathname.startsWith(`${route}/`)) ||
@@ -172,7 +172,7 @@ export async function proxy(request) {
 			const isAllowedDuringMaintenance =
 				pathname === '/pemeliharaan' ||
 				pathname === '/api/login' ||
-				pathname === '/api/maintenance' ||
+				(pathname === '/api/maintenance' && request.method === 'GET') ||
 				pathname === '/api/logout';
 
 			if (!isAllowedDuringMaintenance) {
@@ -393,15 +393,23 @@ export async function proxy(request) {
 	} 
 	// Route publik tanpa login: bersihkan header x-user-* agar klien tidak bisa spoofing
 	else {
-		const sanitizedHeaders = new Headers(request.headers);
-		sanitizedHeaders.delete('x-user-role');
-		sanitizedHeaders.delete('x-user-id');
-		sanitizedHeaders.delete('x-user-name');
-		finalResponse = NextResponse.next({
-			request: {
-				headers: sanitizedHeaders,
-			},
-		});
+		const hasSpoofedHeaders =
+			request.headers.has('x-user-role') ||
+			request.headers.has('x-user-id') ||
+			request.headers.has('x-user-name');
+		if (hasSpoofedHeaders) {
+			const sanitizedHeaders = new Headers(request.headers);
+			sanitizedHeaders.delete('x-user-role');
+			sanitizedHeaders.delete('x-user-id');
+			sanitizedHeaders.delete('x-user-name');
+			finalResponse = NextResponse.next({
+				request: {
+					headers: sanitizedHeaders,
+				},
+			});
+		} else {
+			finalResponse = NextResponse.next({ request });
+		}
 	}
 
 	// PENTING: Kembalikan semua cookie yang telah di-set atau dihapus oleh Supabase

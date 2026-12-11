@@ -1,15 +1,53 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getMaintenanceStatus, setCachedMaintenanceStatus } from '@/lib/maintenanceMode';
+import { getERaporAuth } from '@/lib/eraporAuth';
+import { SESSION_TOKEN_COOKIE, verifySessionToken } from '@/lib/sessionToken';
+
+const MAX_PESAN_LENGTH = 1500;
+const MAX_ESTIMASI_LENGTH = 150;
+const MAX_KONTAK_LENGTH = 50;
+
+/**
+ * Verifikasi lokal (tanpa query DB) apakah pemanggil membawa JWT sesi Admin yang valid.
+ * Digunakan di GET agar hanya Admin yang dapat memicu forceRefresh (?refresh=1)
+ * dan melihat metadata internal, sehingga publik tidak bisa melakukan cache-busting DoS.
+ */
+async function isVerifiedAdminFromCookie(req) {
+	try {
+		const rawToken = req.cookies?.get?.(SESSION_TOKEN_COOKIE)?.value;
+		if (!rawToken) return false;
+		const hasSupabaseCookie = (req.cookies?.getAll?.() || []).some(
+			(c) => c.name?.startsWith('sb-') && Boolean(c.value)
+		);
+		if (!hasSupabaseCookie) return false;
+		const verified = await verifySessionToken(rawToken);
+		return verified?.role === 'Admin';
+	} catch {
+		return false;
+	}
+}
 
 // GET: Ambil status pemeliharaan saat ini (Akses Publik agar halaman pemeliharaan bisa polling)
 export async function GET(req) {
 	try {
 		const { searchParams } = new URL(req.url);
-		const refresh = searchParams.get('refresh') === '1';
-		const status = await getMaintenanceStatus(refresh);
-		return NextResponse.json(status);
+		const wantsRefresh = searchParams.get('refresh') === '1';
+		const isAdmin = await isVerifiedAdminFromCookie(req);
+		const status = await getMaintenanceStatus(wantsRefresh && isAdmin);
+
+		if (isAdmin) {
+			return NextResponse.json(status);
+		}
+
+		// Saring metadata internal (updated_by, allow_admin_bypass) untuk respons publik
+		return NextResponse.json({
+			enabled: !!status?.enabled,
+			pesan: status?.pesan || '',
+			estimasi_selesai: status?.estimasi_selesai || '',
+			kontak_bantuan: status?.kontak_bantuan || '',
+			updated_at: status?.updated_at || '',
+		});
 	} catch (error) {
 		console.error('❌ GET /api/maintenance error:', error);
 		return NextResponse.json(
@@ -19,53 +57,88 @@ export async function GET(req) {
 	}
 }
 
-// POST/PUT: Mengubah status pemeliharaan (Khusus Admin)
+// POST/PUT: Mengubah status pemeliharaan (Khusus Admin terverifikasi)
 export async function POST(req) {
 	try {
-		const supabase = await createClient();
-		let role = req.headers.get('x-user-role') || req.cookies.get('user_role')?.value;
-		let userName = req.headers.get('x-user-name') ? decodeURIComponent(req.headers.get('x-user-name')) : '';
-
-		if (!role) {
-			const { data: { user } } = await supabase.auth.getUser();
-			if (user) {
-				const { data: userProfile } = await supabaseAdmin
-					.from('users')
-					.select('role, nama_lengkap')
-					.eq('auth_id', user.id)
-					.maybeSingle();
-				role = userProfile?.role;
-				userName = userProfile?.nama_lengkap || '';
-			}
+		const auth = await getERaporAuth(req, supabaseAdmin);
+		if (!auth?.userId || !auth?.role) {
+			return NextResponse.json(
+				{ error: 'Unauthorized: Sesi login tidak valid atau telah berakhir.' },
+				{ status: 401 }
+			);
 		}
 
-		if (role !== 'Admin') {
+		if (auth.role !== 'Admin') {
 			return NextResponse.json(
 				{ error: 'Akses ditolak: Hanya Administrator yang dapat mengubah status pemeliharaan sistem.' },
 				{ status: 403 }
 			);
 		}
 
-		const body = await req.json();
+		let body;
+		try {
+			body = await req.json();
+		} catch {
+			return NextResponse.json({ error: 'Format payload JSON tidak valid.' }, { status: 400 });
+		}
+
+		if (!body || typeof body !== 'object' || Array.isArray(body)) {
+			return NextResponse.json({ error: 'Payload harus berupa objek JSON.' }, { status: 400 });
+		}
+
 		const currentStatus = await getMaintenanceStatus(true);
 
+		const nextPesan =
+			body.pesan !== undefined ? String(body.pesan).trim() : currentStatus.pesan;
+		const nextEstimasi =
+			body.estimasi_selesai !== undefined
+				? String(body.estimasi_selesai).trim()
+				: currentStatus.estimasi_selesai;
+		const nextKontak =
+			body.kontak_bantuan !== undefined
+				? String(body.kontak_bantuan).trim()
+				: currentStatus.kontak_bantuan;
+
+		if (nextPesan.length > MAX_PESAN_LENGTH) {
+			return NextResponse.json(
+				{ error: `Pesan pemeliharaan maksimal ${MAX_PESAN_LENGTH} karakter.` },
+				{ status: 400 }
+			);
+		}
+		if (nextEstimasi.length > MAX_ESTIMASI_LENGTH) {
+			return NextResponse.json(
+				{ error: `Estimasi selesai maksimal ${MAX_ESTIMASI_LENGTH} karakter.` },
+				{ status: 400 }
+			);
+		}
+		if (nextKontak.length > MAX_KONTAK_LENGTH) {
+			return NextResponse.json(
+				{ error: `Kontak bantuan maksimal ${MAX_KONTAK_LENGTH} karakter.` },
+				{ status: 400 }
+			);
+		}
+
+		const nowIso = new Date().toISOString();
 		const updatedValue = {
 			enabled: typeof body.enabled === 'boolean' ? body.enabled : currentStatus.enabled,
-			pesan: body.pesan !== undefined ? String(body.pesan).trim() : currentStatus.pesan,
-			estimasi_selesai: body.estimasi_selesai !== undefined ? String(body.estimasi_selesai).trim() : currentStatus.estimasi_selesai,
-			kontak_bantuan: body.kontak_bantuan !== undefined ? String(body.kontak_bantuan).trim() : currentStatus.kontak_bantuan,
-			allow_admin_bypass: body.allow_admin_bypass !== false,
-			updated_at: new Date().toISOString(),
-			updated_by: userName || 'Administrator',
+			pesan: nextPesan,
+			estimasi_selesai: nextEstimasi,
+			kontak_bantuan: nextKontak,
+			allow_admin_bypass:
+				body.allow_admin_bypass !== undefined
+					? body.allow_admin_bypass !== false
+					: currentStatus.allow_admin_bypass !== false,
+			updated_at: nowIso,
+			updated_by: auth.userName || 'Administrator',
 		};
 
-		const { data, error } = await supabaseAdmin
+		const { error } = await supabaseAdmin
 			.from('app_settings')
 			.upsert(
 				{
 					key: 'maintenance_mode',
 					value: updatedValue,
-					updated_at: new Date().toISOString(),
+					updated_at: nowIso,
 				},
 				{ onConflict: 'key' }
 			)
@@ -89,7 +162,7 @@ export async function POST(req) {
 	} catch (error) {
 		console.error('❌ POST /api/maintenance error:', error);
 		return NextResponse.json(
-			{ error: 'Gagal memperbarui status pemeliharaan: ' + (error.message || error) },
+			{ error: 'Gagal memperbarui status pemeliharaan.' },
 			{ status: 500 }
 		);
 	}
