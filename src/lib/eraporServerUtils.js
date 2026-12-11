@@ -379,6 +379,63 @@ export async function resolveActiveAcademicPeriod(db) {
 }
 
 /**
+ * Mengambil seluruh baris dari query Supabase secara berhalaman agar tidak terpotong
+ * batas bawaan PostgREST (1000 baris). Tetap aman pada mock pengujian yang tidak
+ * menyediakan `.range()`.
+ *
+ * @param {Function} buildQuery - Factory function yang mengembalikan query builder Supabase baru per halaman
+ * @param {object} [options]
+ * @param {number} [options.pageSize=1000]
+ * @returns {Promise<{ data: Array, error: object|null }>}
+ */
+export async function fetchAllQueryRows(buildQuery, { pageSize = 1000 } = {}) {
+	const allRows = [];
+	let from = 0;
+
+	while (true) {
+		const baseQuery = buildQuery();
+		if (!baseQuery || typeof baseQuery.range !== 'function') {
+			const res = await baseQuery;
+			if (res?.error) return { data: [], error: res.error };
+			return { data: res?.data || [], error: null };
+		}
+
+		const { data, error } = await baseQuery.range(from, from + pageSize - 1);
+		if (error) {
+			return { data: [], error };
+		}
+
+		const batch = data || [];
+		allRows.push(...batch);
+
+		if (batch.length < pageSize) {
+			break;
+		}
+		from += pageSize;
+	}
+
+	return { data: allRows, error: null };
+}
+
+/**
+ * Menjalankan query dengan filter `.in(column, values)` secara bertahap (chunk) + paginasi
+ * agar aman dari batas panjang URL PostgREST maupun batas 1000 baris.
+ */
+export async function fetchInChunks(buildQueryForChunk, values = [], { chunkSize = 200, pageSize = 1000 } = {}) {
+	const uniqueVals = [...new Set((values || []).filter((v) => v !== null && v !== undefined && v !== ''))];
+	if (uniqueVals.length === 0) return { data: [], error: null };
+
+	const allRows = [];
+	for (let i = 0; i < uniqueVals.length; i += chunkSize) {
+		const chunk = uniqueVals.slice(i, i + chunkSize);
+		const { data, error } = await fetchAllQueryRows(() => buildQueryForChunk(chunk), { pageSize });
+		if (error) return { data: [], error };
+		allRows.push(...(data || []));
+	}
+	return { data: allRows, error: null };
+}
+
+/**
  * Mengambil penugasan KBM & Jadwal secara aman untuk periode (tahunAjar, semester) tertentu.
  * Jika semester 2 pada tahun ajar berjalan belum memiliki data KBM/jadwal di seluruh sekolah,
  * otomatis fallback ke semester 1 pada tahun ajar yang sama (tanpa pernah membocorkan tahun ajar lain).
@@ -406,8 +463,10 @@ export async function fetchPeriodKbmAndJadwal(
 
 	const semList = Array.isArray(semesters) && semesters.length > 0 ? semesters : [targetSem || 1];
 
+	const withOrder = (q, orderCol) => (typeof q?.order === 'function' && orderCol ? q.order(orderCol, { ascending: true }) : q);
+
 	const runFilteredQueries = async (taFilter, sFilterList, usePeriodFilter = true) => {
-		const applyFilters = (q) => {
+		const applyFilters = (q, orderCol) => {
 			if (usePeriodFilter && taFilter) {
 				q = q.eq('tahun_ajar', taFilter);
 			}
@@ -420,12 +479,12 @@ export async function fetchPeriodKbmAndJadwal(
 			if (kelas) q = q.eq('kelas', kelas);
 			if (Array.isArray(kelasList) && kelasList.length > 0) q = q.in('kelas', kelasList);
 			if (mapel) q = q.eq('mapel', mapel);
-			return q;
+			return withOrder(q, orderCol);
 		};
 
 		const [kbmRes, jdwRes] = await Promise.all([
-			applyFilters(db.from('guru_kbm').select(selectFields)),
-			applyFilters(db.from('jadwal').select(selectFields)),
+			fetchAllQueryRows(() => applyFilters(db.from('guru_kbm').select(selectFields), 'id_kbm')),
+			fetchAllQueryRows(() => applyFilters(db.from('jadwal').select(selectFields), 'id')),
 		]);
 		return { kbmRes, jdwRes };
 	};
@@ -438,16 +497,16 @@ export async function fetchPeriodKbmAndJadwal(
 			.map((s) => s.trim())
 			.filter((s) => s !== 'tahun_ajar' && s !== 'semester')
 			.join(', ');
-		const applyBasic = (q) => {
+		const applyBasic = (q, orderCol) => {
 			if (userId) q = q.eq('id_user', userId);
 			if (kelas) q = q.eq('kelas', kelas);
 			if (Array.isArray(kelasList) && kelasList.length > 0) q = q.in('kelas', kelasList);
 			if (mapel) q = q.eq('mapel', mapel);
-			return q;
+			return withOrder(q, orderCol);
 		};
 		[kbmRes, jdwRes] = await Promise.all([
-			applyBasic(db.from('guru_kbm').select(minimalFields || 'kelas, mapel')),
-			applyBasic(db.from('jadwal').select(minimalFields || 'kelas, mapel')),
+			fetchAllQueryRows(() => applyBasic(db.from('guru_kbm').select(minimalFields || 'kelas, mapel'), 'id_kbm')),
+			fetchAllQueryRows(() => applyBasic(db.from('jadwal').select(minimalFields || 'kelas, mapel'), 'id')),
 		]);
 		return {
 			kbmRows: kbmRes.data || [],
@@ -513,11 +572,28 @@ export async function fetchStudentsForKelasPeriod(
 	const semList = [...new Set([parseInt(semester, 10) || 1, ...extraSemesters].map((s) => parseInt(s, 10) || 1))];
 
 	if (!isSameAcademicYear && kelasId && tahunAjaran) {
+		const orderId = (q) => (typeof q?.order === 'function' ? q.order('id', { ascending: true }) : q);
 		const [nkRes, nklRes, absRes, eksRes] = await Promise.all([
-			db.from('rapor_nilai_kuantitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
-			db.from('rapor_nilai_kualitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
-			db.from('rapor_ketidakhadiran').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
-			db.from('rapor_ekstrakurikuler').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList),
+			fetchAllQueryRows(() =>
+				orderId(
+					db.from('rapor_nilai_kuantitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList)
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderId(
+					db.from('rapor_nilai_kualitatif').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList)
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderId(
+					db.from('rapor_ketidakhadiran').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList)
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderId(
+					db.from('rapor_ekstrakurikuler').select('siswa_id').eq('kelas_id', kelasId).eq('tahun_ajaran', tahunAjaran).in('semester', semList)
+				)
+			),
 		]);
 
 		const recordedIds = new Set();

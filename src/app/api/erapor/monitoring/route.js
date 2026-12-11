@@ -3,6 +3,8 @@ import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getERaporAuth, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
 import {
+	fetchAllQueryRows,
+	fetchInChunks,
 	fetchPeriodKbmAndJadwal,
 	isMissingRelationError,
 	resolveActiveAcademicPeriod,
@@ -10,6 +12,8 @@ import {
 import { buildERaporMonitoringData } from '@/lib/eraporMonitoringUtils';
 
 export const dynamic = 'force-dynamic';
+
+const orderByCol = (q, col) => (typeof q?.order === 'function' ? q.order(col, { ascending: true }) : q);
 
 export async function GET(request) {
 	try {
@@ -41,57 +45,102 @@ export async function GET(request) {
 			pengaturanRes,
 			appSettingsRes,
 		] = await Promise.all([
-			supabase.from('kelas').select('id, nama_kelas, id_wali_kelas, wali_kelas'),
+			fetchAllQueryRows(() => orderByCol(supabase.from('kelas').select('id, nama_kelas, id_wali_kelas, wali_kelas'), 'id')),
 			isArchiveYear
-				? Promise.resolve({ data: [] })
-				: supabase.from('siswa').select('id, nis, nama_lengkap, kelas, status').eq('status', 'Aktif'),
-			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok, urutan'),
-			supabase.from('users').select('id_user, nama_lengkap, role'),
+				? Promise.resolve({ data: [], error: null })
+				: fetchAllQueryRows(() =>
+						orderByCol(
+							supabase.from('siswa').select('id, nis, nama_lengkap, kelas, status').eq('status', 'Aktif'),
+							'id'
+						)
+				  ),
+			fetchAllQueryRows(() => orderByCol(supabase.from('mapel').select('id, mapel, nama_resmi, kelompok, urutan'), 'id')),
+			fetchAllQueryRows(() => orderByCol(supabase.from('users').select('id_user, nama_lengkap, role'), 'id_user')),
 			fetchPeriodKbmAndJadwal(supabase, {
 				tahunAjar: tahunAjaran,
 				semester,
 				selectFields: 'id_user, kelas, mapel, tahun_ajar, semester',
 			}),
-			supabase
-				.from('rapor_nilai_kuantitatif')
-				.select('kelas_id, mapel_id, siswa_id, nilai_akhir, updated_at')
-				.eq('semester', semester)
-				.eq('tahun_ajaran', tahunAjaran),
-			supabase
-				.from('rapor_nilai_kualitatif')
-				.select('kelas_id, mapel_id, siswa_id, deskripsi_tertinggi, deskripsi_terendah, updated_at')
-				.eq('semester', semester)
-				.eq('tahun_ajaran', tahunAjaran),
-			supabase
-				.from('rapor_ketidakhadiran')
-				.select('kelas_id, siswa_id, catatan_wali_kelas, updated_at')
-				.eq('semester', semester)
-				.eq('tahun_ajaran', tahunAjaran),
-			supabase
-				.from('rapor_ekstrakurikuler')
-				.select('kelas_id, siswa_id, nama_ekskul, predikat, keterangan, updated_at')
-				.eq('semester', semester)
-				.eq('tahun_ajaran', tahunAjaran),
-			supabase
-				.from('master_ekstrakurikuler')
-				.select('id, nama_ekskul, kategori, is_aktif, urutan')
-				.order('urutan', { ascending: true }),
-			supabase
-				.from('kurikulum_kktp')
-				.select('mapel_id, tingkat_kelas, nilai_kktp, mapel:mapel_id(id, mapel)')
-				.eq('tahun_ajar_id', tahunAjaran)
-				.eq('semester', semester),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('rapor_nilai_kuantitatif')
+						.select('kelas_id, mapel_id, siswa_id, nilai_akhir, updated_at')
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					'id'
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('rapor_nilai_kualitatif')
+						.select('kelas_id, mapel_id, siswa_id, deskripsi_tertinggi, deskripsi_terendah, updated_at')
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					'id'
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('rapor_ketidakhadiran')
+						.select('kelas_id, siswa_id, catatan_wali_kelas, updated_at')
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					'id'
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('rapor_ekstrakurikuler')
+						.select('kelas_id, siswa_id, nama_ekskul, predikat, keterangan, updated_at')
+						.eq('semester', semester)
+						.eq('tahun_ajaran', tahunAjaran),
+					'id'
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('master_ekstrakurikuler')
+						.select('id, nama_ekskul, kategori, is_aktif, urutan')
+						.order('urutan', { ascending: true }),
+					'id'
+				)
+			),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('kurikulum_kktp')
+						.select('mapel_id, tingkat_kelas, nilai_kktp, mapel:mapel_id(id, mapel)')
+						.eq('tahun_ajar_id', tahunAjaran)
+						.eq('semester', semester),
+					'id'
+				)
+			),
 			semester === 2
-				? supabase
-						.from('rapor_pleno_kenaikan')
-						.select('siswa_id, keputusan_pleno, updated_at')
+				? fetchAllQueryRows(() =>
+						orderByCol(
+							supabase
+								.from('rapor_pleno_kenaikan')
+								.select('siswa_id, keputusan_pleno, updated_at')
+								.eq('tahun_ajaran', tahunAjaran),
+							'id'
+						)
+				  )
+				: Promise.resolve({ data: [], error: null }),
+			fetchAllQueryRows(() =>
+				orderByCol(
+					supabase
+						.from('rapor_status_kelas')
+						.select('*')
 						.eq('tahun_ajaran', tahunAjaran)
-				: Promise.resolve({ data: [] }),
-			supabase
-				.from('rapor_status_kelas')
-				.select('*')
-				.eq('tahun_ajaran', tahunAjaran)
-				.eq('semester', semester),
+						.eq('semester', semester),
+					'id'
+				)
+			),
 			supabase.from('rapor_pengaturan').select('is_locked_global, locked_at_global').limit(1).maybeSingle(),
 			supabase
 				.from('app_settings')
@@ -103,6 +152,19 @@ export async function GET(request) {
 					`rapor_print_status_${tahunAjaran}_${semester}`,
 				]),
 		]);
+
+		const criticalError =
+			kelasRes?.error ||
+			siswaRes?.error ||
+			mapelRes?.error ||
+			usersRes?.error ||
+			nkRes?.error ||
+			nklRes?.error ||
+			absenRes?.error ||
+			ekskulRes?.error;
+		if (criticalError) {
+			throw criticalError;
+		}
 
 		const kelasList = kelasRes?.data || [];
 		const usersList = usersRes?.data || [];
@@ -133,10 +195,10 @@ export async function GET(request) {
 			siswaList = Array.from(reconstructed.values());
 			if (siswaList.length > 0) {
 				const uniqueSids = [...new Set(siswaList.map((s) => s.id))];
-				const { data: archiveSiswaInfo } = await supabase
-					.from('siswa')
-					.select('id, nis, nama_lengkap')
-					.in('id', uniqueSids);
+				const { data: archiveSiswaInfo } = await fetchInChunks(
+					(chunk) => orderByCol(supabase.from('siswa').select('id, nis, nama_lengkap').in('id', chunk), 'id'),
+					uniqueSids
+				);
 				const infoMap = new Map((archiveSiswaInfo || []).map((s) => [String(s.id), s]));
 				siswaList = siswaList.map((s) => {
 					const info = infoMap.get(String(s.id));

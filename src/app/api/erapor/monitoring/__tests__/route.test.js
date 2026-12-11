@@ -156,4 +156,120 @@ describe('API /api/erapor/monitoring & /api/erapor/print-status', () => {
 		expect(resKur.status).toBe(200);
 		expect(resKur.body.is_printed_complete).toBe(true);
 	});
+
+	it('GET /api/erapor/monitoring mempaginasi tabel nilai > 1000 baris agar guru tidak terbaca parsial', async () => {
+		const targetSiswa = Array.from({ length: 20 }, (_, i) => ({
+			id: `S-${i + 1}`,
+			kelas: 'VII.A',
+			status: 'Aktif',
+		}));
+		// Buat 1250 baris nilai (siswa target diletakkan di akhir setelah baris 1000 agar terpotong jika tanpa paginasi)
+		const fillerNk = Array.from({ length: 1230 }, (_, i) => ({
+			id: `nk-fill-${i}`,
+			kelas_id: 'K-OTHER',
+			mapel_id: 'MP-MTK',
+			siswa_id: `S-OTHER-${i}`,
+			nilai_akhir: 85,
+			updated_at: '2026-12-01T10:00:00Z',
+		}));
+		const targetNk = targetSiswa.map((s) => ({
+			id: `nk-${s.id}`,
+			kelas_id: 'K-7A',
+			mapel_id: 'MP-MTK',
+			siswa_id: s.id,
+			nilai_akhir: 90,
+			updated_at: '2026-12-02T10:00:00Z',
+		}));
+		const allNk = [...fillerNk, ...targetNk];
+
+		const fillerNkl = Array.from({ length: 1230 }, (_, i) => ({
+			id: `nkl-fill-${i}`,
+			kelas_id: 'K-OTHER',
+			mapel_id: 'MP-MTK',
+			siswa_id: `S-OTHER-${i}`,
+			deskripsi_tertinggi: 'Baik',
+			deskripsi_terendah: '',
+			updated_at: '2026-12-01T10:00:00Z',
+		}));
+		const targetNkl = targetSiswa.map((s) => ({
+			id: `nkl-${s.id}`,
+			kelas_id: 'K-7A',
+			mapel_id: 'MP-MTK',
+			siswa_id: s.id,
+			deskripsi_tertinggi: 'Menguasai materi dengan baik',
+			deskripsi_terendah: '',
+			updated_at: '2026-12-02T10:00:00Z',
+		}));
+		const allNkl = [...fillerNkl, ...targetNkl];
+
+		const makePagedSupabase = () => ({
+			from: jest.fn((table) => {
+				const st = { range: null };
+				const resolveRows = () => {
+					let rows = [];
+					if (table === 'kelas') {
+						rows = [{ id: 'K-7A', nama_kelas: 'VII.A', id_wali_kelas: 'U-W1', wali_kelas: 'Wali 7A' }];
+					} else if (table === 'siswa') {
+						rows = targetSiswa;
+					} else if (table === 'mapel') {
+						rows = [{ id: 'MP-MTK', mapel: 'MTK', nama_resmi: 'Matematika', kelompok: 'A', urutan: 1 }];
+					} else if (table === 'users') {
+						rows = [
+							{ id_user: 'U-W1', nama_lengkap: 'Wali 7A', role: 'Guru' },
+							{ id_user: 'U-G1', nama_lengkap: 'Guru MTK', role: 'Guru' },
+						];
+					} else if (table === 'guru_kbm') {
+						rows = [{ id_user: 'U-G1', kelas: 'VII.A', mapel: 'MTK', tahun_ajar: '2026/2027', semester: 1 }];
+					} else if (table === 'rapor_nilai_kuantitatif') {
+						rows = allNk;
+					} else if (table === 'rapor_nilai_kualitatif') {
+						rows = allNkl;
+					}
+					if (st.range) {
+						const [from, to] = st.range;
+						const cappedTo = Math.min(to, from + 999);
+						return { data: rows.slice(from, cappedTo + 1), error: null };
+					}
+					return { data: rows.slice(0, 1000), error: null };
+				};
+
+				const chain = {
+					select: jest.fn(() => chain),
+					eq: jest.fn(() => chain),
+					in: jest.fn(() => chain),
+					order: jest.fn(() => chain),
+					limit: jest.fn(() => chain),
+					range: jest.fn((from, to) => {
+						st.range = [from, to];
+						return Promise.resolve(resolveRows());
+					}),
+					maybeSingle: jest.fn(async () => {
+						if (table === 'tahun_ajar') return { data: { nama: '2026/2027', semester: 1 }, error: null };
+						return { data: null, error: null };
+					}),
+					then: (resolve, reject) => Promise.resolve(resolveRows()).then(resolve, reject),
+				};
+				return chain;
+			}),
+		});
+
+		createClient.mockResolvedValue(makePagedSupabase());
+		getERaporAuth.mockResolvedValue({ userId: 'U-KUR', role: 'Kurikulum', userName: 'Waka Kurikulum' });
+
+		const res = await getMonitoring({
+			url: 'http://localhost/api/erapor/monitoring?tahun_ajaran=2026/2027&semester=1',
+		});
+
+		expect(res.status).toBe(200);
+		const guruMtk = res.body.guru_list.find((g) => g.guru_id === 'U-G1');
+		expect(guruMtk).toBeDefined();
+		expect(guruMtk.kuan_selesai).toBe(1);
+		expect(guruMtk.kuan_parsial).toBe(0);
+		expect(guruMtk.kual_selesai).toBe(1);
+		expect(guruMtk.kual_parsial).toBe(0);
+		expect(res.body.matrix.cells['K-7A__MP-MTK'].kuan_status).toBe('selesai');
+		expect(res.body.matrix.cells['K-7A__MP-MTK'].kual_status).toBe('selesai');
+		expect(res.body.matrix.cells['K-7A__MP-MTK'].kuan_count).toBe(20);
+		expect(res.body.matrix.cells['K-7A__MP-MTK'].kual_count).toBe(20);
+	});
 });

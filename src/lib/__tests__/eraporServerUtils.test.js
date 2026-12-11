@@ -4,6 +4,8 @@ import {
 	computeSemesterAttendanceCounts,
 	computeStudentAggregate,
 	computeTotalAndAverage,
+	fetchAllQueryRows,
+	fetchInChunks,
 	fetchPeriodKbmAndJadwal,
 	fetchScopedRaporTp,
 	fetchStudentsForKelasPeriod,
@@ -435,6 +437,53 @@ describe('eraporServerUtils', () => {
 			expect(fallbackRes.usedMissingIdUserFallback).toBe(true);
 			expect(fallbackRes.data).toHaveLength(3);
 			expect(queries[queries.length - 1].cols).toBe('id, deskripsi');
+		});
+	});
+
+	describe('fetchAllQueryRows & fetchInChunks', () => {
+		it('mengambil seluruh halaman ketika total baris melebihi batas 1000 baris PostgREST', async () => {
+			const totalRows = 2350;
+			const dataset = Array.from({ length: totalRows }, (_, i) => ({ id: i + 1 }));
+			const rangesRequested = [];
+
+			const buildQuery = () => ({
+				range: jest.fn(async (from, to) => {
+					rangesRequested.push([from, to]);
+					return { data: dataset.slice(from, to + 1), error: null };
+				}),
+			});
+
+			const res = await fetchAllQueryRows(buildQuery);
+			expect(res.error).toBeNull();
+			expect(res.data).toHaveLength(totalRows);
+			expect(rangesRequested).toEqual([
+				[0, 999],
+				[1000, 1999],
+				[2000, 2999],
+			]);
+		});
+
+		it('memecah query .in() via fetchInChunks untuk menghindari batas ukuran chunk', async () => {
+			const ids = Array.from({ length: 450 }, (_, i) => `S-${i + 1}`);
+			const chunksSeen = [];
+
+			const res = await fetchInChunks(
+				(chunk) => {
+					chunksSeen.push(chunk.length);
+					return {
+						range: jest.fn(async (from, to) => ({
+							data: chunk.map((id) => ({ id })).slice(from, to + 1),
+							error: null,
+						})),
+					};
+				},
+				ids,
+				{ chunkSize: 200 }
+			);
+
+			expect(res.error).toBeNull();
+			expect(res.data).toHaveLength(450);
+			expect(chunksSeen).toEqual([200, 200, 50]);
 		});
 	});
 });

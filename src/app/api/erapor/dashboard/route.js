@@ -3,10 +3,21 @@ import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
-import { fetchPeriodKbmAndJadwal, fetchScopedRaporTp, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
+import {
+	fetchAllQueryRows,
+	fetchPeriodKbmAndJadwal,
+	fetchScopedRaporTp,
+	fetchStudentsForKelasPeriod,
+} from '@/lib/eraporServerUtils';
 import { extractTingkat } from '@/utils/erapor';
 
 export const dynamic = 'force-dynamic';
+
+const orderById = (q, col = 'id') => (typeof q?.order === 'function' ? q.order(col, { ascending: true }) : q);
+const hasKualitatifDesc = (row) => {
+	if (row?.deskripsi_tertinggi === undefined && row?.deskripsi_terendah === undefined) return true;
+	return Boolean(String(row.deskripsi_tertinggi || '').trim() || String(row.deskripsi_terendah || '').trim());
+};
 
 export async function GET(request) {
 	try {
@@ -58,30 +69,46 @@ export async function GET(request) {
 						semester,
 						columns: ['id'],
 					}),
-					supabase
-						.from('rapor_ketidakhadiran')
-						.select('siswa_id')
-						.eq('kelas_id', targetKls.id)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
-					supabase
-						.from('rapor_ekstrakurikuler')
-						.select('siswa_id, predikat, keterangan')
-						.eq('kelas_id', targetKls.id)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
-					supabase
-						.from('rapor_nilai_kuantitatif')
-						.select('mapel_id, siswa_id')
-						.eq('kelas_id', targetKls.id)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
-					supabase
-						.from('rapor_nilai_kualitatif')
-						.select('mapel_id, siswa_id')
-						.eq('kelas_id', targetKls.id)
-						.eq('semester', semester)
-						.eq('tahun_ajaran', tahunAjaran),
+					fetchAllQueryRows(() =>
+						orderById(
+							supabase
+								.from('rapor_ketidakhadiran')
+								.select('siswa_id')
+								.eq('kelas_id', targetKls.id)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						)
+					),
+					fetchAllQueryRows(() =>
+						orderById(
+							supabase
+								.from('rapor_ekstrakurikuler')
+								.select('siswa_id, predikat, keterangan')
+								.eq('kelas_id', targetKls.id)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						)
+					),
+					fetchAllQueryRows(() =>
+						orderById(
+							supabase
+								.from('rapor_nilai_kuantitatif')
+								.select('mapel_id, siswa_id')
+								.eq('kelas_id', targetKls.id)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						)
+					),
+					fetchAllQueryRows(() =>
+						orderById(
+							supabase
+								.from('rapor_nilai_kualitatif')
+								.select('mapel_id, siswa_id, deskripsi_tertinggi, deskripsi_terendah')
+								.eq('kelas_id', targetKls.id)
+								.eq('semester', semester)
+								.eq('tahun_ajaran', tahunAjaran)
+						)
+					),
 					supabase.from('mapel').select('id, mapel, nama_resmi, kelompok'),
 					fetchPeriodKbmAndJadwal(supabase, {
 						tahunAjar: tahunAjaran,
@@ -109,6 +136,7 @@ export async function GET(request) {
 				const nklActiveByMapel = new Map();
 				(nilaiKualitatifRes.data || []).forEach((r) => {
 					if (!activeSiswaIds.has(String(r.siswa_id))) return;
+					if (!hasKualitatifDesc(r)) return;
 					if (!nklActiveByMapel.has(r.mapel_id)) nklActiveByMapel.set(r.mapel_id, new Set());
 					nklActiveByMapel.get(r.mapel_id).add(String(r.siswa_id));
 				});
@@ -232,22 +260,30 @@ export async function GET(request) {
 
 				const [nkRes, nklRes] = await Promise.all([
 					classIds.length > 0 && mapelIds.length > 0
-						? supabase
-								.from('rapor_nilai_kuantitatif')
-								.select('kelas_id, mapel_id, siswa_id')
-								.in('kelas_id', classIds)
-								.in('mapel_id', mapelIds)
-								.eq('semester', semester)
-								.eq('tahun_ajaran', tahunAjaran)
+						? fetchAllQueryRows(() =>
+								orderById(
+									supabase
+										.from('rapor_nilai_kuantitatif')
+										.select('kelas_id, mapel_id, siswa_id')
+										.in('kelas_id', classIds)
+										.in('mapel_id', mapelIds)
+										.eq('semester', semester)
+										.eq('tahun_ajaran', tahunAjaran)
+								)
+						  )
 						: { data: [] },
 					classIds.length > 0 && mapelIds.length > 0
-						? supabase
-								.from('rapor_nilai_kualitatif')
-								.select('kelas_id, mapel_id, siswa_id')
-								.in('kelas_id', classIds)
-								.in('mapel_id', mapelIds)
-								.eq('semester', semester)
-								.eq('tahun_ajaran', tahunAjaran)
+						? fetchAllQueryRows(() =>
+								orderById(
+									supabase
+										.from('rapor_nilai_kualitatif')
+										.select('kelas_id, mapel_id, siswa_id, deskripsi_tertinggi, deskripsi_terendah')
+										.in('kelas_id', classIds)
+										.in('mapel_id', mapelIds)
+										.eq('semester', semester)
+										.eq('tahun_ajaran', tahunAjaran)
+								)
+						  )
 						: { data: [] },
 				]);
 
@@ -262,6 +298,7 @@ export async function GET(request) {
 				const nklSetMap = {};
 				(nklRes.data || []).forEach((row) => {
 					if (!activeIdsByKelasId[row.kelas_id]?.has(String(row.siswa_id))) return;
+					if (!hasKualitatifDesc(row)) return;
 					const k = `${row.kelas_id}_${row.mapel_id}`;
 					if (!nklSetMap[k]) nklSetMap[k] = new Set();
 					nklSetMap[k].add(String(row.siswa_id));

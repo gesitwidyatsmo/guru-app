@@ -8,6 +8,7 @@ import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRo
 import {
 	compareStudentRankingFair,
 	computeStudentAggregate,
+	fetchAllQueryRows,
 	fetchPeriodKbmAndJadwal,
 	resolveActiveAcademicPeriod,
 } from '@/lib/eraporServerUtils';
@@ -86,11 +87,14 @@ export async function GET(request) {
 		const [{ data: mapelList }, activePeriod, { data: rGrades, error: gErr }] = await Promise.all([
 			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok'),
 			resolveActiveAcademicPeriod(supabase),
-			supabase
-				.from('rapor_nilai_kuantitatif')
-				.select('siswa_id, mapel_id, kelas_id, nilai_akhir')
-				.eq('semester', semester)
-				.eq('tahun_ajaran', tahunAjaran),
+			fetchAllQueryRows(() => {
+				const q = supabase
+					.from('rapor_nilai_kuantitatif')
+					.select('siswa_id, mapel_id, kelas_id, nilai_akhir')
+					.eq('semester', semester)
+					.eq('tahun_ajaran', tahunAjaran);
+				return typeof q?.order === 'function' ? q.order('id', { ascending: true }) : q;
+			}),
 		]);
 
 		const grades = !gErr && rGrades && rGrades.length > 0 ? rGrades : [];
