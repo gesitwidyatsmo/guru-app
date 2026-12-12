@@ -1,8 +1,26 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { supabaseAdmin } from '@/utils/supabase/admin';
+import { getERaporAuth } from '@/lib/eraporAuth';
 
-async function logoutHandler() {
+async function logoutHandler(req) {
 	try {
+		// Catat waktu logout terakhir sebelum sesi Supabase dihapus
+		try {
+			const auth = await getERaporAuth(req, supabaseAdmin);
+			if (auth?.userId) {
+				const { error: logoutErr } = await supabaseAdmin
+					.from('users')
+					.update({ last_logout_at: new Date().toISOString() })
+					.eq('id_user', auth.userId);
+				if (logoutErr) {
+					console.warn('Skip update last_logout_at saat logout:', logoutErr.message);
+				}
+			}
+		} catch (trackErr) {
+			console.warn('Skip tracking logout:', trackErr?.message);
+		}
+
 		const supabase = await createClient();
 		
 		// Logout dari sesi Supabase Auth

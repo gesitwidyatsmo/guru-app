@@ -59,6 +59,19 @@ export async function POST(req) {
 			role: userProfile.role,
 		};
 
+		// Catat waktu aktivitas login terakhir (non-blocking jika kolom migrasi belum dijalankan)
+		try {
+			const { error: seenError } = await supabaseAdmin
+				.from('users')
+				.update({ last_seen_at: new Date().toISOString() })
+				.eq('id_user', userProfile.id_user);
+			if (seenError) {
+				console.warn('Skip update last_seen_at saat login:', seenError.message);
+			}
+		} catch (seenEx) {
+			console.warn('Skip update last_seen_at saat login:', seenEx?.message);
+		}
+
 		const response = NextResponse.json(
 			{
 				message: 'Login sukses',

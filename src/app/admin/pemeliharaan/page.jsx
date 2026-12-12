@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Swal from 'sweetalert2';
 import Loader from '@/app/components/loading';
+import ActiveUsersChecker from './ActiveUsersChecker';
 
 export default function AdminPemeliharaanPage() {
 	const [loading, setLoading] = useState(true);
@@ -300,6 +301,9 @@ export default function AdminPemeliharaanPage() {
 					</div>
 				</div>
 			</div>
+
+			{/* Panel Cek Aktivitas Pengguna (On-Demand) */}
+			<ActiveUsersChecker />
 
 			{/* Grid Konfigurasi & Pratinjau */}
 			<div className='grid grid-cols-1 lg:grid-cols-12 gap-8'>
