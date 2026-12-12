@@ -27,6 +27,7 @@ import {
 	Eye,
 	EyeOff,
 	Lock,
+	Pencil,
 	Trash2,
 	X,
 } from 'lucide-react';
@@ -130,6 +131,153 @@ function CardInfoTooltip({ title, description, side = 'right' }) {
 					</p>
 				</div>
 			)}
+
+			{/* Modal Edit Langsung Nilai Tersimpan di Rapor (Per Siswa) */}
+			{editingStudent && (() => {
+				const currentKelas = kelasList.find((k) => k.id === selectedKelasId);
+				const currentMapel = mapelList.find((m) => m.id === selectedMapelId);
+				const namaKelas = currentKelas?.kelas || currentKelas?.nama_kelas || '-';
+				const namaMapel = currentMapel?.mapel || '-';
+				const parsedVal = Number(editRaporValue);
+				const isValidInput = editRaporValue !== '' && Number.isFinite(parsedVal);
+				const isTuntas = isValidInput && parsedVal >= kkm;
+
+				return (
+					<div
+						className='fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4'
+						data-testid='edit-rapor-modal'
+						role='dialog'
+						aria-modal='true'
+						aria-labelledby='edit-rapor-modal-title'
+						onKeyDown={(e) => {
+							if (e.key === 'Escape') handleCloseEditRaporModal();
+						}}
+						onClick={(e) => {
+							if (e.target === e.currentTarget) handleCloseEditRaporModal();
+						}}>
+						<form
+							onSubmit={handleSaveSingleRaporEdit}
+							className='bg-white border-4 border-black rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-[8px_8px_0px_0px_#000] space-y-4'>
+							<div className='flex items-start justify-between gap-3 border-b-2 border-black pb-3'>
+								<div>
+									<h3
+										id='edit-rapor-modal-title'
+										className='text-sm sm:text-base font-black text-black flex items-center gap-2'>
+										<Pencil className='w-4 h-4 text-amber-600 shrink-0' />
+										<span>Edit Langsung Nilai Tersimpan di Rapor</span>
+									</h3>
+									<p className='text-[11px] font-bold text-gray-600 mt-0.5'>
+										{namaMapel} • Kelas {namaKelas}
+									</p>
+								</div>
+								<button
+									type='button'
+									onClick={handleCloseEditRaporModal}
+									disabled={savingSingleEdit}
+									className='p-1 rounded-lg hover:bg-rose-100 text-black hover:text-rose-700 transition-colors cursor-pointer disabled:opacity-50'
+									aria-label='Tutup modal edit nilai rapor'>
+									<X className='w-4 h-4' />
+								</button>
+							</div>
+
+							<div className='p-3 bg-yellow-50 border-2 border-black rounded-xl text-xs space-y-1'>
+								<div className='font-black text-black text-sm'>{editingStudent.nama_lengkap}</div>
+								<div className='text-[11px] font-mono text-gray-600'>
+									NIS/NISN: {editingStudent.nis || editingStudent.nisn || '-'}
+								</div>
+								<div className='pt-1.5 mt-1.5 border-t border-black/15 flex flex-wrap items-center gap-2 text-[11px] font-bold'>
+									<span className='px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-md'>
+										Tersimpan: <strong>{editingStudent.savedVal}</strong>
+									</span>
+									{editingStudent.rekapVal !== null && (
+										<span className='px-2 py-0.5 bg-sky-100 text-sky-900 border border-sky-400 rounded-md'>
+											Hitungan Rekap: <strong>{editingStudent.rekapVal}</strong>
+										</span>
+									)}
+									<span className='px-2 py-0.5 bg-white text-gray-800 border border-black/30 rounded-md'>
+										KKM: <strong>{kkm}</strong>
+									</span>
+								</div>
+							</div>
+
+							<div className='space-y-2'>
+								<div className='flex items-center justify-between gap-2'>
+									<label
+										htmlFor='edit-rapor-single-input'
+										className='block text-xs font-black uppercase text-gray-800'>
+										Nilai Akhir Rapor (0–100)
+									</label>
+									{editingStudent.rekapVal !== null &&
+										Number(editRaporValue) !== editingStudent.rekapVal && (
+											<button
+												type='button'
+												onClick={() => setEditRaporValue(String(editingStudent.rekapVal))}
+												className='text-[11px] font-black text-sky-800 bg-sky-100 hover:bg-sky-200 px-2 py-0.5 rounded-lg border border-sky-500 cursor-pointer transition-colors'>
+												Samakan ke Rekap ({editingStudent.rekapVal})
+											</button>
+										)}
+								</div>
+								<input
+									id='edit-rapor-single-input'
+									data-testid='edit-rapor-input'
+									type='number'
+									min='0'
+									max='100'
+									step='1'
+									autoFocus
+									value={editRaporValue}
+									disabled={savingSingleEdit}
+									onChange={(e) => handleEditRaporInputChange(e.target.value)}
+									onFocus={(e) => e.target.select()}
+									className={`w-full px-3 py-2.5 text-center text-lg font-black rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] focus:outline-none ${
+										!isValidInput
+											? 'bg-white text-gray-400'
+											: isTuntas
+											? 'bg-emerald-50 text-emerald-950 focus:bg-emerald-100'
+											: 'bg-rose-50 text-rose-950 focus:bg-rose-100'
+									}`}
+								/>
+								<div className='flex items-center justify-between text-[11px] font-bold'>
+									{isValidInput ? (
+										<span className={isTuntas ? 'text-emerald-700' : 'text-rose-700'}>
+											{isTuntas
+												? `✓ Tuntas (≥ KKM ${kkm})`
+												: `⚠ Belum Tuntas (< KKM ${kkm})`}
+										</span>
+									) : (
+										<span className='text-rose-600'>Masukkan angka 0–100</span>
+									)}
+								</div>
+								<p className='text-[11px] text-gray-500 font-medium leading-relaxed'>
+									Hanya memperbarui nilai rapor siswa ini di modul <strong>Nilai Kuantitatif</strong> tanpa menimpa nilai siswa lainnya.
+								</p>
+							</div>
+
+							<div className='flex items-center justify-end gap-2 pt-2 border-t-2 border-black/15'>
+								<button
+									type='button'
+									onClick={handleCloseEditRaporModal}
+									disabled={savingSingleEdit}
+									className='px-4 py-2 bg-gray-100 hover:bg-gray-200 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] cursor-pointer disabled:opacity-50'>
+									Batal
+								</button>
+								<button
+									type='submit'
+									data-testid='edit-rapor-save-btn'
+									disabled={savingSingleEdit || !isValidInput}
+									className='inline-flex items-center gap-1.5 px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+									{savingSingleEdit ? (
+										<Loader2 className='w-3.5 h-3.5 animate-spin' />
+									) : (
+										<Save className='w-3.5 h-3.5' />
+									)}
+									<span>{savingSingleEdit ? 'Menyimpan...' : 'Simpan Nilai Rapor'}</span>
+								</button>
+							</div>
+						</form>
+					</div>
+				);
+			})()}
 		</div>
 	);
 }
@@ -162,13 +310,16 @@ export default function RekapNilaiPage() {
 	const [saving, setSaving] = useState(false);
 	const [clearingRapor, setClearingRapor] = useState(false);
 	const [deletingStudentId, setDeletingStudentId] = useState(null);
+	const [editingStudent, setEditingStudent] = useState(null);
+	const [editRaporValue, setEditRaporValue] = useState('');
+	const [savingSingleEdit, setSavingSingleEdit] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [expandedIncompleteKey, setExpandedIncompleteKey] = useState('');
 	const [showTaskDetails, setShowTaskDetails] = useState(false);
 	const [dismissedDiffNote, setDismissedDiffNote] = useState(false);
 	const [lockStatus, setLockStatus] = useState({ isLocked: false, lockedByName: '', isGlobal: false });
 	const isWriteLocked = isReadOnlyKepsek || (lockStatus.isLocked && !isAdminOrKurikulum);
-	const isBusy = saving || clearingRapor || deletingStudentId !== null;
+	const isBusy = saving || clearingRapor || deletingStudentId !== null || savingSingleEdit;
 
 	// State Bobot Nilai
 	const [calcMethod, setCalcMethod] = useState('persentase'); // 'persentase' | 'sederhana'
@@ -329,6 +480,8 @@ export default function RekapNilaiPage() {
 				setTugasList(json.tugas_list || []);
 				setNilaiList(json.nilai_list || []);
 				setCustomConverts({});
+				setEditingStudent(null);
+				setEditRaporValue('');
 				setDismissedDiffNote(false);
 				setLockStatus({
 					isLocked: Boolean(json.is_locked),
@@ -823,6 +976,109 @@ export default function RekapNilaiPage() {
 		} finally {
 			setClearingRapor(false);
 			setDeletingStudentId(null);
+		}
+	};
+
+	// --- 10. Edit Langsung Nilai Rapor Tersimpan (Per Baris / 1 Siswa) ---
+	const handleOpenEditRaporModal = (targetStudent, currentRekapVal) => {
+		if (!selectedKelasId || !selectedMapelId || isWriteLocked || isBusy) return;
+		if (
+			targetStudent?.rapor_nilai_kuantitatif === null ||
+			targetStudent?.rapor_nilai_kuantitatif === undefined
+		) {
+			return;
+		}
+		setEditingStudent({
+			siswa_id: targetStudent.siswa_id,
+			nama_lengkap: targetStudent.nama_lengkap,
+			nis: targetStudent.nis,
+			nisn: targetStudent.nisn,
+			savedVal: targetStudent.rapor_nilai_kuantitatif,
+			rekapVal: Number.isFinite(Number(currentRekapVal)) ? Math.round(Number(currentRekapVal)) : null,
+		});
+		setEditRaporValue(String(targetStudent.rapor_nilai_kuantitatif));
+	};
+
+	const handleCloseEditRaporModal = () => {
+		if (savingSingleEdit) return;
+		setEditingStudent(null);
+		setEditRaporValue('');
+	};
+
+	const handleEditRaporInputChange = (rawInput) => {
+		let raw = String(rawInput ?? '');
+		if (raw === '') {
+			setEditRaporValue('');
+			return;
+		}
+		if (raw.length > 1 && raw.startsWith('0') && !raw.startsWith('0.')) {
+			raw = raw.replace(/^0+/, '');
+		}
+		const parsed = parseFloat(raw);
+		if (Number.isNaN(parsed)) {
+			setEditRaporValue('');
+			return;
+		}
+		setEditRaporValue(String(clampScore(parsed, 0, 100)));
+	};
+
+	const handleSaveSingleRaporEdit = async (e) => {
+		e?.preventDefault();
+		if (!editingStudent || !selectedKelasId || !selectedMapelId || isWriteLocked || savingSingleEdit) return;
+
+		const parsed = Number(editRaporValue);
+		if (editRaporValue === '' || !Number.isFinite(parsed)) {
+			Swal.fire('Nilai Tidak Valid', 'Masukkan angka nilai rapor antara 0 hingga 100.', 'warning');
+			return;
+		}
+
+		const finalScore = clampScore(parsed, 0, 100);
+
+		try {
+			setSavingSingleEdit(true);
+			const res = await fetch('/api/erapor/rekap-nilai', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					kelas_id: selectedKelasId,
+					mapel_id: selectedMapelId,
+					semester,
+					tahun_ajaran: tahunAjaran,
+					grades: [
+						{
+							siswa_id: editingStudent.siswa_id,
+							nilai_akhir: finalScore,
+						},
+					],
+				}),
+			});
+
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(json.error || 'Gagal memperbarui nilai rapor siswa');
+
+			const editedName = editingStudent.nama_lengkap;
+			setEditingStudent(null);
+			setEditRaporValue('');
+
+			await Swal.fire({
+				icon: 'success',
+				title: 'Nilai Rapor Diperbarui!',
+				text: `Nilai rapor ${editedName} berhasil disimpan menjadi ${finalScore}.`,
+				timer: 2000,
+				showConfirmButton: false,
+				timerProgressBar: true,
+			});
+
+			await fetchRekapData();
+		} catch (err) {
+			console.error('Error updating single rapor grade:', err);
+			Swal.fire({
+				icon: 'error',
+				title: 'Gagal Memperbarui',
+				text: err.message,
+			});
+		} finally {
+			setSavingSingleEdit(false);
 		}
 	};
 
@@ -1953,20 +2209,32 @@ export default function RekapNilaiPage() {
 																			<span>Tersimpan: {s.rapor_nilai_kuantitatif}</span>
 																		</span>
 																		{!isWriteLocked && (
-																			<button
-																				type='button'
-																				data-testid={`delete-rapor-row-${s.siswa_id}`}
-																				onClick={() => handleClearRaporGrades(s)}
-																				disabled={isBusy}
-																				className='p-1 rounded-lg bg-rose-50 hover:bg-rose-200 text-rose-700 border border-rose-400 hover:border-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
-																				title={`Hapus nilai rapor tersimpan untuk ${s.nama_lengkap}`}
-																				aria-label={`Hapus nilai rapor ${s.nama_lengkap}`}>
-																				{deletingStudentId === s.siswa_id ? (
-																					<Loader2 className='w-3 h-3 animate-spin' />
-																				) : (
-																					<Trash2 className='w-3 h-3' />
-																				)}
-																			</button>
+																			<>
+																				<button
+																					type='button'
+																					data-testid={`edit-rapor-row-${s.siswa_id}`}
+																					onClick={() => handleOpenEditRaporModal(s, finalToUse)}
+																					disabled={isBusy}
+																					className='p-1 rounded-lg bg-amber-50 hover:bg-amber-200 text-amber-800 border border-amber-400 hover:border-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+																					title={`Edit langsung nilai rapor tersimpan untuk ${s.nama_lengkap}`}
+																					aria-label={`Edit nilai rapor ${s.nama_lengkap}`}>
+																					<Pencil className='w-3 h-3' />
+																				</button>
+																				<button
+																					type='button'
+																					data-testid={`delete-rapor-row-${s.siswa_id}`}
+																					onClick={() => handleClearRaporGrades(s)}
+																					disabled={isBusy}
+																					className='p-1 rounded-lg bg-rose-50 hover:bg-rose-200 text-rose-700 border border-rose-400 hover:border-black transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+																					title={`Hapus nilai rapor tersimpan untuk ${s.nama_lengkap}`}
+																					aria-label={`Hapus nilai rapor ${s.nama_lengkap}`}>
+																					{deletingStudentId === s.siswa_id ? (
+																						<Loader2 className='w-3 h-3 animate-spin' />
+																					) : (
+																						<Trash2 className='w-3 h-3' />
+																					)}
+																				</button>
+																			</>
 																		)}
 																	</div>
 																	{isDiffFromSaved && (
@@ -1996,6 +2264,153 @@ export default function RekapNilaiPage() {
 					)}
 				</>
 			)}
+
+			{/* Modal Edit Langsung Nilai Tersimpan di Rapor (Per Siswa) */}
+			{editingStudent && (() => {
+				const currentKelas = kelasList.find((k) => k.id === selectedKelasId);
+				const currentMapel = mapelList.find((m) => m.id === selectedMapelId);
+				const namaKelas = currentKelas?.kelas || currentKelas?.nama_kelas || '-';
+				const namaMapel = currentMapel?.mapel || '-';
+				const parsedVal = Number(editRaporValue);
+				const isValidInput = editRaporValue !== '' && Number.isFinite(parsedVal);
+				const isTuntas = isValidInput && parsedVal >= kkm;
+
+				return (
+					<div
+						className='fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4'
+						data-testid='edit-rapor-modal'
+						role='dialog'
+						aria-modal='true'
+						aria-labelledby='edit-rapor-modal-title'
+						onKeyDown={(e) => {
+							if (e.key === 'Escape') handleCloseEditRaporModal();
+						}}
+						onClick={(e) => {
+							if (e.target === e.currentTarget) handleCloseEditRaporModal();
+						}}>
+						<form
+							onSubmit={handleSaveSingleRaporEdit}
+							className='bg-white border-4 border-black rounded-2xl p-5 sm:p-6 w-full max-w-md shadow-[8px_8px_0px_0px_#000] space-y-4'>
+							<div className='flex items-start justify-between gap-3 border-b-2 border-black pb-3'>
+								<div>
+									<h3
+										id='edit-rapor-modal-title'
+										className='text-sm sm:text-base font-black text-black flex items-center gap-2'>
+										<Pencil className='w-4 h-4 text-amber-600 shrink-0' />
+										<span>Edit Langsung Nilai Tersimpan di Rapor</span>
+									</h3>
+									<p className='text-[11px] font-bold text-gray-600 mt-0.5'>
+										{namaMapel} • Kelas {namaKelas}
+									</p>
+								</div>
+								<button
+									type='button'
+									onClick={handleCloseEditRaporModal}
+									disabled={savingSingleEdit}
+									className='p-1 rounded-lg hover:bg-rose-100 text-black hover:text-rose-700 transition-colors cursor-pointer disabled:opacity-50'
+									aria-label='Tutup modal edit nilai rapor'>
+									<X className='w-4 h-4' />
+								</button>
+							</div>
+
+							<div className='p-3 bg-yellow-50 border-2 border-black rounded-xl text-xs space-y-1'>
+								<div className='font-black text-black text-sm'>{editingStudent.nama_lengkap}</div>
+								<div className='text-[11px] font-mono text-gray-600'>
+									NIS/NISN: {editingStudent.nis || editingStudent.nisn || '-'}
+								</div>
+								<div className='pt-1.5 mt-1.5 border-t border-black/15 flex flex-wrap items-center gap-2 text-[11px] font-bold'>
+									<span className='px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-md'>
+										Tersimpan: <strong>{editingStudent.savedVal}</strong>
+									</span>
+									{editingStudent.rekapVal !== null && (
+										<span className='px-2 py-0.5 bg-sky-100 text-sky-900 border border-sky-400 rounded-md'>
+											Hitungan Rekap: <strong>{editingStudent.rekapVal}</strong>
+										</span>
+									)}
+									<span className='px-2 py-0.5 bg-white text-gray-800 border border-black/30 rounded-md'>
+										KKM: <strong>{kkm}</strong>
+									</span>
+								</div>
+							</div>
+
+							<div className='space-y-2'>
+								<div className='flex items-center justify-between gap-2'>
+									<label
+										htmlFor='edit-rapor-single-input'
+										className='block text-xs font-black uppercase text-gray-800'>
+										Nilai Akhir Rapor (0–100)
+									</label>
+									{editingStudent.rekapVal !== null &&
+										Number(editRaporValue) !== editingStudent.rekapVal && (
+											<button
+												type='button'
+												onClick={() => setEditRaporValue(String(editingStudent.rekapVal))}
+												className='text-[11px] font-black text-sky-800 bg-sky-100 hover:bg-sky-200 px-2 py-0.5 rounded-lg border border-sky-500 cursor-pointer transition-colors'>
+												Samakan ke Rekap ({editingStudent.rekapVal})
+											</button>
+										)}
+								</div>
+								<input
+									id='edit-rapor-single-input'
+									data-testid='edit-rapor-input'
+									type='number'
+									min='0'
+									max='100'
+									step='1'
+									autoFocus
+									value={editRaporValue}
+									disabled={savingSingleEdit}
+									onChange={(e) => handleEditRaporInputChange(e.target.value)}
+									onFocus={(e) => e.target.select()}
+									className={`w-full px-3 py-2.5 text-center text-lg font-black rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] focus:outline-none ${
+										!isValidInput
+											? 'bg-white text-gray-400'
+											: isTuntas
+											? 'bg-emerald-50 text-emerald-950 focus:bg-emerald-100'
+											: 'bg-rose-50 text-rose-950 focus:bg-rose-100'
+									}`}
+								/>
+								<div className='flex items-center justify-between text-[11px] font-bold'>
+									{isValidInput ? (
+										<span className={isTuntas ? 'text-emerald-700' : 'text-rose-700'}>
+											{isTuntas
+												? `✓ Tuntas (≥ KKM ${kkm})`
+												: `⚠ Belum Tuntas (< KKM ${kkm})`}
+										</span>
+									) : (
+										<span className='text-rose-600'>Masukkan angka 0–100</span>
+									)}
+								</div>
+								<p className='text-[11px] text-gray-500 font-medium leading-relaxed'>
+									Hanya memperbarui nilai rapor siswa ini di modul <strong>Nilai Kuantitatif</strong> tanpa menimpa nilai siswa lainnya.
+								</p>
+							</div>
+
+							<div className='flex items-center justify-end gap-2 pt-2 border-t-2 border-black/15'>
+								<button
+									type='button'
+									onClick={handleCloseEditRaporModal}
+									disabled={savingSingleEdit}
+									className='px-4 py-2 bg-gray-100 hover:bg-gray-200 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] cursor-pointer disabled:opacity-50'>
+									Batal
+								</button>
+								<button
+									type='submit'
+									data-testid='edit-rapor-save-btn'
+									disabled={savingSingleEdit || !isValidInput}
+									className='inline-flex items-center gap-1.5 px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2.5px_2.5px_0px_0px_#000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+									{savingSingleEdit ? (
+										<Loader2 className='w-3.5 h-3.5 animate-spin' />
+									) : (
+										<Save className='w-3.5 h-3.5' />
+									)}
+									<span>{savingSingleEdit ? 'Menyimpan...' : 'Simpan Nilai Rapor'}</span>
+								</button>
+							</div>
+						</form>
+					</div>
+				);
+			})()}
 		</div>
 	);
 }

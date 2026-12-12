@@ -438,6 +438,105 @@ export default function NilaiKualitatifPage() {
 		return students.filter((s) => s.nama_lengkap.toLowerCase().includes(q) || (s.nis && s.nis.includes(q)));
 	}, [students, searchQuery]);
 
+	const outOfSyncMap = useMemo(() => {
+		const map = new Map();
+		if (isEkskulMode || !tps.length) return map;
+		students.forEach((s) => {
+			const current = grades[s.siswa_id];
+			if (!current) return;
+			const tpScores = current.tp_scores || {};
+			const hasScore = Object.values(tpScores).some((v) => v !== '' && v !== null && v !== undefined);
+			if (!hasScore) return;
+			const expected = generateCapaianDeskripsi(tps, tpScores);
+			const curHigh = String(current.deskripsi_tertinggi || '').trim();
+			const curLow = String(current.deskripsi_terendah || '').trim();
+			if (curHigh !== expected.deskripsi_tertinggi || curLow !== expected.deskripsi_terendah) {
+				map.set(s.siswa_id, expected);
+			}
+		});
+		return map;
+	}, [students, grades, tps, isEkskulMode]);
+
+	const handleSyncFromLatestTp = async () => {
+		if (!selectedKelasId || !selectedMapelId || isWriteLocked || saving || outOfSyncMap.size === 0) return;
+
+		const confirmResult = await Swal.fire({
+			title: `Sinkronkan Narasi ${outOfSyncMap.size} Siswa?`,
+			html: `
+				<div class="text-left text-xs space-y-2 text-gray-700">
+					<p>Deskripsi capaian kompetensi untuk <b>${outOfSyncMap.size} siswa</b> yang berbeda dari rumusan TP / rubrik terbaru akan digenerate ulang dan langsung disimpan.</p>
+					<p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-400 rounded-lg p-2">
+						<b>Catatan:</b> Jika ada siswa di daftar tersebut yang sebelumnya Anda edit narasinya secara manual, teks manualnya akan ikut disamakan dengan TP terbaru. (Atau gunakan tombol <b>Edit</b> per baris jika ingin menyinkronkan satu siswa saja.)
+					</p>
+				</div>
+			`,
+			icon: 'question',
+			showCancelButton: true,
+			confirmButtonColor: '#00A693',
+			cancelButtonColor: '#6b7280',
+			confirmButtonText: 'Ya, Sinkronkan & Simpan',
+			cancelButtonText: 'Batal',
+		});
+
+		if (!confirmResult.isConfirmed) return;
+
+		try {
+			setSaving(true);
+			const nextGrades = { ...grades };
+			const payload = students.map((s) => {
+				const current = grades[s.siswa_id] || { tp_scores: {}, deskripsi_tertinggi: '', deskripsi_terendah: '' };
+				const tpScores = current.tp_scores || {};
+				const synced = outOfSyncMap.get(s.siswa_id);
+				const nextHigh = synced ? synced.deskripsi_tertinggi : (current.deskripsi_tertinggi || '');
+				const nextLow = synced ? synced.deskripsi_terendah : (current.deskripsi_terendah || '');
+				if (synced) {
+					nextGrades[s.siswa_id] = {
+						...current,
+						tp_scores: tpScores,
+						deskripsi_tertinggi: nextHigh,
+						deskripsi_terendah: nextLow,
+					};
+				}
+				return {
+					siswa_id: s.siswa_id,
+					tp_scores: tpScores,
+					deskripsi_tertinggi: nextHigh,
+					deskripsi_terendah: nextLow,
+				};
+			});
+
+			setGrades(nextGrades);
+
+			const res = await fetch('/api/erapor/nilai-kualitatif', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					kelas_id: selectedKelasId,
+					mapel_id: selectedMapelId,
+					semester,
+					tahun_ajaran: tahunAjaran,
+					payload,
+				}),
+			});
+
+			const json = await res.json();
+			if (!res.ok) throw new Error(json.error || 'Gagal menyinkronkan narasi');
+
+			await fetchKualitatifData(false);
+			Swal.fire({
+				icon: 'success',
+				title: 'Narasi Disinkronkan!',
+				text: `${outOfSyncMap.size} deskripsi capaian siswa berhasil diperbarui sesuai TP terbaru.`,
+				timer: 2000,
+				showConfirmButton: false,
+			});
+		} catch (err) {
+			Swal.fire({ icon: 'error', title: 'Gagal Menyinkronkan', text: err.message });
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	return (
 		<div className='space-y-6'>
 			{/* Header */}
@@ -849,6 +948,31 @@ export default function NilaiKualitatifPage() {
 				</div>
 			) : (
 				<div className='bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] overflow-hidden'>
+					{outOfSyncMap.size > 0 && (
+						<div
+							role='status'
+							data-testid='out-of-sync-tp-banner'
+							className='px-4 py-3 bg-amber-50 border-b-2 border-black flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs'>
+							<div className='flex items-start gap-2.5 text-amber-950'>
+								<Info className='w-4 h-4 shrink-0 text-amber-700 mt-0.5' />
+								<p className='leading-relaxed'>
+									<strong>{outOfSyncMap.size} siswa</strong> memiliki deskripsi capaian yang berbeda dari rumusan{' '}
+									<strong>TP / rubrik saat ini</strong> (bisa karena TP baru diubah atau pernah disesuaikan manual).
+								</p>
+							</div>
+							{!isWriteLocked && (
+								<button
+									type='button'
+									data-testid='sync-tp-narasi-btn'
+									onClick={handleSyncFromLatestTp}
+									disabled={saving}
+									className='inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-teal-200 hover:bg-teal-300 text-teal-950 font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all'>
+									{saving ? <Loader2 className='w-3.5 h-3.5 animate-spin' /> : <RotateCcw className='w-3.5 h-3.5' />}
+									<span>Sinkronkan ke TP Terbaru ({outOfSyncMap.size})</span>
+								</button>
+							)}
+						</div>
+					)}
 					<div className='overflow-x-auto'>
 						<table className='w-full text-left border-collapse min-w-[750px]'>
 							<thead>
@@ -988,6 +1112,13 @@ export default function NilaiKualitatifPage() {
 															<div className='text-rose-900 bg-rose-50 p-2 rounded border border-rose-300'>
 																<span className='font-black'>Perlu Peningkatan / Bimbingan: </span>
 																{deskripsi_terendah}
+															</div>
+														)}
+														{outOfSyncMap.has(s.siswa_id) && (
+															<div
+																className='inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-400 rounded text-[10px] font-bold'
+																title='Deskripsi ini berbeda dari rumusan TP / rubrik terbaru. Klik Edit -> Regenerasi dari Rubrik TP atau gunakan tombol Sinkronkan ke TP Terbaru di atas tabel.'>
+																<span>⚠ Berbeda dari TP / rubrik terbaru</span>
 															</div>
 														)}
 													</>

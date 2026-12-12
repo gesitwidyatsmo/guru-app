@@ -1,7 +1,8 @@
 import { normStatus, parseJamPelajaran, calculateHariAlfa, evaluateDailyAttendance, isJumatOrLibur } from '@/lib/absensiUtils';
+import { generateCapaianDeskripsi, isAutoCapaianMatch } from '@/lib/eraporCapaianUtils';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { resolveSchoolJenjang } from '@/lib/jenjangUtils';
-import { fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
+import { checkClassLock, fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
 
 /**
  * Menentukan rentang tanggal mulai & selesai untuk semester tertentu.
@@ -782,4 +783,197 @@ export async function fetchSchoolJenjangFromDb(supabase, { rawProfil = null, kel
 	} catch {
 		return resolveSchoolJenjang({ rawProfil, kelasList, mapelList });
 	}
+}
+
+/**
+ * Menyinkronkan ulang teks `deskripsi_tertinggi` & `deskripsi_terendah` pada `rapor_nilai_kualitatif`
+ * setelah sebuah Tujuan Pembelajaran (TP) diubah atau dihapus.
+ * Hanya memperbarui deskripsi yang masih cocok dengan hasil generator otomatis berbasis `oldTpList`,
+ * sehingga narasi yang sudah diedit manual oleh guru tetap terjaga dan kelas terkunci tidak tersentuh.
+ */
+export async function syncKualitatifAfterTpChange(
+	supabase,
+	{
+		affectedTpId,
+		mapelId,
+		tingkat,
+		ownerUserId = null,
+		oldTpList = [],
+		newTpList = null,
+		preFetchedAffectedRows = null,
+		isDelete = false,
+		bypassClassLock = false,
+		checkClassLockFn = checkClassLock,
+	} = {}
+) {
+	const summary = { updatedCount: 0, skippedManualCount: 0, skippedLockedCount: 0 };
+	if (!affectedTpId || !mapelId) return summary;
+
+	const tpIdStr = String(affectedTpId);
+	let affectedRows = preFetchedAffectedRows;
+	if (!Array.isArray(affectedRows)) {
+		const { data, error } = await supabase
+			.from('rapor_nilai_tp')
+			.select('siswa_id, tp_id, semester, tahun_ajaran, nilai')
+			.eq('tp_id', affectedTpId);
+		if (error) throw error;
+		affectedRows = data || [];
+	}
+
+	if (!affectedRows || affectedRows.length === 0) return summary;
+
+	let resolvedNewTpList = newTpList;
+	if (!Array.isArray(resolvedNewTpList)) {
+		const { data: fetchedNew, error: newTpErr } = await fetchScopedRaporTp(supabase, {
+			selectCols: 'id, kode_tp, deskripsi, tingkat, id_user',
+			fallbackSelectCols: 'id, kode_tp, deskripsi, tingkat',
+			mapelId,
+			tingkat,
+			ownerUserId: ownerUserId || null,
+			orderBy: [{ col: 'created_at', ascending: true }],
+		});
+		if (newTpErr) throw newTpErr;
+		resolvedNewTpList = fetchedNew || [];
+	}
+
+	const affectedKeys = new Set();
+	const siswaIdsSet = new Set();
+	affectedRows.forEach((r) => {
+		if (!r?.siswa_id || !r?.tahun_ajaran) return;
+		const sem = parseInt(r.semester || '1', 10) || 1;
+		affectedKeys.add(`${String(r.siswa_id)}::${sem}::${String(r.tahun_ajaran)}`);
+		siswaIdsSet.add(r.siswa_id);
+	});
+
+	const siswaIds = [...siswaIdsSet];
+	if (siswaIds.length === 0) return summary;
+
+	const { data: kualRows, error: kualErr } = await supabase
+		.from('rapor_nilai_kualitatif')
+		.select('siswa_id, kelas_id, mapel_id, semester, tahun_ajaran, deskripsi_tertinggi, deskripsi_terendah')
+		.eq('mapel_id', mapelId)
+		.in('siswa_id', siswaIds);
+	if (kualErr) throw kualErr;
+
+	const matchingKualRows = (kualRows || []).filter((row) => {
+		const sem = parseInt(row.semester || '1', 10) || 1;
+		return affectedKeys.has(`${String(row.siswa_id)}::${sem}::${String(row.tahun_ajaran || '')}`);
+	});
+
+	if (matchingKualRows.length === 0) return summary;
+
+	const allTpIds = [
+		...new Set([
+			tpIdStr,
+			...(oldTpList || []).map((t) => String(t.id)),
+			...(resolvedNewTpList || []).map((t) => String(t.id)),
+		].filter(Boolean)),
+	];
+	const relevantSiswaIds = [...new Set(matchingKualRows.map((r) => r.siswa_id).filter(Boolean))];
+
+	const { data: allScoreRows, error: scoresErr } = await supabase
+		.from('rapor_nilai_tp')
+		.select('siswa_id, tp_id, semester, tahun_ajaran, nilai')
+		.in('siswa_id', relevantSiswaIds)
+		.in('tp_id', allTpIds);
+	if (scoresErr) throw scoresErr;
+
+	const newScoresByKey = new Map();
+	(allScoreRows || []).forEach((r) => {
+		if (isDelete && String(r.tp_id) === tpIdStr) return;
+		const sem = parseInt(r.semester || '1', 10) || 1;
+		const key = `${String(r.siswa_id)}::${sem}::${String(r.tahun_ajaran || '')}`;
+		if (!newScoresByKey.has(key)) newScoresByKey.set(key, {});
+		newScoresByKey.get(key)[r.tp_id] = r.nilai;
+	});
+
+	const oldScoresByKey = new Map();
+	newScoresByKey.forEach((scores, key) => {
+		oldScoresByKey.set(key, { ...scores });
+	});
+	affectedRows.forEach((r) => {
+		const sem = parseInt(r.semester || '1', 10) || 1;
+		const key = `${String(r.siswa_id)}::${sem}::${String(r.tahun_ajaran || '')}`;
+		if (!oldScoresByKey.has(key)) oldScoresByKey.set(key, {});
+		oldScoresByKey.get(key)[r.tp_id] = r.nilai;
+	});
+
+	const lockCache = new Map();
+	const nowIso = new Date().toISOString();
+	const updatePromises = [];
+	const deletePromises = [];
+
+	for (const kualRow of matchingKualRows) {
+		const semNum = parseInt(kualRow.semester || '1', 10) || 1;
+		if (!bypassClassLock && typeof checkClassLockFn === 'function') {
+			const lockKey = `${String(kualRow.kelas_id)}::${semNum}::${String(kualRow.tahun_ajaran || '')}`;
+			if (!lockCache.has(lockKey)) {
+				const lockInfo = await checkClassLockFn(supabase, {
+					kelasId: kualRow.kelas_id,
+					tahunAjaran: kualRow.tahun_ajaran,
+					semester: semNum,
+				});
+				lockCache.set(lockKey, Boolean(lockInfo?.isLocked));
+			}
+			if (lockCache.get(lockKey)) {
+				summary.skippedLockedCount += 1;
+				continue;
+			}
+		}
+
+		const rowKey = `${String(kualRow.siswa_id)}::${semNum}::${String(kualRow.tahun_ajaran || '')}`;
+		const oldScores = oldScoresByKey.get(rowKey) || {};
+		const newScores = newScoresByKey.get(rowKey) || {};
+		const oldHigh = String(kualRow.deskripsi_tertinggi || '').trim();
+		const oldLow = String(kualRow.deskripsi_terendah || '').trim();
+
+		const isAutoHigh = isAutoCapaianMatch(oldHigh, oldTpList, oldScores, 'tertinggi');
+		const isAutoLow = isAutoCapaianMatch(oldLow, oldTpList, oldScores, 'terendah');
+		const generated = generateCapaianDeskripsi(resolvedNewTpList, newScores);
+
+		const nextHigh = isAutoHigh ? generated.deskripsi_tertinggi : oldHigh;
+		const nextLow = isAutoLow ? generated.deskripsi_terendah : oldLow;
+
+		if ((!isAutoHigh && oldHigh) || (!isAutoLow && oldLow)) {
+			summary.skippedManualCount += 1;
+		}
+
+		if (nextHigh === oldHigh && nextLow === oldLow) continue;
+
+		if (!nextHigh && !nextLow) {
+			deletePromises.push(
+				supabase
+					.from('rapor_nilai_kualitatif')
+					.delete()
+					.eq('siswa_id', kualRow.siswa_id)
+					.eq('mapel_id', kualRow.mapel_id)
+					.eq('kelas_id', kualRow.kelas_id)
+					.eq('semester', semNum)
+					.eq('tahun_ajaran', kualRow.tahun_ajaran)
+			);
+		} else {
+			updatePromises.push(
+				supabase
+					.from('rapor_nilai_kualitatif')
+					.update({
+						deskripsi_tertinggi: nextHigh,
+						deskripsi_terendah: nextLow,
+						updated_at: nowIso,
+					})
+					.eq('siswa_id', kualRow.siswa_id)
+					.eq('mapel_id', kualRow.mapel_id)
+					.eq('kelas_id', kualRow.kelas_id)
+					.eq('semester', semNum)
+					.eq('tahun_ajaran', kualRow.tahun_ajaran)
+			);
+		}
+		summary.updatedCount += 1;
+	}
+
+	const writeResults = await Promise.all([...updatePromises, ...deletePromises]);
+	for (const res of writeResults) {
+		if (res?.error) throw res.error;
+	}
+
+	return summary;
 }

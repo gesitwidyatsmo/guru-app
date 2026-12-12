@@ -234,11 +234,30 @@ export default function TujuanPembelajaranPage() {
 			const json = await res.json();
 			if (!res.ok) throw new Error(json.error || 'Gagal menyimpan');
 
+			const syncSummary = json.sync_summary || {};
+			let successMsg =
+				modalMode === 'add'
+					? 'Tujuan Pembelajaran berhasil ditambahkan.'
+					: 'Perubahan TP berhasil disimpan.';
+			if (modalMode === 'edit' && (syncSummary.updatedCount > 0 || syncSummary.skippedManualCount > 0 || syncSummary.skippedLockedCount > 0)) {
+				const parts = [];
+				if (syncSummary.updatedCount > 0) {
+					parts.push(`${syncSummary.updatedCount} deskripsi capaian siswa otomatis diperbarui`);
+				}
+				if (syncSummary.skippedManualCount > 0) {
+					parts.push(`${syncSummary.skippedManualCount} deskripsi edit manual guru dipertahankan`);
+				}
+				if (syncSummary.skippedLockedCount > 0) {
+					parts.push(`${syncSummary.skippedLockedCount} data di rombel terkunci dilewati`);
+				}
+				successMsg = `Perubahan TP disimpan (${parts.join(', ')}).`;
+			}
+
 			Swal.fire({
 				icon: 'success',
 				title: 'Berhasil',
-				text: modalMode === 'add' ? 'Tujuan Pembelajaran berhasil ditambahkan.' : 'Perubahan TP berhasil disimpan.',
-				timer: 1500,
+				text: successMsg,
+				timer: modalMode === 'edit' && syncSummary.updatedCount > 0 ? 2600 : 1500,
 				showConfirmButton: false,
 			});
 
@@ -266,11 +285,16 @@ export default function TujuanPembelajaranPage() {
 					const res = await fetch(`/api/erapor/tujuan-pembelajaran?id=${id}`, {
 						method: 'DELETE',
 					});
+					const delJson = await res.json().catch(() => ({}));
 					if (!res.ok) {
-						const errData = await res.json();
-						throw new Error(errData.error || 'Gagal menghapus');
+						throw new Error(delJson.error || 'Gagal menghapus');
 					}
-					Swal.fire('Terhapus!', 'TP berhasil dihapus.', 'success');
+					const syncSummary = delJson.sync_summary || {};
+					const delMsg =
+						syncSummary.updatedCount > 0
+							? `TP berhasil dihapus & ${syncSummary.updatedCount} deskripsi capaian siswa ikut disinkronkan.`
+							: 'TP berhasil dihapus.';
+					Swal.fire('Terhapus!', delMsg, 'success');
 					fetchTp();
 				} catch (err) {
 					Swal.fire('Gagal', err.message, 'error');

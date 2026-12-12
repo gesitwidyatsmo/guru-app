@@ -9,7 +9,13 @@ import {
 	requireERaporRole,
 	requireERaporWriteAccess,
 } from '@/lib/eraporAuth';
-import { computeNextTpCode, fetchPeriodKbmAndJadwal, fetchScopedRaporTp, isMissingColumnError } from '@/lib/eraporServerUtils';
+import {
+	computeNextTpCode,
+	fetchPeriodKbmAndJadwal,
+	fetchScopedRaporTp,
+	isMissingColumnError,
+	syncKualitatifAfterTpChange,
+} from '@/lib/eraporServerUtils';
 
 async function checkTeacherMapelTingkat(supabase, { userId, mapelId, tingkatNum, tahunAjar = '', semester = null }) {
 	const { kbmRows, jadwalRows } = await fetchPeriodKbmAndJadwal(supabase, {
@@ -55,14 +61,31 @@ async function checkTeacherMapelTingkat(supabase, { userId, mapelId, tingkatNum,
 	return { ok: true, myMapelNames: [...myMapelNames], myTingkats: [...myTingkats] };
 }
 
-async function verifyTpOwnership(supabase, { id, userId, actionLabel }) {
-	const { data: existingTp, error: existingTpErr } = await supabase
+async function fetchTpRowSafe(supabase, id) {
+	let { data, error } = await supabase
 		.from('rapor_tp')
-		.select('id, id_user, mapel_id, tingkat')
+		.select('id, id_user, mapel_id, tingkat, deskripsi, kode_tp')
 		.eq('id', id)
 		.maybeSingle();
 
-	if (existingTpErr && isMissingColumnError(existingTpErr, 'id_user')) {
+	if (error && isMissingColumnError(error, 'id_user')) {
+		const fallback = await supabase
+			.from('rapor_tp')
+			.select('id, mapel_id, tingkat, deskripsi, kode_tp')
+			.eq('id', id)
+			.maybeSingle();
+		data = fallback.data;
+		error = fallback.error;
+		return { data, error, missingIdUser: true };
+	}
+
+	return { data, error, missingIdUser: false };
+}
+
+async function verifyTpOwnership(supabase, { id, userId, actionLabel }) {
+	const { data: existingTp, error: existingTpErr, missingIdUser } = await fetchTpRowSafe(supabase, id);
+
+	if (missingIdUser) {
 		return {
 			ok: false,
 			response: NextResponse.json(
@@ -352,6 +375,7 @@ export async function PUT(request) {
 			);
 		}
 
+		let existingTp = null;
 		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const ownership = await verifyTpOwnership(supabase, {
 				id,
@@ -359,17 +383,45 @@ export async function PUT(request) {
 				actionLabel: 'mengubah',
 			});
 			if (!ownership.ok) return ownership.response;
+			existingTp = ownership.existingTp;
 
 			const checkTarget = await checkTeacherMapelTingkat(supabase, {
 				userId: auth.userId,
-				mapelId: mapel_id || ownership.existingTp.mapel_id || null,
-				tingkatNum: tingkat ? parseInt(tingkat, 10) : ownership.existingTp.tingkat || null,
+				mapelId: mapel_id || existingTp.mapel_id || null,
+				tingkatNum: tingkat ? parseInt(tingkat, 10) : existingTp.tingkat || null,
 				tahunAjar: tahun_ajaran || tahun_ajar || null,
 				semester: semester || null,
 			});
 			if (!checkTarget.ok) {
 				return NextResponse.json({ error: checkTarget.error }, { status: 403 });
 			}
+		} else {
+			const { data: fetchedTp, error: fetchedTpErr } = await fetchTpRowSafe(supabase, id);
+			if (fetchedTpErr) throw fetchedTpErr;
+			existingTp = fetchedTp;
+		}
+
+		const targetMapelId = existingTp?.mapel_id || mapel_id;
+		const targetTingkat = existingTp?.tingkat || (tingkat ? parseInt(tingkat, 10) : null);
+		const targetOwnerId = existingTp?.id_user || null;
+		const shouldSyncKualitatif = Boolean(
+			existingTp &&
+				(cleanDesc !== String(existingTp.deskripsi || '').trim() ||
+					(mapel_id && mapel_id !== existingTp.mapel_id) ||
+					(tingkat && parseInt(tingkat, 10) !== existingTp.tingkat))
+		);
+
+		let oldTpList = [];
+		if (shouldSyncKualitatif && targetMapelId && targetTingkat) {
+			const { data: fetchedOld } = await fetchScopedRaporTp(supabase, {
+				selectCols: 'id, kode_tp, deskripsi, tingkat, id_user',
+				fallbackSelectCols: 'id, kode_tp, deskripsi, tingkat',
+				mapelId: targetMapelId,
+				tingkat: targetTingkat,
+				ownerUserId: targetOwnerId,
+				orderBy: [{ col: 'created_at', ascending: true }],
+			});
+			oldTpList = fetchedOld || [];
 		}
 
 		const updatePayload = {
@@ -389,7 +441,34 @@ export async function PUT(request) {
 			.single();
 
 		if (error) throw error;
-		return NextResponse.json({ success: true, data });
+
+		let syncSummary = { updatedCount: 0, skippedManualCount: 0, skippedLockedCount: 0 };
+		if (shouldSyncKualitatif && targetMapelId && targetTingkat) {
+			const newTpList = oldTpList
+				.map((tp) =>
+					String(tp.id) === String(id)
+						? { ...tp, ...data, deskripsi: data?.deskripsi ?? cleanDesc }
+						: tp
+				)
+				.filter(
+					(tp) =>
+						String(tp.mapel_id || targetMapelId) === String(targetMapelId) &&
+						Number(tp.tingkat || targetTingkat) === Number(targetTingkat)
+				);
+
+			syncSummary = await syncKualitatifAfterTpChange(supabase, {
+				affectedTpId: id,
+				mapelId: targetMapelId,
+				tingkat: targetTingkat,
+				ownerUserId: targetOwnerId,
+				oldTpList,
+				newTpList,
+				bypassClassLock: EDIT_PRIVILEGED_ROLES.has(auth.role),
+				checkClassLockFn: checkClassLock,
+			});
+		}
+
+		return NextResponse.json({ success: true, data, sync_summary: syncSummary });
 	} catch (error) {
 		console.error('Error PUT rapor_tp:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });
@@ -418,6 +497,7 @@ export async function DELETE(request) {
 			return NextResponse.json({ error: 'ID wajib disertakan' }, { status: 400 });
 		}
 
+		let existingTp = null;
 		if (!EDIT_PRIVILEGED_ROLES.has(auth.role)) {
 			const ownership = await verifyTpOwnership(supabase, {
 				id,
@@ -425,12 +505,57 @@ export async function DELETE(request) {
 				actionLabel: 'menghapus',
 			});
 			if (!ownership.ok) return ownership.response;
+			existingTp = ownership.existingTp;
+		} else {
+			const { data: fetchedTp, error: fetchedTpErr } = await fetchTpRowSafe(supabase, id);
+			if (fetchedTpErr) throw fetchedTpErr;
+			existingTp = fetchedTp;
+		}
+
+		let preFetchedAffectedRows = [];
+		let oldTpList = [];
+		if (existingTp?.mapel_id && existingTp?.tingkat) {
+			const { data: affectedData, error: affectedErr } = await supabase
+				.from('rapor_nilai_tp')
+				.select('siswa_id, tp_id, semester, tahun_ajaran, nilai')
+				.eq('tp_id', id);
+			if (affectedErr) throw affectedErr;
+			preFetchedAffectedRows = affectedData || [];
+
+			if (preFetchedAffectedRows.length > 0) {
+				const { data: fetchedOld } = await fetchScopedRaporTp(supabase, {
+					selectCols: 'id, kode_tp, deskripsi, tingkat, id_user',
+					fallbackSelectCols: 'id, kode_tp, deskripsi, tingkat',
+					mapelId: existingTp.mapel_id,
+					tingkat: existingTp.tingkat,
+					ownerUserId: existingTp.id_user || null,
+					orderBy: [{ col: 'created_at', ascending: true }],
+				});
+				oldTpList = fetchedOld || [];
+			}
 		}
 
 		const { error } = await supabase.from('rapor_tp').delete().eq('id', id);
 		if (error) throw error;
 
-		return NextResponse.json({ success: true });
+		let syncSummary = { updatedCount: 0, skippedManualCount: 0, skippedLockedCount: 0 };
+		if (existingTp?.mapel_id && existingTp?.tingkat && preFetchedAffectedRows.length > 0) {
+			const newTpList = oldTpList.filter((tp) => String(tp.id) !== String(id));
+			syncSummary = await syncKualitatifAfterTpChange(supabase, {
+				affectedTpId: id,
+				mapelId: existingTp.mapel_id,
+				tingkat: existingTp.tingkat,
+				ownerUserId: existingTp.id_user || null,
+				oldTpList,
+				newTpList,
+				preFetchedAffectedRows,
+				isDelete: true,
+				bypassClassLock: EDIT_PRIVILEGED_ROLES.has(auth.role),
+				checkClassLockFn: checkClassLock,
+			});
+		}
+
+		return NextResponse.json({ success: true, sync_summary: syncSummary });
 	} catch (error) {
 		console.error('Error DELETE rapor_tp:', error);
 		return NextResponse.json({ error: error.message }, { status: 500 });
