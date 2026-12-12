@@ -5,6 +5,11 @@ import {
 	buildMassalDiterimaUpdates,
 	normalizeDateInput,
 } from '@/lib/siswaDiterimaUtils';
+import {
+	buildBulkUniformUpdates,
+	sanitizeBiodataFieldsForDb,
+	UNIFORM_ALLOWED_FIELDS,
+} from '@/lib/siswaBiodataBulkUtils';
 import { parseBulkSiswaImportFormData } from '@/lib/siswaImportUtils';
 import {
 	getERaporAuth,
@@ -343,7 +348,7 @@ export async function PUT(req) {
 	}
 }
 
-// --- METHOD PATCH (Isi Massal Data Diterima Siswa per Rombel) ---
+// --- METHOD PATCH (Isi Massal Data Diterima, Bulk Biodata, & Isi Massal Seragam) ---
 export async function PATCH(req) {
 	try {
 		const db = supabaseAdmin || (await createClient());
@@ -353,18 +358,205 @@ export async function PATCH(req) {
 		}
 
 		const body = await req.json();
+		const { action, kelas_target, siswa_ids } = body;
+
+		if (!['bulk_diterima', 'bulk_biodata', 'bulk_uniform'].includes(action)) {
+			return NextResponse.json({ error: 'Action PATCH tidak dikenali' }, { status: 400 });
+		}
+
+		if (action === 'bulk_biodata') {
+			const targetKelas = String(kelas_target || '').trim();
+			if (!targetKelas) {
+				return NextResponse.json({ error: 'Target kelas wajib disertakan' }, { status: 400 });
+			}
+
+			const writeErr = await requireSiswaClassWriteAccess(db, auth, targetKelas, {
+				allowKesiswaan: false,
+				forbiddenMessage:
+					'Akses Ditolak: Pembaruan massal biodata siswa hanya untuk Admin, Kurikulum, atau Wali Kelas rombel.',
+			});
+			if (writeErr) return writeErr;
+
+			const rawUpdates = Array.isArray(body.updates) ? body.updates : [];
+			const rawCreates = Array.isArray(body.creates) ? body.creates : [];
+			if (rawUpdates.length === 0 && rawCreates.length === 0) {
+				return NextResponse.json({ error: 'Tidak ada data perubahan atau siswa baru yang dikirim.' }, { status: 400 });
+			}
+
+			// Validasi bahwa seluruh ID yang akan diperbarui benar-benar berada di kelas_target
+			const { data: classStudents, error: classErr } = await db
+				.from('siswa')
+				.select('id, kelas')
+				.eq('kelas', targetKelas);
+			if (classErr) throw classErr;
+
+			const validClassIds = new Set((classStudents || []).map((s) => String(s.id)));
+			const sanitizedUpdates = [];
+
+			for (const item of rawUpdates) {
+				const studentId = String(item?.id || '').trim();
+				if (!studentId || !validClassIds.has(studentId)) {
+					return NextResponse.json(
+						{ error: `Siswa dengan ID "${studentId || '-'}" tidak ditemukan pada rombel ${targetKelas}.` },
+						{ status: 403 }
+					);
+				}
+				const fields = sanitizeBiodataFieldsForDb(item?.fields || {});
+				if (Object.keys(fields).length > 0) {
+					sanitizedUpdates.push({ id: studentId, fields, rawBody: item?.fields || {} });
+				}
+			}
+
+			const updatedRows = [];
+			const CHUNK_SIZE = 15;
+			for (let i = 0; i < sanitizedUpdates.length; i += CHUNK_SIZE) {
+				const chunk = sanitizedUpdates.slice(i, i + CHUNK_SIZE);
+				const results = await Promise.all(
+					chunk.map(async (item) => {
+						const { data: rows, error: updErr } = await mutateSiswaWithLegacyMirror(
+							db,
+							'update',
+							item.fields,
+							item.id,
+							item.rawBody
+						);
+						if (updErr) throw updErr;
+						return rows?.[0] || { id: item.id, ...item.fields };
+					})
+				);
+				updatedRows.push(...results);
+			}
+
+			const createdRows = [];
+			for (const item of rawCreates) {
+				const cleanFields = sanitizeBiodataFieldsForDb(item || {});
+				const namaLengkap = String(cleanFields.nama_lengkap || '').trim();
+				if (!namaLengkap) continue;
+
+				const uniqueId =
+					'SIS-' + Date.now() + Math.floor(Math.random() * 10000) + Math.random().toString(36).substring(2, 6);
+				const newStudent = {
+					id: uniqueId,
+					kelas: targetKelas,
+					jenis_kelamin: cleanFields.jenis_kelamin || 'Laki-laki',
+					status: cleanFields.status || 'Aktif',
+					...cleanFields,
+					nama_lengkap: namaLengkap,
+				};
+
+				const { data: inserted, error: insErr } = await mutateSiswaWithLegacyMirror(
+					db,
+					'insert',
+					newStudent,
+					null,
+					item || {}
+				);
+				if (insErr) throw insErr;
+				createdRows.push(inserted?.[0] || newStudent);
+			}
+
+			return NextResponse.json(
+				{
+					success: true,
+					message: `Berhasil memperbarui ${updatedRows.length} siswa dan menambahkan ${createdRows.length} siswa baru.`,
+					updated_count: updatedRows.length,
+					created_count: createdRows.length,
+					updated_rows: updatedRows,
+					created_rows: createdRows,
+				},
+				{ headers: NO_STORE_HEADERS }
+			);
+		}
+
+		if (action === 'bulk_uniform') {
+			const targetKelas = String(kelas_target || '').trim();
+			if (!targetKelas) {
+				return NextResponse.json({ error: 'Target kelas wajib disertakan' }, { status: 400 });
+			}
+
+			const writeErr = await requireSiswaClassWriteAccess(db, auth, targetKelas, {
+				allowKesiswaan: false,
+				forbiddenMessage:
+					'Akses Ditolak: Pengisian massal biodata hanya untuk Admin, Kurikulum, atau Wali Kelas rombel.',
+			});
+			if (writeErr) return writeErr;
+
+			const fieldValues = body.field_values && typeof body.field_values === 'object' ? body.field_values : {};
+			const clearFields = Array.isArray(body.clear_fields) ? body.clear_fields : [];
+			const overwriteExisting = Boolean(body.overwrite_existing);
+
+			const allowedUniformKeys = new Set(UNIFORM_ALLOWED_FIELDS.map((f) => f.key));
+			const hasAnyInput =
+				Object.entries(fieldValues).some(([k, v]) => allowedUniformKeys.has(k) && String(v ?? '').trim() !== '') ||
+				clearFields.some((k) => allowedUniformKeys.has(k));
+
+			if (!hasAnyInput) {
+				return NextResponse.json(
+					{ error: 'Pilih minimal satu kolom untuk diisi nilai seragam atau dikosongkan.' },
+					{ status: 400 }
+				);
+			}
+
+			let query = db
+				.from('siswa')
+				.select('*')
+				.eq('kelas', targetKelas);
+
+			if (Array.isArray(siswa_ids) && siswa_ids.length > 0) {
+				query = query.in('id', siswa_ids);
+			} else {
+				query = query.eq('status', 'Aktif');
+			}
+
+			const { data: targetStudents, error: fetchErr } = await query;
+			if (fetchErr) throw fetchErr;
+
+			const { toUpdate, skippedCount } = buildBulkUniformUpdates(targetStudents || [], {
+				fieldValues,
+				clearFields,
+				overwriteExisting,
+			});
+
+			const updatedRows = [];
+			const CHUNK_SIZE = 15;
+			for (let i = 0; i < toUpdate.length; i += CHUNK_SIZE) {
+				const chunk = toUpdate.slice(i, i + CHUNK_SIZE);
+				const results = await Promise.all(
+					chunk.map(async (item) => {
+						const { data: rows, error: updErr } = await mutateSiswaWithLegacyMirror(
+							db,
+							'update',
+							item.updates,
+							item.id,
+							item.updates
+						);
+						if (updErr) throw updErr;
+						return rows?.[0] || { id: item.id, ...item.updates };
+					})
+				);
+				updatedRows.push(...results);
+			}
+
+			return NextResponse.json(
+				{
+					success: true,
+					message: `Berhasil memperbarui ${updatedRows.length} siswa (${skippedCount} dilewati).`,
+					updated_count: updatedRows.length,
+					skipped_count: skippedCount,
+					total_checked: (targetStudents || []).length,
+					updated_rows: updatedRows,
+				},
+				{ headers: NO_STORE_HEADERS }
+			);
+		}
+
+		// === EXISTING: action === 'bulk_diterima' ===
 		const {
-			action,
-			kelas_target,
-			siswa_ids,
 			diterima_di_kelas,
 			diterima_pada_tanggal,
 			overwrite_existing = false,
 		} = body;
 
-		if (action !== 'bulk_diterima') {
-			return NextResponse.json({ error: 'Action PATCH tidak dikenali' }, { status: 400 });
-		}
 		if (!kelas_target && (!Array.isArray(siswa_ids) || siswa_ids.length === 0)) {
 			return NextResponse.json({ error: 'Target kelas atau daftar siswa wajib disertakan' }, { status: 400 });
 		}
@@ -410,7 +602,7 @@ export async function PATCH(req) {
 			const chunk = toUpdate.slice(i, i + CHUNK_SIZE);
 			await Promise.all(
 				chunk.map(async (item) => {
-					const { error: updErr } = await supabaseAdmin
+					const { error: updErr } = await db
 						.from('siswa')
 						.update(item.updates)
 						.eq('id', item.id);

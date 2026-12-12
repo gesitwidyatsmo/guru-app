@@ -6,23 +6,38 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Loader from '@/app/components/loading';
 import Swal from 'sweetalert2';
 import { swalProcess, swalSuccess, swalError } from '@/lib/swal';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
 import {
 	ArrowLeft,
 	Search,
 	UserPlus,
 	Download,
 	Edit3,
-	Trash2,
 	MessageCircle,
 	RefreshCw,
 	SlidersHorizontal,
 	Eye,
 	CalendarCheck2,
 	ArrowUpDown,
+	FileSpreadsheet,
+	Layers,
+	Table2,
+	Save,
+	RotateCcw,
 } from 'lucide-react';
 import ModalEditBiodataSiswa from '@/app/components/ModalEditBiodataSiswa';
 import ModalMassalDiterimaSiswa from '@/app/components/ModalMassalDiterimaSiswa';
+import ModalImportBiodataSiswa from '@/app/components/ModalImportBiodataSiswa';
+import ModalMassalBiodataSeragam from '@/app/components/ModalMassalBiodataSeragam';
+import {
+	BIODATA_FIELD_MAP,
+	buildBiodataTemplateWorkbook,
+	finalizeBiodataWorkbookBytes,
+	getStudentFieldDisplayValue,
+	normalizeFieldCellValue,
+	parseClipboardGrid,
+	triggerXlsxDownload,
+} from '@/lib/siswaBiodataBulkUtils';
 
 const getPhone = (s) => s?.no_hp || s?.telepon_siswa || '';
 const getWaliName = (s) => s?.nama_wali || s?.wali_siswa || '';
@@ -54,6 +69,14 @@ function WaliKelasBiodataContent() {
 	const [isCreateMode, setIsCreateMode] = useState(false);
 	const [selectedSiswa, setSelectedSiswa] = useState(null);
 	const [isMassalDiterimaOpen, setIsMassalDiterimaOpen] = useState(false);
+	const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+	const [isMassalSeragamOpen, setIsMassalSeragamOpen] = useState(false);
+
+	// Multi-select & Mode Edit Cepat (Spreadsheet)
+	const [selectedIds, setSelectedIds] = useState(() => new Set());
+	const [isSpreadsheetMode, setIsSpreadsheetMode] = useState(false);
+	const [dirtyEdits, setDirtyEdits] = useState({}); // { [siswaId]: { [fieldKey]: rawInputString } }
+	const [savingSpreadsheet, setSavingSpreadsheet] = useState(false);
 
 	const fetchHubData = useCallback(
 		async ({ silent = false } = {}) => {
@@ -139,7 +162,292 @@ function WaliKelasBiodataContent() {
 	const showIdentitas = viewMode === 'semua' || viewMode === 'identitas';
 	const showAlamat = viewMode === 'semua' || viewMode === 'alamat';
 	const showOrtu = viewMode === 'semua' || viewMode === 'ortu';
-	const totalColumns = 8 + (showIdentitas ? 9 : 0) + (showAlamat ? 7 : 0) + (showOrtu ? 14 : 0);
+
+	const spreadsheetFields = useMemo(() => {
+		const keys = [
+			'nomor_absen',
+			'nama_lengkap',
+			'nis',
+			'nisn',
+			'jenis_kelamin',
+			'status',
+			...(showIdentitas
+				? [
+						'nik',
+						'tempat_lahir',
+						'tanggal_lahir',
+						'agama',
+						'status_dalam_keluarga',
+						'anak_ke',
+						'jumlah_saudara',
+						'sekolah_asal',
+						'diterima_di_kelas',
+						'diterima_pada_tanggal',
+					]
+				: []),
+			...(showAlamat
+				? ['alamat', 'rt', 'rw', 'dusun', 'kelurahan', 'kecamatan', 'kode_pos', 'jenis_tinggal']
+				: []),
+			...(showOrtu
+				? [
+						'no_hp',
+						'nama_ayah',
+						'pendidikan_ayah',
+						'pekerjaan_ayah',
+						'nama_ibu',
+						'pendidikan_ibu',
+						'pekerjaan_ibu',
+						'alamat_orang_tua',
+						'telepon_orang_tua',
+						'nama_wali',
+						'pendidikan_wali',
+						'pekerjaan_wali',
+						'alamat_wali',
+						'telepon_wali',
+					]
+				: []),
+		];
+		return keys.map((k) => BIODATA_FIELD_MAP.get(k)).filter(Boolean);
+	}, [showIdentitas, showAlamat, showOrtu]);
+
+	const totalColumns = isSpreadsheetMode
+		? 1 + spreadsheetFields.length
+		: (isReadOnly ? 0 : 1) + 8 + (showIdentitas ? 9 : 0) + (showAlamat ? 7 : 0) + (showOrtu ? 14 : 0);
+
+	const dirtyStudentCount = useMemo(() => Object.keys(dirtyEdits).length, [dirtyEdits]);
+
+	const toggleSelectStudent = (id) => {
+		setSelectedIds((prev) => {
+			const next = new Set(prev);
+			if (next.has(id)) next.delete(id);
+			else next.add(id);
+			return next;
+		});
+	};
+
+	const toggleSelectAllFiltered = () => {
+		if (filteredSiswa.length === 0) return;
+		const allSelected = filteredSiswa.every((s) => selectedIds.has(s.id));
+		if (allSelected) {
+			setSelectedIds((prev) => {
+				const next = new Set(prev);
+				filteredSiswa.forEach((s) => next.delete(s.id));
+				return next;
+			});
+		} else {
+			setSelectedIds((prev) => {
+				const next = new Set(prev);
+				filteredSiswa.forEach((s) => next.add(s.id));
+				return next;
+			});
+		}
+	};
+
+	const getCellDraftValue = (siswa, fieldKey) => {
+		const edited = dirtyEdits[siswa.id];
+		if (edited && Object.prototype.hasOwnProperty.call(edited, fieldKey)) {
+			return edited[fieldKey];
+		}
+		return getStudentFieldDisplayValue(siswa, fieldKey);
+	};
+
+	const setCellDraftValue = (siswa, fieldKey, nextValue) => {
+		const original = getStudentFieldDisplayValue(siswa, fieldKey);
+		setDirtyEdits((prev) => {
+			const currentRow = { ...(prev[siswa.id] || {}) };
+			if (String(nextValue) === String(original)) {
+				delete currentRow[fieldKey];
+			} else {
+				currentRow[fieldKey] = nextValue;
+			}
+			const next = { ...prev };
+			if (Object.keys(currentRow).length === 0) {
+				delete next[siswa.id];
+			} else {
+				next[siswa.id] = currentRow;
+			}
+			return next;
+		});
+	};
+
+	const handleSpreadsheetPaste = (e, startRowIdx, startColIdx) => {
+		const rawText = e.clipboardData?.getData('text');
+		const grid = parseClipboardGrid(rawText);
+		if (grid.length === 0) return;
+		// Biarkan paste biasa jika hanya 1 sel tanpa tab/newline (mis. edit di dalam satu input)
+		if (grid.length === 1 && grid[0].length <= 1) return;
+
+		e.preventDefault();
+		setDirtyEdits((prev) => {
+			const next = { ...prev };
+			for (let rOffset = 0; rOffset < grid.length; rOffset++) {
+				const targetStudent = filteredSiswa[startRowIdx + rOffset];
+				if (!targetStudent) break;
+				const rowEdits = { ...(next[targetStudent.id] || {}) };
+
+				for (let cOffset = 0; cOffset < grid[rOffset].length; cOffset++) {
+					const targetField = spreadsheetFields[startColIdx + cOffset];
+					if (!targetField) break;
+
+					const rawCell = grid[rOffset][cOffset];
+					const trimmed = String(rawCell ?? '').trim();
+					let nextVal = trimmed;
+					if (trimmed === '-') {
+						nextVal = targetField.required ? getStudentFieldDisplayValue(targetStudent, targetField.key) : '';
+					} else if (trimmed !== '') {
+						const parsed = normalizeFieldCellValue(targetField.key, trimmed, { treatDashAsClear: false });
+						if (!parsed.skip && parsed.value !== undefined && parsed.value !== null) {
+							nextVal = String(parsed.value);
+						}
+					}
+
+					const original = getStudentFieldDisplayValue(targetStudent, targetField.key);
+					if (nextVal === original) {
+						delete rowEdits[targetField.key];
+					} else {
+						rowEdits[targetField.key] = nextVal;
+					}
+				}
+
+				if (Object.keys(rowEdits).length === 0) {
+					delete next[targetStudent.id];
+				} else {
+					next[targetStudent.id] = rowEdits;
+				}
+			}
+			return next;
+		});
+	};
+
+	const handleSpreadsheetKeyDown = (e, rowIdx, colIdx) => {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			const nextEl = document.querySelector(`[data-ss-cell="${rowIdx + 1}-${colIdx}"]`);
+			if (nextEl) nextEl.focus();
+		}
+	};
+
+	const handleToggleSpreadsheetMode = async () => {
+		if (isSpreadsheetMode && dirtyStudentCount > 0) {
+			const res = await Swal.fire({
+				title: 'Keluar dari Mode Edit Cepat?',
+				text: `Masih ada ${dirtyStudentCount} siswa dengan perubahan belum disimpan. Perubahan akan dibatalkan jika keluar.`,
+				icon: 'warning',
+				showCancelButton: true,
+				confirmButtonText: 'Keluar & Batalkan',
+				cancelButtonText: 'Lanjut Edit',
+				confirmButtonColor: '#E8451A',
+			});
+			if (!res.isConfirmed) return;
+			setDirtyEdits({});
+		}
+		setIsSpreadsheetMode((v) => !v);
+	};
+
+	const handleSaveSpreadsheet = async () => {
+		if (dirtyStudentCount === 0) return;
+
+		const updates = [];
+		for (const [studentId, changedFields] of Object.entries(dirtyEdits)) {
+			const student = allStudents.find((s) => String(s.id) === String(studentId));
+			if (!student) continue;
+			const payloadFields = {};
+			for (const [key, val] of Object.entries(changedFields)) {
+				const def = BIODATA_FIELD_MAP.get(key);
+				if (!def) continue;
+				const trimmed = String(val ?? '').trim();
+				if (trimmed === '') {
+					if (def.required) {
+						Swal.fire('Validasi', `Nama Lengkap untuk ${student.nama_lengkap} tidak boleh dikosongkan.`, 'warning');
+						return;
+					}
+					payloadFields[key] = null;
+				} else {
+					const parsed = normalizeFieldCellValue(key, trimmed, { treatDashAsClear: false });
+					if (parsed.skip) {
+						Swal.fire('Format Tidak Valid', parsed.warning || `Periksa isian ${def.label} pada ${student.nama_lengkap}.`, 'warning');
+						return;
+					}
+					payloadFields[key] = parsed.value;
+				}
+			}
+			if (Object.keys(payloadFields).length > 0) {
+				updates.push({ id: studentId, fields: payloadFields });
+			}
+		}
+
+		if (updates.length === 0) {
+			setDirtyEdits({});
+			return;
+		}
+
+		try {
+			setSavingSpreadsheet(true);
+			swalProcess('Menyimpan Perubahan Massal...', `Memperbarui ${updates.length} siswa...`);
+			const res = await fetch('/api/siswa', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					action: 'bulk_biodata',
+					kelas_target: kelas?.nama_kelas || '',
+					updates,
+					creates: [],
+				}),
+			});
+			const data = await res.json();
+			if (!res.ok || data.success !== true) {
+				throw new Error(data.error || 'Gagal menyimpan perubahan spreadsheet.');
+			}
+
+			if (Array.isArray(data.updated_rows) && data.updated_rows.length > 0) {
+				const updatedMap = new Map(data.updated_rows.map((r) => [String(r.id), r]));
+				setDataHub((prev) => {
+					if (!prev) return prev;
+					const currentAll = Array.isArray(prev.allSiswa) ? prev.allSiswa : prev.siswaList || [];
+					const nextAll = sortSiswaByAbsenAndName(
+						currentAll.map((s) => (updatedMap.has(String(s.id)) ? { ...s, ...updatedMap.get(String(s.id)) } : s))
+					);
+					return {
+						...prev,
+						allSiswa: nextAll,
+						siswaList: nextAll.filter((s) => s.status === 'Aktif'),
+					};
+				});
+			}
+
+			setDirtyEdits({});
+			await fetchHubData({ silent: true });
+			swalSuccess('Tersimpan!', `${data.updated_count || updates.length} biodata siswa berhasil diperbarui sekaligus.`, 2000);
+		} catch (err) {
+			swalError('Gagal Menyimpan', err.message);
+		} finally {
+			setSavingSpreadsheet(false);
+		}
+	};
+
+	const handleBulkDataSuccess = async (data) => {
+		if (data) {
+			const updatedMap = new Map((data.updated_rows || []).map((r) => [String(r.id), r]));
+			const createdRows = Array.isArray(data.created_rows) ? data.created_rows : [];
+			if (updatedMap.size > 0 || createdRows.length > 0) {
+				setDataHub((prev) => {
+					if (!prev) return prev;
+					const currentAll = Array.isArray(prev.allSiswa) ? prev.allSiswa : prev.siswaList || [];
+					const merged = currentAll.map((s) =>
+						updatedMap.has(String(s.id)) ? { ...s, ...updatedMap.get(String(s.id)) } : s
+					);
+					const nextAll = sortSiswaByAbsenAndName([...merged, ...createdRows]);
+					return {
+						...prev,
+						allSiswa: nextAll,
+						siswaList: nextAll.filter((s) => s.status === 'Aktif'),
+					};
+				});
+			}
+		}
+		setSelectedIds(new Set());
+		await fetchHubData({ silent: true });
+	};
 
 	// Handler: Open Create Modal
 	const handleOpenCreate = () => {
@@ -257,108 +565,24 @@ function WaliKelasBiodataContent() {
 		}
 	};
 
-	// Handler: Hapus Siswa
-	const handleDeleteSiswa = async (siswa) => {
-		if (isReadOnly) return;
-		const result = await Swal.fire({
-			title: 'HAPUS SISWA?',
-			html: `Anda yakin ingin menghapus data siswa <b>${siswa.nama_lengkap}</b>?<br/><small class="text-red-600 font-bold">Perhatian: Gunakan fitur Ubah Status jika siswa pindah/lulus agar riwayat nilainya tetap aman.</small>`,
-			icon: 'warning',
-			showCancelButton: true,
-			confirmButtonText: 'Ya, Hapus',
-			cancelButtonText: 'Batal',
-			confirmButtonColor: '#E8451A',
-			cancelButtonColor: '#0D0D0D',
-			showLoaderOnConfirm: true,
-			allowOutsideClick: () => !Swal.isLoading(),
-			preConfirm: async () => {
-				try {
-					const res = await fetch(`/api/siswa?id=${encodeURIComponent(siswa.id)}`, { method: 'DELETE' });
-					const json = await res.json();
-
-					if (!res.ok) {
-						throw new Error(json.error || 'Gagal menghapus siswa');
-					}
-					return true;
-				} catch (err) {
-					Swal.showValidationMessage(err.message || 'Gagal menghapus siswa');
-					return false;
-				}
-			},
-		});
-
-		if (result.isConfirmed) {
-			setDataHub((prev) => {
-				if (!prev) return prev;
-				const currentAll = Array.isArray(prev.allSiswa) ? prev.allSiswa : prev.siswaList || [];
-				const nextAll = currentAll.filter((s) => String(s.id) !== String(siswa.id));
-				return {
-					...prev,
-					allSiswa: nextAll,
-					siswaList: nextAll.filter((s) => s.status === 'Aktif'),
-				};
-			});
-			await fetchHubData({ silent: true });
-			swalSuccess('Terhapus!', 'Data siswa berhasil dihapus.', 2000);
-		}
-	};
-
-	// Handler: Export Excel Biodata Lengkap Rombel
+	// Handler: Export Excel Biodata Lengkap Rombel (termasuk ID Siswa terkunci agar aman di-upload balik)
 	const handleExportExcel = () => {
 		if (filteredSiswa.length === 0) {
 			Swal.fire('Info', 'Tidak ada data siswa untuk diekspor.', 'info');
 			return;
 		}
 
-		const dataToExport = filteredSiswa.map((s, idx) => ({
-			No: idx + 1,
-			'No. Absen': s.nomor_absen ?? '',
-			NIS: s.nis || '',
-			NISN: s.nisn || '',
-			NIK: s.nik || '',
-			'Nama Lengkap': s.nama_lengkap || '',
-			Kelas: s.kelas || kelas?.nama_kelas || '',
-			'Jenis Kelamin': s.jenis_kelamin || '',
-			Status: s.status || '',
-			'Tempat Lahir': s.tempat_lahir || '',
-			'Tanggal Lahir': s.tanggal_lahir ? String(s.tanggal_lahir).substring(0, 10) : '',
-			Agama: s.agama || 'Islam',
-			'Status dalam Keluarga': s.status_dalam_keluarga || 'Anak Kandung',
-			'Anak Ke': s.anak_ke || '',
-			'Jumlah Saudara': s.jumlah_saudara !== null && s.jumlah_saudara !== undefined ? s.jumlah_saudara : '',
-			'Sekolah Asal': s.sekolah_asal || '',
-			'Diterima di Kelas': s.diterima_di_kelas || '',
-			'Tanggal Diterima': s.diterima_pada_tanggal ? String(s.diterima_pada_tanggal).substring(0, 10) : '',
-			'Alamat Jalan': s.alamat || '',
-			RT: s.rt || '',
-			RW: s.rw || '',
-			Dusun: s.dusun || '',
-			'Kelurahan / Desa': s.kelurahan || '',
-			Kecamatan: s.kecamatan || '',
-			'Kode Pos': s.kode_pos || '',
-			'Jenis Tinggal': s.jenis_tinggal || '',
-			'No HP / WA': getPhone(s),
-			'Nama Ayah': s.nama_ayah || '',
-			'Pendidikan Ayah': s.pendidikan_ayah || '',
-			'Pekerjaan Ayah': s.pekerjaan_ayah || '',
-			'Nama Ibu': s.nama_ibu || '',
-			'Pendidikan Ibu': s.pendidikan_ibu || '',
-			'Pekerjaan Ibu': s.pekerjaan_ibu || '',
-			'Alamat Orang Tua': s.alamat_orang_tua || '',
-			'Telp Orang Tua': s.telepon_orang_tua || '',
-			'Nama Wali': getWaliName(s),
-			'Pendidikan Wali': s.pendidikan_wali || '',
-			'Pekerjaan Wali': s.pekerjaan_wali || '',
-			'Alamat Wali': s.alamat_wali || '',
-			'Telp Wali': s.telepon_wali || '',
-		}));
-
-		const worksheet = XLSX.utils.json_to_sheet(dataToExport);
-		const workbook = XLSX.utils.book_new();
-		XLSX.utils.book_append_sheet(workbook, worksheet, `Biodata ${kelas?.nama_kelas || 'Siswa'}`);
+		const safeSheetName = `Biodata ${kelas?.nama_kelas || 'Siswa'}`.slice(0, 31);
+		const workbook = buildBiodataTemplateWorkbook(XLSX, {
+			students: filteredSiswa,
+			kelasNama: kelas?.nama_kelas || '',
+			includeExtraBlankRows: 0,
+			sheetName: safeSheetName,
+		});
+		const bytes = finalizeBiodataWorkbookBytes(XLSX, workbook);
 
 		const fileName = `Biodata_Siswa_${kelas?.nama_kelas || 'Rombel'}_${new Date().toISOString().substring(0, 10)}.xlsx`;
-		XLSX.writeFile(workbook, fileName);
+		triggerXlsxDownload(bytes, fileName);
 
 		Swal.fire({
 			icon: 'success',
@@ -429,6 +653,20 @@ function WaliKelasBiodataContent() {
 									<span>Atur No. Absen</span>
 								</Link>
 								<button
+									onClick={() => setIsImportModalOpen(true)}
+									className='px-3.5 py-2.5 bg-[#A3E635] text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+									<FileSpreadsheet className='w-4 h-4' />
+									<span>Template &amp; Import Excel</span>
+								</button>
+								<button
+									onClick={() => setIsMassalSeragamOpen(true)}
+									className='px-3.5 py-2.5 bg-[#FF90E8] text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+									<Layers className='w-4 h-4' />
+									<span>
+										Isi Seragam / Kosongkan{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+									</span>
+								</button>
+								<button
 									onClick={() => setIsMassalDiterimaOpen(true)}
 									className='px-3.5 py-2.5 bg-emerald-300 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
 									<CalendarCheck2 className='w-4 h-4' />
@@ -445,7 +683,7 @@ function WaliKelasBiodataContent() {
 						{!isReadOnly && (
 							<button
 								onClick={handleOpenCreate}
-								className='px-4 py-2.5 bg-[#A3E635] text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
+								className='px-4 py-2.5 bg-lime-200 text-black font-black text-xs sm:text-sm uppercase tracking-wider border-[2.5px] border-[#0D0D0D] shadow-[2px_2px_0_#000] hover:-translate-y-0.5 active:translate-y-0 transition-all flex items-center gap-1.5 cursor-pointer'>
 								<UserPlus className='w-4 h-4' />
 								<span>Tambah Siswa</span>
 							</button>
@@ -512,15 +750,64 @@ function WaliKelasBiodataContent() {
 							))}
 						</div>
 
-						{/* Refresh */}
-						<button
-							onClick={() => fetchHubData()}
-							disabled={refreshing}
-							className='self-start lg:self-auto px-3 py-1.5 bg-yellow-100 hover:bg-yellow-200 text-black text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5 cursor-pointer'>
-							<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-							<span>Refresh</span>
-						</button>
+						{/* Mode Edit Cepat & Refresh */}
+						<div className='flex flex-wrap items-center gap-2 self-start lg:self-auto'>
+							{!isReadOnly && (
+								<button
+									type='button'
+									onClick={handleToggleSpreadsheetMode}
+									className={`px-3 py-1.5 text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5 cursor-pointer transition-all ${
+										isSpreadsheetMode
+											? 'bg-[#0D0D0D] text-[#A3E635] shadow-[2px_2px_0_#000]'
+											: 'bg-cyan-200 hover:bg-cyan-300 text-black'
+									}`}>
+									<Table2 className='w-3.5 h-3.5' />
+									<span>{isSpreadsheetMode ? 'Keluar Mode Edit Cepat' : 'Mode Edit Cepat (Spreadsheet)'}</span>
+								</button>
+							)}
+							<button
+								onClick={() => fetchHubData()}
+								disabled={refreshing}
+								className='px-3 py-1.5 bg-yellow-100 hover:bg-yellow-200 text-black text-xs font-black uppercase border-[2px] border-black flex items-center gap-1.5 cursor-pointer'>
+								<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+								<span>Refresh</span>
+							</button>
+						</div>
 					</div>
+
+					{isSpreadsheetMode && (
+						<div className='p-3.5 bg-cyan-50 border-[2.5px] border-[#0D0D0D] flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+							<div className='text-xs font-bold text-cyan-950 space-y-0.5'>
+								<p className='font-black uppercase flex items-center gap-1.5'>
+									<Table2 className='w-4 h-4' />
+									<span>Mode Edit Cepat (Spreadsheet) Aktif</span>
+								</p>
+								<p className='font-medium'>
+									Ketik langsung di sel, tekan <b>Enter</b> untuk turun ke siswa berikutnya, atau <b>Copy dari Excel &amp; Paste (Ctrl+V)</b> di sel tujuan. Mengosongkan isi sel akan menghapus nilai lama menjadi kosong.
+								</p>
+							</div>
+							<div className='flex items-center gap-2 shrink-0'>
+								{dirtyStudentCount > 0 && (
+									<button
+										type='button'
+										disabled={savingSpreadsheet}
+										onClick={() => setDirtyEdits({})}
+										className='px-3 py-2 bg-white hover:bg-gray-100 border-2 border-black text-xs font-black uppercase flex items-center gap-1 cursor-pointer'>
+										<RotateCcw className='w-3.5 h-3.5' />
+										<span>Batalkan ({dirtyStudentCount})</span>
+									</button>
+								)}
+								<button
+									type='button'
+									disabled={savingSpreadsheet || dirtyStudentCount === 0}
+									onClick={handleSaveSpreadsheet}
+									className='px-4 py-2 bg-[#A3E635] hover:bg-lime-300 border-2 border-black text-xs font-black uppercase shadow-[2px_2px_0_#000] disabled:opacity-40 flex items-center gap-1.5 cursor-pointer'>
+									<Save className='w-3.5 h-3.5' />
+									<span>{savingSpreadsheet ? 'Menyimpan...' : `Simpan Perubahan (${dirtyStudentCount})`}</span>
+								</button>
+							</div>
+						</div>
+					)}
 
 					{/* Search & Filters */}
 					<div className='grid grid-cols-1 sm:grid-cols-12 gap-3 pt-3 border-t-2 border-black/10'>
@@ -585,61 +872,94 @@ function WaliKelasBiodataContent() {
 					<div className='overflow-x-auto max-h-[68vh]'>
 						<table className='w-full text-left border-collapse text-xs whitespace-nowrap'>
 							<thead className='bg-[#F5C518] text-[#0D0D0D] border-b-[3px] border-[#0D0D0D] sticky top-0 z-10 font-black uppercase tracking-wider text-[11px] shadow-sm'>
-								<tr>
-									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-10'>No</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-16'>Absen</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-36'>Aksi Cepat</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Lengkap</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D]'>NIS</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D]'>NISN</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>L/P</th>
-									<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Status</th>
+								{isSpreadsheetMode ? (
+									<tr>
+										<th className='p-2.5 border-r-2 border-[#0D0D0D] text-center w-10'>No</th>
+										{spreadsheetFields.map((field) => (
+											<th
+												key={field.key}
+												className={`p-2.5 border-r-2 border-[#0D0D0D] ${
+													field.key === 'nama_lengkap'
+														? 'min-w-[190px] bg-yellow-300 sticky left-0 z-20'
+														: field.key === 'nomor_absen' || field.key === 'anak_ke' || field.key === 'jumlah_saudara'
+														? 'w-20 text-center'
+														: 'min-w-[130px]'
+												}`}>
+												{field.label}
+											</th>
+										))}
+									</tr>
+								) : (
+									<tr>
+										{!isReadOnly && (
+											<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-10'>
+												<input
+													type='checkbox'
+													title='Pilih semua siswa tampil'
+													checked={
+														filteredSiswa.length > 0 &&
+														filteredSiswa.every((s) => selectedIds.has(s.id))
+													}
+													onChange={toggleSelectAllFiltered}
+													className='w-4 h-4 accent-black cursor-pointer'
+												/>
+											</th>
+										)}
+										<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-10'>No</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-16'>Absen</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D] text-center w-36'>Aksi Cepat</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Lengkap</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D]'>NIS</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D]'>NISN</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>L/P</th>
+										<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Status</th>
 
-									{showIdentitas && (
-										<>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>NIK</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Tempat, Tgl Lahir</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Agama</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Status Keluarga</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Anak Ke</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Saudara</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Sekolah Asal (SD/MI)</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Diterima Kelas</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Tgl Diterima</th>
-										</>
-									)}
+										{showIdentitas && (
+											<>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>NIK</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Tempat, Tgl Lahir</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Agama</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Status Keluarga</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Anak Ke</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Saudara</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Sekolah Asal (SD/MI)</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Diterima Kelas</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Tgl Diterima</th>
+											</>
+										)}
 
-									{showAlamat && (
-										<>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>RT/RW</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Dusun</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Kelurahan/Desa</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Kecamatan</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Kode Pos</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Jenis Tinggal</th>
-										</>
-									)}
+										{showAlamat && (
+											<>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>RT/RW</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Dusun</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Kelurahan/Desa</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Kecamatan</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D] text-center'>Kode Pos</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Jenis Tinggal</th>
+											</>
+										)}
 
-									{showOrtu && (
-										<>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>No. HP / WA</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ayah</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Ayah</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Ayah</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ibu</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Ibu</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Ibu</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Orang Tua</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Orang Tua</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Wali</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Wali</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Wali</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Wali</th>
-											<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Wali</th>
-										</>
-									)}
-								</tr>
+										{showOrtu && (
+											<>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>No. HP / WA</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ayah</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Ayah</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Ayah</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Ibu</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Ibu</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Ibu</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Orang Tua</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Orang Tua</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Nama Wali</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pendidikan Wali</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Pekerjaan Wali</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Alamat Wali</th>
+												<th className='p-3 border-r-2 border-[#0D0D0D]'>Telp Wali</th>
+											</>
+										)}
+									</tr>
+								)}
 							</thead>
 
 							<tbody className='divide-y-2 divide-black/10 bg-white font-bold'>
@@ -651,6 +971,85 @@ function WaliKelasBiodataContent() {
 											<p className='text-xs text-gray-500 mt-1'>Coba sesuaikan pencarian atau pilih Semua Status.</p>
 										</td>
 									</tr>
+								) : isSpreadsheetMode ? (
+									filteredSiswa.map((siswa, rowIdx) => {
+										const rowDirty = dirtyEdits[siswa.id] || {};
+										return (
+											<tr key={siswa.id} className='hover:bg-yellow-50/40'>
+												<td className='p-2 border-r border-black/15 text-center font-black text-gray-600'>
+													{rowIdx + 1}
+												</td>
+												{spreadsheetFields.map((field, colIdx) => {
+													const isDirty = Object.prototype.hasOwnProperty.call(rowDirty, field.key);
+													const val = getCellDraftValue(siswa, field.key);
+													const isNameCol = field.key === 'nama_lengkap';
+													const cellClass = `w-full px-2 py-1.5 text-xs font-bold border border-black/30 focus:outline-none focus:border-black focus:ring-2 focus:ring-cyan-400 ${
+														isDirty ? 'bg-yellow-100 border-amber-600 ring-1 ring-amber-500' : 'bg-white'
+													} ${field.key === 'nomor_absen' || field.key === 'anak_ke' || field.key === 'jumlah_saudara' ? 'w-20 text-center font-mono' : ''} ${
+														isNameCol ? 'min-w-[180px] font-black' : field.textCell ? 'font-mono min-w-[130px]' : 'min-w-[130px]'
+													}`;
+
+													return (
+														<td
+															key={field.key}
+															className={`p-1 ${
+																isNameCol
+																	? 'border-r-2 border-[#0D0D0D] bg-yellow-50 sticky left-0 z-10'
+																	: 'border-r border-black/10'
+															}`}>
+															{field.options ? (
+																<select
+																	data-ss-cell={`${rowIdx}-${colIdx}`}
+																	value={val}
+																	onChange={(e) => setCellDraftValue(siswa, field.key, e.target.value)}
+																	onPaste={(e) => handleSpreadsheetPaste(e, rowIdx, colIdx)}
+																	className={cellClass}>
+																	{field.options.map((opt) => (
+																		<option key={opt} value={opt}>
+																			{opt}
+																		</option>
+																	))}
+																	{val && !field.options.includes(val) && (
+																		<option value={val}>{val}</option>
+																	)}
+																</select>
+															) : field.type === 'date' ? (
+																<input
+																	type='date'
+																	data-ss-cell={`${rowIdx}-${colIdx}`}
+																	value={val}
+																	onChange={(e) => setCellDraftValue(siswa, field.key, e.target.value)}
+																	onPaste={(e) => handleSpreadsheetPaste(e, rowIdx, colIdx)}
+																	onKeyDown={(e) => handleSpreadsheetKeyDown(e, rowIdx, colIdx)}
+																	className={cellClass}
+																/>
+															) : field.type === 'int' ? (
+																<input
+																	type='number'
+																	data-ss-cell={`${rowIdx}-${colIdx}`}
+																	value={val}
+																	onChange={(e) => setCellDraftValue(siswa, field.key, e.target.value)}
+																	onPaste={(e) => handleSpreadsheetPaste(e, rowIdx, colIdx)}
+																	onKeyDown={(e) => handleSpreadsheetKeyDown(e, rowIdx, colIdx)}
+																	className={cellClass}
+																/>
+															) : (
+																<input
+																	type='text'
+																	data-ss-cell={`${rowIdx}-${colIdx}`}
+																	value={val}
+																	onChange={(e) => setCellDraftValue(siswa, field.key, e.target.value)}
+																	onPaste={(e) => handleSpreadsheetPaste(e, rowIdx, colIdx)}
+																	onKeyDown={(e) => handleSpreadsheetKeyDown(e, rowIdx, colIdx)}
+																	className={cellClass}
+																/>
+															)}
+														</td>
+													);
+												})}
+											</tr>
+										);
+									})
 								) : (
 									filteredSiswa.map((siswa, idx) => {
 										const phoneRaw = getPhone(siswa);
@@ -659,6 +1058,17 @@ function WaliKelasBiodataContent() {
 
 										return (
 											<tr key={siswa.id} className='hover:bg-yellow-50/70 transition-colors'>
+												{!isReadOnly && (
+													<td className='p-3 border-r border-black/10 text-center'>
+														<input
+															type='checkbox'
+															aria-label={`Pilih ${siswa.nama_lengkap}`}
+															checked={selectedIds.has(siswa.id)}
+															onChange={() => toggleSelectStudent(siswa.id)}
+															className='w-4 h-4 accent-black cursor-pointer'
+														/>
+													</td>
+												)}
 												<td className='p-3 border-r border-black/10 text-center font-black text-gray-600'>
 													{idx + 1}
 												</td>
@@ -705,15 +1115,6 @@ function WaliKelasBiodataContent() {
 															className='p-1.5 bg-white hover:bg-gray-100 border border-black rounded shadow-[1px_1px_0_#000] text-black'>
 															<Eye className='w-3.5 h-3.5' />
 														</Link>
-
-														{!isReadOnly && (
-															<button
-																onClick={() => handleDeleteSiswa(siswa)}
-																title='Hapus Siswa Salah Input'
-																className='p-1.5 bg-rose-400 hover:bg-rose-500 text-white border border-black rounded shadow-[1px_1px_0_#000] cursor-pointer'>
-																<Trash2 className='w-3.5 h-3.5' />
-															</button>
-														)}
 													</div>
 												</td>
 
@@ -899,6 +1300,49 @@ function WaliKelasBiodataContent() {
 					students={allStudents}
 					lockKelas={true}
 				/>
+
+				{/* MODAL TEMPLATE & IMPORT EXCEL BIODATA MASSAL */}
+				<ModalImportBiodataSiswa
+					isOpen={isImportModalOpen}
+					onClose={() => setIsImportModalOpen(false)}
+					onSuccess={handleBulkDataSuccess}
+					kelasNama={kelas?.nama_kelas || ''}
+					students={allStudents}
+				/>
+
+				{/* MODAL ISI MASSAL SERAGAM & KOSONGKAN KOLOM */}
+				<ModalMassalBiodataSeragam
+					isOpen={isMassalSeragamOpen}
+					onClose={() => setIsMassalSeragamOpen(false)}
+					onSuccess={handleBulkDataSuccess}
+					kelasNama={kelas?.nama_kelas || ''}
+					students={allStudents}
+					selectedStudentIds={Array.from(selectedIds)}
+				/>
+
+				{/* FLOATING BAR SAAT ADA PERUBAHAN DI MODE SPREADSHEET */}
+				{isSpreadsheetMode && dirtyStudentCount > 0 && (
+					<div className='fixed bottom-4 left-1/2 -translate-x-1/2 z-40 bg-[#0D0D0D] text-white px-5 py-3 border-[3px] border-[#A3E635] shadow-[6px_6px_0_#000] flex items-center gap-3 flex-wrap'>
+						<span className='text-xs font-black uppercase'>
+							{dirtyStudentCount} Siswa Belum Disimpan
+						</span>
+						<button
+							type='button'
+							disabled={savingSpreadsheet}
+							onClick={() => setDirtyEdits({})}
+							className='px-3 py-1.5 bg-white text-black text-xs font-black uppercase border border-black cursor-pointer'>
+							Batalkan
+						</button>
+						<button
+							type='button'
+							disabled={savingSpreadsheet}
+							onClick={handleSaveSpreadsheet}
+							className='px-4 py-1.5 bg-[#A3E635] text-black text-xs font-black uppercase border border-black flex items-center gap-1.5 cursor-pointer'>
+							<Save className='w-3.5 h-3.5' />
+							<span>{savingSpreadsheet ? 'Menyimpan...' : 'Simpan Semua'}</span>
+						</button>
+					</div>
+				)}
 			</div>
 		</div>
 	);
