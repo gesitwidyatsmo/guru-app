@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { konversiPoinKeSikap } from '@/lib/poinUtils';
-import { checkClassLock, DEFAULT_KKTP_BY_TINGKAT, extractTingkatRoman } from '@/utils/erapor';
+import { checkClassLock, DEFAULT_KKTP_BY_TINGKAT, extractTingkat, extractTingkatRoman } from '@/utils/erapor';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess, verifyWaliKelasAccess } from '@/lib/eraporAuth';
 import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod, validateStudentIdsBelongToKelas } from '@/lib/eraporServerUtils';
 
@@ -62,7 +62,9 @@ export async function GET(request) {
 		}
 
 		const siswaIds = siswaList.map((s) => s.id);
+		const tingkatNum = extractTingkat(klsData.nama_kelas);
 		const tingkatKelas = extractTingkatRoman(klsData.nama_kelas);
+		const tingkatCandidates = [...new Set([tingkatKelas, String(tingkatNum)])];
 		const defaultKKTP = DEFAULT_KKTP_BY_TINGKAT[tingkatKelas] || 75;
 
 		// 2. Ambil Nilai Sem 1 & 2, Presensi, Mapel, KKTP, Jadwal/KBM, Pleno DB & app_settings
@@ -91,7 +93,7 @@ export async function GET(request) {
 				? supabase.from('rapor_ketidakhadiran').select('*').in('siswa_id', siswaIds).eq('semester', 2).eq('tahun_ajaran', tahunAjaran)
 				: { data: [] },
 			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok').neq('kelompok', 'Ekskul').not('id', 'in', '("MP-ASW","MP-KHOT")'),
-			supabase.from('kurikulum_kktp').select('mapel_id, nilai_kktp, tahun_ajar_id, semester, updated_at').eq('tingkat_kelas', tingkatKelas),
+			supabase.from('kurikulum_kktp').select('mapel_id, nilai_kktp, tahun_ajar_id, semester, updated_at').in('tingkat_kelas', tingkatCandidates),
 			fetchPeriodKbmAndJadwal(supabase, {
 				tahunAjar: tahunAjaran,
 				semesters: [1, 2],
@@ -234,6 +236,10 @@ export async function GET(request) {
 					? 'Naik ke Kelas VIII'
 					: tingkatNormalized === 'VIII'
 					? 'Naik ke Kelas IX'
+					: tingkatNormalized === 'X'
+					? 'Naik ke Kelas XI'
+					: tingkatNormalized === 'XI'
+					? 'Naik ke Kelas XII'
 					: 'Lulus dari Satuan Pendidikan';
 			const savedDecision = savedPlenoMap[siswa.id] || {};
 

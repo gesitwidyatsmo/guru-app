@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { DEFAULT_PROFIL_SEKOLAH, drawKopSuratPDF, fetchSchoolProfile } from '@/lib/pdfKopSurat';
+import { getJenjangConfig, normalizeKktpTingkatKey } from '@/lib/jenjangUtils';
 import { useAcademic } from '@/context/AcademicContext';
 import { useKurikulumAuth } from '../KurikulumLayoutClient';
 import AcademicPeriodChip from '@/app/components/AcademicPeriodChip';
@@ -35,6 +36,7 @@ export default function KurikulumMapelPage() {
 
 	const [mapelList, setMapelList] = useState([]);
 	const [kktpList, setKktpList] = useState([]);
+	const [kelasList, setKelasList] = useState([]);
 	const [schoolProfile, setSchoolProfile] = useState(DEFAULT_PROFIL_SEKOLAH);
 	const [loading, setLoading] = useState(true);
 	const [searchQuery, setSearchQuery] = useState('');
@@ -42,11 +44,7 @@ export default function KurikulumMapelPage() {
 	// Modal Edit KKTP per Mapel
 	const [isKktpModalOpen, setIsKktpModalOpen] = useState(false);
 	const [selectedMapelForKktp, setSelectedMapelForKktp] = useState(null);
-	const [kktpFormData, setKktpFormData] = useState({
-		vii: '70',
-		viii: '72',
-		ix: '75',
-	});
+	const [kktpFormData, setKktpFormData] = useState({});
 	const [isSavingKktp, setIsSavingKktp] = useState(false);
 
 	// Modal Tambah / Edit Nama Mapel
@@ -65,18 +63,21 @@ export default function KurikulumMapelPage() {
 	const fetchAllData = async () => {
 		try {
 			setLoading(true);
-			const [resMapel, resKktp, prof] = await Promise.all([
+			const [resMapel, resKktp, resKelas, prof] = await Promise.all([
 				fetch('/api/mapel?all=true', { cache: 'no-store' }),
 				fetch('/api/kktp', { cache: 'no-store' }),
+				fetch('/api/kelas?all=true', { cache: 'no-store' }).catch(() => ({ ok: false })),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
 
 			if (!resMapel.ok) throw new Error('Gagal memuat mata pelajaran.');
 			const mapelData = await resMapel.json();
 			const kktpData = resKktp.ok ? await resKktp.json() : [];
+			const kelasData = resKelas?.ok ? await resKelas.json() : [];
 
 			setMapelList(mapelData || []);
 			setKktpList(kktpData || []);
+			setKelasList(Array.isArray(kelasData) ? kelasData : []);
 			if (prof) setSchoolProfile(prof);
 		} catch (err) {
 			console.error('Fetch mapel/kktp error:', err);
@@ -90,15 +91,33 @@ export default function KurikulumMapelPage() {
 		fetchAllData();
 	}, []);
 
-	// Peta KKTP berdasarkan Mapel ID dan Tingkat Kelas
+	// Konfigurasi jenjang otomatis (SMP: 7,8,9 / VII,VIII,IX | SMA: 10,11,12 / X,XI,XII)
+	const jenjangConfig = useMemo(
+		() =>
+			getJenjangConfig({
+				rawProfil: schoolProfile?._has_db_profile
+					? { jenjang: schoolProfile._raw_jenjang, nama_sekolah: schoolProfile.nama_sekolah }
+					: null,
+				profil: schoolProfile,
+				kelasList,
+				mapelList,
+			}),
+		[schoolProfile, kelasList, mapelList]
+	);
+	const tingkatNums = jenjangConfig.tingkats;
+	const tingkatRomans = jenjangConfig.romans;
+	const schoolNameDisplay = schoolProfile?.nama_sekolah || `${jenjangConfig.jenjang} IT TEBUIRENG 4 AL-ISHLAH`;
+
+	// Peta KKTP berdasarkan Mapel ID dan Tingkat Kelas (normalisasi '10' -> 'X', '7' -> 'VII', dst)
 	const kktpMatrix = useMemo(() => {
 		const map = {};
 		kktpList.forEach((item) => {
 			if (!map[item.mapel_id]) {
 				map[item.mapel_id] = {};
 			}
+			const romanKey = normalizeKktpTingkatKey(item.tingkat_kelas);
 			const displayVal = item.keterangan || (item.nilai_kktp != null ? String(item.nilai_kktp) : '-');
-			map[item.mapel_id][item.tingkat_kelas] = {
+			map[item.mapel_id][romanKey] = {
 				raw: item.nilai_kktp,
 				display: displayVal,
 			};
@@ -119,41 +138,36 @@ export default function KurikulumMapelPage() {
 
 	// Statistik Rata-rata KKTP per Tingkat Kelas
 	const kktpAverages = useMemo(() => {
-		const numsVII = [];
-		const numsVIII = [];
-		const numsIX = [];
+		const buckets = Object.fromEntries(tingkatRomans.map((r) => [r, []]));
 
 		mapelList.forEach((m) => {
 			const kktp = kktpMatrix[m.id];
 			if (kktp) {
-				const valVII = parseFloat(kktp['VII']?.display);
-				const valVIII = parseFloat(kktp['VIII']?.display);
-				const valIX = parseFloat(kktp['IX']?.display);
-
-				if (!isNaN(valVII)) numsVII.push(valVII);
-				if (!isNaN(valVIII)) numsVIII.push(valVIII);
-				if (!isNaN(valIX)) numsIX.push(valIX);
+				tingkatRomans.forEach((r) => {
+					const val = parseFloat(kktp[r]?.display);
+					if (!isNaN(val)) buckets[r].push(val);
+				});
 			}
 		});
 
 		const avg = (arr) => (arr.length ? (arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1) : '-');
+		const byRoman = Object.fromEntries(tingkatRomans.map((r) => [r, avg(buckets[r])]));
 		return {
-			avgVII: avg(numsVII),
-			avgVIII: avg(numsVIII),
-			avgIX: avg(numsIX),
+			byRoman,
 			totalMapel: mapelList.length,
 		};
-	}, [mapelList, kktpMatrix]);
+	}, [mapelList, kktpMatrix, tingkatRomans]);
 
 	// Buka Modal Edit KKTP
 	const handleOpenEditKktp = (mapelItem) => {
 		setSelectedMapelForKktp(mapelItem);
 		const current = kktpMatrix[mapelItem.id] || {};
-		setKktpFormData({
-			vii: current['VII']?.display || '70',
-			viii: current['VIII']?.display || '72',
-			ix: current['IX']?.display || '75',
+		const defaultVals = ['70', '72', '75'];
+		const nextForm = {};
+		tingkatRomans.forEach((roman, idx) => {
+			nextForm[roman] = current[roman]?.display || defaultVals[idx] || '75';
 		});
+		setKktpFormData(nextForm);
 		setIsKktpModalOpen(true);
 	};
 
@@ -169,7 +183,7 @@ export default function KurikulumMapelPage() {
 			nama_resmi: '',
 			kelompok: 'A',
 			urutan: nextUrutan,
-			tingkat: [7, 8, 9],
+			tingkat: [...tingkatNums],
 		});
 		setIsMapelModalOpen(true);
 	};
@@ -185,7 +199,7 @@ export default function KurikulumMapelPage() {
 			urutan: mapelItem.urutan != null ? Number(mapelItem.urutan) : 1,
 			tingkat: Array.isArray(mapelItem.tingkat) && mapelItem.tingkat.length > 0
 				? mapelItem.tingkat
-				: [7, 8, 9],
+				: [...tingkatNums],
 		});
 		setIsMapelModalOpen(true);
 	};
@@ -235,7 +249,7 @@ export default function KurikulumMapelPage() {
 
 	// Quick Toggle Jenjang Kelas pada Baris Tabel
 	const handleToggleTingkat = async (mapelItem, gradeNum) => {
-		const currentTingkat = Array.isArray(mapelItem.tingkat) ? mapelItem.tingkat : [7, 8, 9];
+		const currentTingkat = Array.isArray(mapelItem.tingkat) ? mapelItem.tingkat : [...tingkatNums];
 		let newTingkat = currentTingkat.includes(gradeNum)
 			? currentTingkat.filter((n) => n !== gradeNum)
 			: [...currentTingkat, gradeNum].sort((a, b) => a - b);
@@ -275,32 +289,17 @@ export default function KurikulumMapelPage() {
 		try {
 			setIsSavingKktp(true);
 
-			const payload = [
-				{
+			const payload = tingkatRomans.map((roman) => {
+				const rawVal = String(kktpFormData[roman] ?? '').trim();
+				return {
 					mapel_id: selectedMapelForKktp.id,
-					tingkat_kelas: 'VII',
-					nilai_kktp: !isNaN(parseFloat(kktpFormData.vii)) ? parseFloat(kktpFormData.vii) : null,
-					keterangan: kktpFormData.vii.trim(),
+					tingkat_kelas: roman,
+					nilai_kktp: !isNaN(parseFloat(rawVal)) ? parseFloat(rawVal) : null,
+					keterangan: rawVal,
 					tahun_ajar_id: tahunAjarAktif || '2026/2027',
 					semester: semesterAktif ? parseInt(semesterAktif) : 1,
-				},
-				{
-					mapel_id: selectedMapelForKktp.id,
-					tingkat_kelas: 'VIII',
-					nilai_kktp: !isNaN(parseFloat(kktpFormData.viii)) ? parseFloat(kktpFormData.viii) : null,
-					keterangan: kktpFormData.viii.trim(),
-					tahun_ajar_id: tahunAjarAktif || '2026/2027',
-					semester: semesterAktif ? parseInt(semesterAktif) : 1,
-				},
-				{
-					mapel_id: selectedMapelForKktp.id,
-					tingkat_kelas: 'IX',
-					nilai_kktp: !isNaN(parseFloat(kktpFormData.ix)) ? parseFloat(kktpFormData.ix) : null,
-					keterangan: kktpFormData.ix.trim(),
-					tahun_ajar_id: tahunAjarAktif || '2026/2027',
-					semester: semesterAktif ? parseInt(semesterAktif) : 1,
-				},
-			];
+				};
+			});
 
 			const res = await fetch('/api/kktp', {
 				method: 'PUT',
@@ -346,14 +345,14 @@ export default function KurikulumMapelPage() {
 						nama_resmi: (mapelFormData.nama_resmi || mapelFormData.mapel).trim(),
 						kelompok: mapelFormData.kelompok || 'A',
 						urutan: parseInt(mapelFormData.urutan, 10) || 1,
-						tingkat: mapelFormData.tingkat || [7, 8, 9],
+						tingkat: mapelFormData.tingkat || [...tingkatNums],
 				  }
 				: {
 						mapel: mapelFormData.mapel.trim(),
 						nama_resmi: (mapelFormData.nama_resmi || mapelFormData.mapel).trim(),
 						kelompok: mapelFormData.kelompok || 'A',
 						urutan: parseInt(mapelFormData.urutan, 10) || (mapelList.length + 1),
-						tingkat: mapelFormData.tingkat || [7, 8, 9],
+						tingkat: mapelFormData.tingkat || [...tingkatNums],
 				  };
 
 			const res = await fetch('/api/mapel', {
@@ -438,14 +437,15 @@ export default function KurikulumMapelPage() {
 
 			const exportRows = filteredMapel.map((m, idx) => {
 				const kktp = kktpMatrix[m.id] || {};
-				return {
+				const rowObj = {
 					NO: idx + 1,
 					'MATA PELAJARAN': MAPEL_DISPLAY_NAMES[m.id] || m.mapel,
-					'KBM KELAS VII': kktp['VII']?.display || '-',
-					'KBM KELAS VIII': kktp['VIII']?.display || '-',
-					'KBM KELAS IX': kktp['IX']?.display || '-',
-					'KODE MAPEL': m.id,
 				};
+				tingkatRomans.forEach((r) => {
+					rowObj[`KBM KELAS ${r}`] = kktp[r]?.display || '-';
+				});
+				rowObj['KODE MAPEL'] = m.id;
+				return rowObj;
 			});
 
 			const ws = XLSX.utils.json_to_sheet(exportRows);
@@ -480,12 +480,12 @@ export default function KurikulumMapelPage() {
 			doc.setFont('helvetica', 'bold');
 			doc.setFontSize(12);
 			doc.text('STANDAR KRITERIA KETERCAPAIAN TUJUAN PEMBELAJARAN (KKTP)', 105, 48, { align: 'center' });
-			doc.text('KETUNTASAN BELAJAR MINIMAL (KBM) TINGKAT KELAS VII, VIII, & IX', 105, 53.5, { align: 'center' });
+			doc.text(`KETUNTASAN BELAJAR MINIMAL (KBM) TINGKAT KELAS ${tingkatRomans.join(', ')}`, 105, 53.5, { align: 'center' });
 
 			doc.setFont('helvetica', 'normal');
 			doc.setFontSize(8.5);
 			doc.text(
-				`Tahun Ajaran: ${tahunAjarAktif || '2026/2027'} | Semester: ${semesterAktif || 1} | Satuan Pendidikan: SMP IT Tebuireng 4 Al-Ishlah`,
+				`Tahun Ajaran: ${tahunAjarAktif || '2026/2027'} | Semester: ${semesterAktif || 1} | Satuan Pendidikan: ${schoolNameDisplay}`,
 				105,
 				59,
 				{ align: 'center' }
@@ -496,9 +496,7 @@ export default function KurikulumMapelPage() {
 				return [
 					idx + 1,
 					MAPEL_DISPLAY_NAMES[m.id] || m.mapel,
-					kktp['VII']?.display || '-',
-					kktp['VIII']?.display || '-',
-					kktp['IX']?.display || '-',
+					...tingkatRomans.map((r) => kktp[r]?.display || '-'),
 				];
 			});
 
@@ -508,13 +506,9 @@ export default function KurikulumMapelPage() {
 					[
 						{ content: 'NO', rowSpan: 2, styles: { valign: 'middle', halign: 'center' } },
 						{ content: 'MATA PELAJARAN', rowSpan: 2, styles: { valign: 'middle', halign: 'left' } },
-						{ content: 'KBM / AMBANG BATAS KKTP', colSpan: 3, styles: { halign: 'center' } },
+						{ content: 'KBM / AMBANG BATAS KKTP', colSpan: tingkatRomans.length, styles: { halign: 'center' } },
 					],
-					[
-						{ content: 'KELAS VII', styles: { halign: 'center' } },
-						{ content: 'KELAS VIII', styles: { halign: 'center' } },
-						{ content: 'KELAS IX', styles: { halign: 'center' } },
-					],
+					tingkatRomans.map((r) => ({ content: `KELAS ${r}`, styles: { halign: 'center' } })),
 				],
 				body: tableRows,
 				theme: 'grid',
@@ -570,7 +564,7 @@ export default function KurikulumMapelPage() {
 					</h1>
 					<p className='text-xs sm:text-sm font-bold text-black/80 mt-1 max-w-2xl leading-relaxed'>
 						Katalog mata pelajaran resmi serta ambang batas Kriteria Ketercapaian Tujuan Pembelajaran (KKTP / KBM)
-						berjenjang untuk Kelas VII, Kelas VIII, dan Kelas IX.
+						berjenjang untuk Kelas {tingkatRomans[0]}, Kelas {tingkatRomans[1]}, dan Kelas {tingkatRomans[2]}.
 					</p>
 				</div>
 				<div className='flex flex-wrap items-center gap-2.5 shrink-0'>
@@ -590,21 +584,18 @@ export default function KurikulumMapelPage() {
 					<p className='text-2xl sm:text-3xl font-black text-black mt-0.5'>{kktpAverages.totalMapel}</p>
 					<p className='text-[10px] font-bold text-amber-700 mt-1'>Mata Pelajaran KBM</p>
 				</div>
-				<div className='bg-white border-2 border-black rounded-xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D]'>
-					<p className='text-xs font-black uppercase text-gray-600'>Rata-rata KBM Kelas VII</p>
-					<p className='text-2xl sm:text-3xl font-black text-black mt-0.5'>{kktpAverages.avgVII}</p>
-					<p className='text-[10px] font-bold text-sky-700 mt-1'>Standar Ketuntasan Tingkat VII</p>
-				</div>
-				<div className='bg-white border-2 border-black rounded-xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D]'>
-					<p className='text-xs font-black uppercase text-gray-600'>Rata-rata KBM Kelas VIII</p>
-					<p className='text-2xl sm:text-3xl font-black text-black mt-0.5'>{kktpAverages.avgVIII}</p>
-					<p className='text-[10px] font-bold text-emerald-700 mt-1'>Standar Ketuntasan Tingkat VIII</p>
-				</div>
-				<div className='bg-white border-2 border-black rounded-xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D]'>
-					<p className='text-xs font-black uppercase text-gray-600'>Rata-rata KBM Kelas IX</p>
-					<p className='text-2xl sm:text-3xl font-black text-black mt-0.5'>{kktpAverages.avgIX}</p>
-					<p className='text-[10px] font-bold text-purple-700 mt-1'>Standar Ketuntasan Tingkat IX</p>
-				</div>
+				{tingkatRomans.map((roman, idx) => {
+					const accentClass = idx === 0 ? 'text-sky-700' : idx === 1 ? 'text-emerald-700' : 'text-purple-700';
+					return (
+						<div key={roman} className='bg-white border-2 border-black rounded-xl p-4 shadow-[4px_4px_0px_0px_#0D0D0D]'>
+							<p className='text-xs font-black uppercase text-gray-600'>Rata-rata KBM Kelas {roman}</p>
+							<p className='text-2xl sm:text-3xl font-black text-black mt-0.5'>
+								{kktpAverages.byRoman[roman] ?? '-'}
+							</p>
+							<p className={`text-[10px] font-bold ${accentClass} mt-1`}>Standar Ketuntasan Tingkat {roman}</p>
+						</div>
+					);
+				})}
 			</div>
 
 			{/* SEARCH & ACTION TOOLBAR */}
@@ -672,33 +663,36 @@ export default function KurikulumMapelPage() {
 								<th rowSpan={2} className='py-3 px-4 border-r-2 border-black'>
 									MATA PELAJARAN & JENJANG KELAS
 								</th>
-								<th colSpan={3} className='py-2 px-3 text-center border-r-2 border-black bg-amber-200'>
+								<th colSpan={tingkatRomans.length} className='py-2 px-3 text-center border-r-2 border-black bg-amber-200'>
 									KBM / STANDAR KKTP
 								</th>
 								<th rowSpan={2} className='py-3 px-3 text-center w-64'>
 									AKSI
 								</th>
 							</tr>
-							{/* Header Tingkat 2 (Kelas VII, VIII, IX) */}
+							{/* Header Tingkat 2 */}
 							<tr className='border-b-2 border-black bg-amber-200/90 text-[11px] font-black uppercase text-black text-center'>
-								<th className='py-2 px-3 border-r border-black w-28'>KELAS VII</th>
-								<th className='py-2 px-3 border-r border-black w-28'>KELAS VIII</th>
-								<th className='py-2 px-3 border-r-2 border-black w-28'>KELAS IX</th>
+								{tingkatRomans.map((roman, idx) => (
+									<th
+										key={roman}
+										className={`py-2 px-3 ${
+											idx === tingkatRomans.length - 1 ? 'border-r-2 border-black' : 'border-r border-black'
+										} w-28`}>
+										KELAS {roman}
+									</th>
+								))}
 							</tr>
 						</thead>
 						<tbody className='divide-y-2 divide-gray-100 text-xs font-bold'>
 							{filteredMapel.length === 0 ? (
 								<tr>
-									<td colSpan={6} className='text-center py-8 text-gray-500'>
+									<td colSpan={3 + tingkatRomans.length} className='text-center py-8 text-gray-500'>
 										Tidak ada mata pelajaran yang cocok dengan pencarian.
 									</td>
 								</tr>
 							) : (
 								filteredMapel.map((item, idx) => {
 									const kktp = kktpMatrix[item.id] || {};
-									const valVII = kktp['VII']?.display || '-';
-									const valVIII = kktp['VIII']?.display || '-';
-									const valIX = kktp['IX']?.display || '-';
 
 									const renderBadge = (val) => {
 										if (val === 'Ekstra') {
@@ -786,8 +780,8 @@ export default function KurikulumMapelPage() {
 														<span className='text-[10px] font-black uppercase text-gray-500 mr-1'>
 															Jenjang:
 														</span>
-														{[7, 8, 9].map((g) => {
-															const curT = Array.isArray(item.tingkat) ? item.tingkat : [7, 8, 9];
+														{tingkatNums.map((g) => {
+															const curT = Array.isArray(item.tingkat) ? item.tingkat : [...tingkatNums];
 															const isChecked = curT.includes(g);
 															return (
 																<button
@@ -807,15 +801,21 @@ export default function KurikulumMapelPage() {
 													</div>
 												</div>
 											</td>
-											<td className='py-3 px-3 text-center border-r border-gray-200'>{renderBadge(valVII)}</td>
-											<td className='py-3 px-3 text-center border-r border-gray-200'>{renderBadge(valVIII)}</td>
-											<td className='py-3 px-3 text-center border-r-2 border-black'>{renderBadge(valIX)}</td>
+											{tingkatRomans.map((roman, rIdx) => (
+												<td
+													key={roman}
+													className={`py-3 px-3 text-center ${
+														rIdx === tingkatRomans.length - 1 ? 'border-r-2 border-black' : 'border-r border-gray-200'
+													}`}>
+													{renderBadge(kktp[roman]?.display || '-')}
+												</td>
+											))}
 											<td className='py-3 px-3 text-center'>
 												<div className='flex items-center justify-center gap-1.5'>
 													<button
 														type='button'
 														onClick={() => handleOpenEditKktp(item)}
-														title='Atur Nilai Ambang Batas KKTP (Kelas VII, VIII, IX)'
+														title={`Atur Nilai Ambang Batas KKTP (Kelas ${tingkatRomans.join(', ')})`}
 														className='px-2.5 py-1.5 bg-amber-300 hover:bg-amber-400 text-black border-2 border-black rounded-lg font-black text-xs shadow-[1.5px_1.5px_0px_0px_#0D0D0D] transition-all active:translate-x-0.5 active:translate-y-0.5 cursor-pointer flex items-center gap-1'>
 														<span>📐</span>
 														<span>KKTP</span>
@@ -874,92 +874,39 @@ export default function KurikulumMapelPage() {
 							</p>
 
 							<div className='space-y-3 bg-[#FFFDF0] p-4 border-2 border-black rounded-xl'>
-								{/* KELAS VII */}
-								<div className='flex items-center justify-between gap-3'>
-									<label className='text-xs font-black uppercase text-black w-28 shrink-0'>
-										Kelas VII:
-									</label>
-									<div className='flex items-center gap-1.5 flex-1'>
-										<input
-											type='text'
-											value={kktpFormData.vii}
-											onChange={(e) => setKktpFormData({ ...kktpFormData, vii: e.target.value })}
-											required
-											placeholder='70 / Ekstra / TIDAK ADA'
-											className='w-full px-3 py-1.5 border-2 border-black rounded-lg font-bold text-xs bg-white text-center'
-										/>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, vii: 'Ekstra' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-sky-100 hover:bg-sky-200'>
-											Ekstra
-										</button>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, vii: 'TIDAK ADA' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-gray-100 hover:bg-gray-200'>
-											N/A
-										</button>
-									</div>
-								</div>
-
-								{/* KELAS VIII */}
-								<div className='flex items-center justify-between gap-3'>
-									<label className='text-xs font-black uppercase text-black w-28 shrink-0'>
-										Kelas VIII:
-									</label>
-									<div className='flex items-center gap-1.5 flex-1'>
-										<input
-											type='text'
-											value={kktpFormData.viii}
-											onChange={(e) => setKktpFormData({ ...kktpFormData, viii: e.target.value })}
-											required
-											placeholder='72 / Ekstra / TIDAK ADA'
-											className='w-full px-3 py-1.5 border-2 border-black rounded-lg font-bold text-xs bg-white text-center'
-										/>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, viii: 'Ekstra' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-sky-100 hover:bg-sky-200'>
-											Ekstra
-										</button>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, viii: 'TIDAK ADA' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-gray-100 hover:bg-gray-200'>
-											N/A
-										</button>
-									</div>
-								</div>
-
-								{/* KELAS IX */}
-								<div className='flex items-center justify-between gap-3'>
-									<label className='text-xs font-black uppercase text-black w-28 shrink-0'>
-										Kelas IX:
-									</label>
-									<div className='flex items-center gap-1.5 flex-1'>
-										<input
-											type='text'
-											value={kktpFormData.ix}
-											onChange={(e) => setKktpFormData({ ...kktpFormData, ix: e.target.value })}
-											required
-											placeholder='75 / Ekstra / TIDAK ADA'
-											className='w-full px-3 py-1.5 border-2 border-black rounded-lg font-bold text-xs bg-white text-center'
-										/>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, ix: 'Ekstra' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-sky-100 hover:bg-sky-200'>
-											Ekstra
-										</button>
-										<button
-											type='button'
-											onClick={() => setKktpFormData({ ...kktpFormData, ix: 'TIDAK ADA' })}
-											className='px-2 py-1 text-[10px] font-black border border-black rounded bg-gray-100 hover:bg-gray-200'>
-											N/A
-										</button>
-									</div>
-								</div>
+								{tingkatRomans.map((roman, idx) => {
+									const placeholders = ['70', '72', '75'];
+									const ph = placeholders[idx] || '75';
+									return (
+										<div key={roman} className='flex items-center justify-between gap-3'>
+											<label className='text-xs font-black uppercase text-black w-28 shrink-0'>
+												Kelas {roman}:
+											</label>
+											<div className='flex items-center gap-1.5 flex-1'>
+												<input
+													type='text'
+													value={kktpFormData[roman] ?? ''}
+													onChange={(e) => setKktpFormData({ ...kktpFormData, [roman]: e.target.value })}
+													required
+													placeholder={`${ph} / Ekstra / TIDAK ADA`}
+													className='w-full px-3 py-1.5 border-2 border-black rounded-lg font-bold text-xs bg-white text-center'
+												/>
+												<button
+													type='button'
+													onClick={() => setKktpFormData({ ...kktpFormData, [roman]: 'Ekstra' })}
+													className='px-2 py-1 text-[10px] font-black border border-black rounded bg-sky-100 hover:bg-sky-200 cursor-pointer'>
+													Ekstra
+												</button>
+												<button
+													type='button'
+													onClick={() => setKktpFormData({ ...kktpFormData, [roman]: 'TIDAK ADA' })}
+													className='px-2 py-1 text-[10px] font-black border border-black rounded bg-gray-100 hover:bg-gray-200 cursor-pointer'>
+													N/A
+												</button>
+											</div>
+										</div>
+									);
+								})}
 							</div>
 
 							<div className='pt-3 border-t-2 border-black flex items-center justify-end gap-2.5'>
@@ -1064,13 +1011,13 @@ export default function KurikulumMapelPage() {
 									</label>
 									<button
 										type='button'
-										onClick={() => setMapelFormData({ ...mapelFormData, tingkat: [7, 8, 9] })}
+										onClick={() => setMapelFormData({ ...mapelFormData, tingkat: [...tingkatNums] })}
 										className='text-[10px] font-black text-amber-700 underline hover:text-black cursor-pointer'>
-										Pilih Semua (7, 8, 9)
+										Pilih Semua ({tingkatNums.join(', ')})
 									</button>
 								</div>
 								<div className='flex items-center gap-2 p-2 bg-gray-50 border-2 border-black rounded-xl'>
-									{[7, 8, 9].map((g) => {
+									{tingkatNums.map((g) => {
 										const isChecked = (mapelFormData.tingkat || []).includes(g);
 										return (
 											<label
@@ -1103,7 +1050,7 @@ export default function KurikulumMapelPage() {
 									})}
 								</div>
 								<p className='text-[10px] font-bold text-gray-500 mt-1'>
-									*Centang kelas mana saja yang mendapatkan mata pelajaran ini. Contoh: Aswaja hanya Kelas 9.
+									*Centang kelas mana saja yang mendapatkan mata pelajaran ini.
 								</p>
 							</div>
 

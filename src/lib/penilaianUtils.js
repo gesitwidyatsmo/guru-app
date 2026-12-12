@@ -516,8 +516,11 @@ export function getStandardCategoryLabel(task) {
 	return 'Formatif';
 }
 
+import { normalizeKktpTingkatKey } from '@/lib/jenjangUtils';
+
 /**
  * Membangun peta KKTP O(1) berindeks `${mapelLower}_${tingkat}` dari daftar `/api/kktp`.
+ * Menormalkan tingkat ('10' -> 'X', '7' -> 'VII', dst) agar selalu cocok dengan extractTingkatRoman.
  *
  * @param {Array<object>} [kktpList=[]]
  * @returns {Record<string, number>}
@@ -525,7 +528,7 @@ export function getStandardCategoryLabel(task) {
 export function buildKktpLookup(kktpList = []) {
 	const map = {};
 	(kktpList || []).forEach((item) => {
-		const tingkat = String(item?.tingkat_kelas || '').toUpperCase().trim();
+		const tingkat = normalizeKktpTingkatKey(item?.tingkat_kelas);
 		const val = Number(item?.nilai_kktp);
 		if (!tingkat || Number.isNaN(val)) return;
 		if (item?.mapel?.mapel) {

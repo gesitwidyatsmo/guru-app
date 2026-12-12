@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { extractTingkat } from '@/utils/erapor';
+import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { resolveRaporCoverMinistry } from '@/lib/eraporPrintUtils';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
@@ -441,7 +442,7 @@ export async function GET(request) {
 				},
 				kelas: {
 					nama_kelas: effectiveKelasNama,
-					fase: 'D',
+					fase: getFaseForTingkat(effectiveKelasNama),
 					wali_nama: waliNama,
 					wali_nip: waliNip,
 				},

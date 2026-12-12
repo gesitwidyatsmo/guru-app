@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { extractTingkat, cleanTpDeskripsi } from '@/utils/erapor';
+import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import { isEkskulMapel, getOfficialEkskulName } from '@/lib/eraporEkskulUtils';
 
@@ -85,9 +86,15 @@ export default function TujuanPembelajaranPage() {
 
 	// Tingkat yang hanya diajar oleh guru ini
 	const availableTingkats = useMemo(() => {
-		const keys = Object.keys(tingkatClassesMap).map(Number).sort();
+		const keys = Object.keys(tingkatClassesMap).map(Number).sort((a, b) => a - b);
 		return keys.length > 0 ? keys : [7, 8, 9];
 	}, [tingkatClassesMap]);
+
+	useEffect(() => {
+		if (availableTingkats.length > 0 && !availableTingkats.includes(Number(formTingkat))) {
+			setFormTingkat(String(availableTingkats[0]));
+		}
+	}, [availableTingkats, formTingkat]);
 
 	// Fetch Master Mapel & Kelas Ajar Guru
 	const fetchMaster = useCallback(async () => {
@@ -365,7 +372,7 @@ export default function TujuanPembelajaranPage() {
 							<span
 								key={t}
 								className='px-2.5 py-1 bg-white border-2 border-black rounded-lg font-black text-black shadow-[1px_1px_0px_#000]'>
-								Kelas {t} (Fase D): <span className='text-[#2F80ED]'>{tingkatClassesMap[t]?.join(', ') || '-'}</span>
+								Kelas {t} (Fase {getFaseForTingkat(t)}): <span className='text-[#2F80ED]'>{tingkatClassesMap[t]?.join(', ') || '-'}</span>
 							</span>
 						))}
 					</div>
@@ -383,11 +390,11 @@ export default function TujuanPembelajaranPage() {
 							onChange={(e) => setFilterTingkat(e.target.value)}
 							className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
 							{availableTingkats.length > 1 && (
-								<option value='all'>Semua Tingkat (Fase D)</option>
+								<option value='all'>Semua Tingkat</option>
 							)}
 							{availableTingkats.map((t) => (
 								<option key={t} value={t}>
-									Kelas {t} (Fase D)
+									Kelas {t} (Fase {getFaseForTingkat(t)})
 								</option>
 							))}
 						</select>
@@ -666,7 +673,7 @@ export default function TujuanPembelajaranPage() {
 									className='w-full px-3.5 py-2.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold focus:outline-none cursor-pointer'>
 									{availableTingkats.map((t) => (
 										<option key={t} value={t}>
-											Kelas {t} (Fase D)
+											Kelas {t} (Fase {getFaseForTingkat(t)})
 										</option>
 									))}
 								</select>

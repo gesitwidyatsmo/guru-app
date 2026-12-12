@@ -6,7 +6,8 @@ import {
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
 import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
-import { extractTingkat } from '@/utils/erapor';
+import { resolveSchoolJenjang } from '@/lib/jenjangUtils';
+import { extractTingkat, extractTingkatRoman } from '@/utils/erapor';
 
 function naturalSortKelas(a, b) {
 	const ta = extractTingkat(a?.nama_kelas);
@@ -39,10 +40,7 @@ function computeProgressStatus(count, total) {
 }
 
 function getTingkatRoman(namaKelas = '') {
-	const t = extractTingkat(namaKelas);
-	if (t === 8) return 'VIII';
-	if (t === 9) return 'IX';
-	return 'VII';
+	return extractTingkatRoman(namaKelas);
 }
 
 /**
@@ -323,6 +321,9 @@ export function buildERaporMonitoringData({
 		});
 	});
 
+	const schoolJenjang = resolveSchoolJenjang({ kelasList, mapelList });
+	const defaultJenjangTingkat = schoolJenjang === 'SMA' ? [10, 11, 12] : [7, 8, 9];
+
 	// Pastikan Pramuka selalu ada di daftar baris ekskul
 	if (!matchesExistingEkskulDef('Praja Muda Karana (Pramuka)')) {
 		ekskulDefs.unshift({
@@ -330,7 +331,7 @@ export function buildERaporMonitoringData({
 			label: 'Praja Muda Karana (Pramuka)',
 			sublabel: 'Ekstrakurikuler Wajib',
 			mapelObj: null,
-			tingkat: [7, 8, 9],
+			tingkat: defaultJenjangTingkat,
 		});
 	}
 
@@ -360,7 +361,7 @@ export function buildERaporMonitoringData({
 			label: nama,
 			sublabel: 'Ekstrakurikuler Pilihan',
 			mapelObj: null,
-			tingkat: [7, 8, 9],
+			tingkat: defaultJenjangTingkat,
 		});
 	});
 

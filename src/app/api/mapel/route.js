@@ -9,7 +9,7 @@ import {
 	PRIVILEGED_ROLES,
 	READ_ONLY_ERAPOR_ROLES,
 } from '@/lib/eraporAuth';
-import { fetchPeriodKbmAndJadwal } from '@/lib/eraporServerUtils';
+import { fetchPeriodKbmAndJadwal, fetchSchoolJenjangFromDb } from '@/lib/eraporServerUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -184,13 +184,17 @@ export async function GET(request) {
 			allMapelRows = qData || [];
 		}
 
+		const schoolJenjang = await fetchSchoolJenjangFromDb(supabase, {
+			mapelList: allMapelRows,
+		});
+
 		// Normalisasi tingkat dan urutan untuk setiap baris mapel
 		allMapelRows = (allMapelRows || []).map((m, idx) => {
 			const rawTingkat = m.tingkat || appSettingsTingkatMap[m.id] || appSettingsTingkatMap[m.mapel];
 			return {
 				...m,
 				urutan: m.urutan != null && !isNaN(Number(m.urutan)) ? Number(m.urutan) : idx + 1,
-				tingkat: normalizeTingkatArray(rawTingkat, m.id || m.mapel),
+				tingkat: normalizeTingkatArray(rawTingkat, m.id || m.mapel, schoolJenjang),
 			};
 		});
 
@@ -274,7 +278,8 @@ export async function POST(request) {
 			targetUrutan = parseInt(targetUrutan, 10);
 		}
 
-		const normTingkat = normalizeTingkatArray(tingkat, newId || mapel.trim());
+		const schoolJenjang = await fetchSchoolJenjangFromDb(supabase);
+		const normTingkat = normalizeTingkatArray(tingkat, newId || mapel.trim(), schoolJenjang);
 
 		const insertPayload = {
 			id: newId,
@@ -355,7 +360,8 @@ export async function PUT(request) {
 
 		let normTingkat = undefined;
 		if (tingkat !== undefined) {
-			normTingkat = normalizeTingkatArray(tingkat, id || newMapelName);
+			const schoolJenjang = await fetchSchoolJenjangFromDb(supabase);
+			normTingkat = normalizeTingkatArray(tingkat, id || newMapelName, schoolJenjang);
 			updateData.tingkat = normTingkat;
 		}
 

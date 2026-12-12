@@ -7,6 +7,7 @@
  */
 
 import { DEFAULT_LOGO_KIRI, DEFAULT_LOGO_KANAN } from './defaultLogos';
+import { normalizeJenjang } from './jenjangUtils';
 
 export const DEFAULT_PROFIL_SEKOLAH = {
 	nama_sekolah: 'SMP IT TEBUIRENG 4 AL-ISHLAH',
@@ -42,7 +43,20 @@ export async function fetchSchoolProfile() {
 		if (res.ok) {
 			const data = await res.json();
 			if (data?.value && typeof data.value === 'object') {
-				return { ...DEFAULT_PROFIL_SEKOLAH, ...data.value };
+				const rawVal = data.value;
+				const nameJenjang = normalizeJenjang(rawVal.nama_sekolah);
+				const explicitJenjang = normalizeJenjang(rawVal.jenjang);
+				const inferredJenjang =
+					nameJenjang === 'SMA' && (!explicitJenjang || explicitJenjang === 'SMP')
+						? 'SMA'
+						: explicitJenjang || nameJenjang;
+				return {
+					...DEFAULT_PROFIL_SEKOLAH,
+					...rawVal,
+					jenjang: inferredJenjang || DEFAULT_PROFIL_SEKOLAH.jenjang,
+					_raw_jenjang: inferredJenjang || rawVal.jenjang || null,
+					_has_db_profile: Boolean(rawVal.nama_sekolah || rawVal.jenjang),
+				};
 			}
 		}
 	} catch (err) {

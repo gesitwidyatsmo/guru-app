@@ -36,6 +36,7 @@ import { useAcademic } from '@/context/AcademicContext';
 import { normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
+import { getJenjangConfig, parseTingkatNumber } from '@/lib/jenjangUtils';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
 import TitimangsaRaporSection from '@/components/erapor/TitimangsaRaporSection';
@@ -86,9 +87,34 @@ export default function KurikulumRaporManagementPage() {
 	const [kelasList, setKelasList] = useState([]);
 	const [lockMap, setLockMap] = useState({});
 
+	const jenjangConfig = useMemo(
+		() =>
+			getJenjangConfig({
+				rawProfil: profilSekolah?._has_db_profile
+					? { jenjang: profilSekolah._raw_jenjang, nama_sekolah: profilSekolah.nama_sekolah }
+					: null,
+				profil: profilSekolah,
+				kelasList,
+			}),
+		[profilSekolah, kelasList]
+	);
+	const tingkatNums = jenjangConfig.tingkats;
+	const tingkatRomans = jenjangConfig.romans;
+
 	// 3. Master Ekskul & Template Catatan
 	const [ekskulList, setEkskulList] = useState([]);
 	const [newEkskul, setNewEkskul] = useState({ nama_ekskul: '', kategori: 'Pilihan', deskripsi_standar: '', tingkat: [7, 8, 9] });
+	useEffect(() => {
+		setNewEkskul((prev) => {
+			const cur = Array.isArray(prev.tingkat) ? prev.tingkat : [];
+			const isSame = cur.length === tingkatNums.length && cur.every((v, idx) => v === tingkatNums[idx]);
+			const isDefaultOther =
+				(cur.length === 3 && cur[0] === 7 && cur[1] === 8 && cur[2] === 9) ||
+				(cur.length === 3 && cur[0] === 10 && cur[1] === 11 && cur[2] === 12);
+			if (isSame || (!isDefaultOther && cur.length > 0)) return prev;
+			return { ...prev, tingkat: [...tingkatNums] };
+		});
+	}, [tingkatNums]);
 	const [templateList, setTemplateList] = useState([]);
 	const [newTemplate, setNewTemplate] = useState({ kategori: 'Motivasi & Pendampingan', judul: '', isi_catatan: '' });
 	const [isSavingTemplate, setIsSavingTemplate] = useState(false);
@@ -260,14 +286,20 @@ export default function KurikulumRaporManagementPage() {
 		}
 	};
 
+	const getJuaraUmumListByTingkat = useCallback((jUmumObj, tingkatKey) => {
+		if (!jUmumObj) return [];
+		if (tingkatKey === 'sekolah') return jUmumObj.sekolah || [];
+		const num = parseTingkatNumber(tingkatKey);
+		if (num && Array.isArray(jUmumObj[`tingkat_${num}`])) {
+			return jUmumObj[`tingkat_${num}`];
+		}
+		return [];
+	}, []);
+
 	// Cetak Piagam Juara Umum
 	const handleCetakPiagamJuaraUmum = () => {
-		let listToPrint = [];
 		const jUmum = juaraData?.juara_umum || {};
-		if (selectedJuaraTingkat === 'VII') listToPrint = jUmum.tingkat_7?.slice(0, 3) || [];
-		else if (selectedJuaraTingkat === 'VIII') listToPrint = jUmum.tingkat_8?.slice(0, 3) || [];
-		else if (selectedJuaraTingkat === 'IX') listToPrint = jUmum.tingkat_9?.slice(0, 3) || [];
-		else listToPrint = jUmum.sekolah?.slice(0, 3) || [];
+		const listToPrint = getJuaraUmumListByTingkat(jUmum, selectedJuaraTingkat).slice(0, 3);
 
 		if (listToPrint.length === 0) {
 			if (showToast) showToast('Belum ada data juara umum', 'error');
@@ -335,16 +367,12 @@ export default function KurikulumRaporManagementPage() {
 	}, [selectedJuaraKelas, juaraKelasMap]);
 
 	const currentJuaraUmumList = useMemo(() => {
-		let list = [];
-		if (selectedJuaraTingkat === 'VII') list = (juaraUmum.tingkat_7 || []).slice(0, 3);
-		else if (selectedJuaraTingkat === 'VIII') list = (juaraUmum.tingkat_8 || []).slice(0, 3);
-		else if (selectedJuaraTingkat === 'IX') list = (juaraUmum.tingkat_9 || []).slice(0, 3);
-		else list = (juaraUmum.sekolah || []).slice(0, 3);
+		let list = getJuaraUmumListByTingkat(juaraUmum, selectedJuaraTingkat).slice(0, 3);
 
 		if (!juaraSearchQuery.trim()) return list;
 		const q = juaraSearchQuery.toLowerCase();
 		return list.filter((s) => s.nama_lengkap?.toLowerCase().includes(q) || s.kelas?.toLowerCase().includes(q));
-	}, [selectedJuaraTingkat, juaraUmum, juaraSearchQuery]);
+	}, [selectedJuaraTingkat, juaraUmum, juaraSearchQuery, getJuaraUmumListByTingkat]);
 
 	const top3JuaraUmum = useMemo(() => {
 		return currentJuaraUmumList.slice(0, 3);
@@ -572,7 +600,7 @@ export default function KurikulumRaporManagementPage() {
 		const chosenTingkat =
 			Array.isArray(newEkskul.tingkat) && newEkskul.tingkat.length > 0
 				? newEkskul.tingkat
-				: [7, 8, 9];
+				: [...tingkatNums];
 
 		const updated = [
 			...ekskulList,
@@ -597,7 +625,7 @@ export default function KurikulumRaporManagementPage() {
 			if (res.ok) {
 				const json = await res.json();
 				setEkskulList(Array.isArray(json?.list) ? json.list : updated);
-				setNewEkskul({ nama_ekskul: '', kategori: 'Pilihan', deskripsi_standar: '', tingkat: [7, 8, 9] });
+				setNewEkskul({ nama_ekskul: '', kategori: 'Pilihan', deskripsi_standar: '', tingkat: [...tingkatNums] });
 				showToast('Ekstrakurikuler berhasil ditambahkan!');
 			} else {
 				const errJson = await res.json().catch(() => ({}));
@@ -613,7 +641,7 @@ export default function KurikulumRaporManagementPage() {
 		const previousList = ekskulList;
 		const updated = ekskulList.map((e) => {
 			if (e.id !== id) return e;
-			const currentList = normalizeTingkatArray(e.tingkat, e.nama_ekskul);
+			const currentList = normalizeTingkatArray(e.tingkat, e.nama_ekskul, jenjangConfig.jenjang);
 			const isIncluded = currentList.includes(targetNum);
 			let nextList = isIncluded
 				? currentList.filter((x) => x !== targetNum)
@@ -1250,14 +1278,14 @@ export default function KurikulumRaporManagementPage() {
 										</label>
 										<button
 											type='button'
-											onClick={() => setNewEkskul({ ...newEkskul, tingkat: [7, 8, 9] })}
+											onClick={() => setNewEkskul({ ...newEkskul, tingkat: [...tingkatNums] })}
 											className='text-[10px] font-black text-blue-600 hover:underline cursor-pointer'>
-											Pilih Semua (7, 8, 9)
+											Pilih Semua ({tingkatNums.join(', ')})
 										</button>
 									</div>
 									<div className='flex items-center gap-1.5 flex-wrap'>
-										{[7, 8, 9].map((t) => {
-											const currentList = Array.isArray(newEkskul.tingkat) ? newEkskul.tingkat : [7, 8, 9];
+										{tingkatNums.map((t) => {
+											const currentList = Array.isArray(newEkskul.tingkat) ? newEkskul.tingkat : [...tingkatNums];
 											const isChecked = currentList.includes(t);
 											return (
 												<label
@@ -1341,8 +1369,8 @@ export default function KurikulumRaporManagementPage() {
 												</td>
 												<td className='p-3 text-center'>
 													<div className='inline-flex items-center gap-1.5 p-1 bg-gray-50 border-2 border-black/20 rounded-xl shadow-[1px_1px_0px_#000]'>
-														{[7, 8, 9].map((t) => {
-															const activeTingkat = normalizeTingkatArray(e.tingkat, e.nama_ekskul);
+														{tingkatNums.map((t, tIdx) => {
+															const activeTingkat = normalizeTingkatArray(e.tingkat, e.nama_ekskul, jenjangConfig.jenjang);
 															const isChecked = activeTingkat.includes(t);
 															return (
 																<button
@@ -1352,9 +1380,9 @@ export default function KurikulumRaporManagementPage() {
 																	disabled={isReadOnlyKepsek}
 																	className={`px-2 py-1 rounded-lg text-[11px] font-black border-2 border-black transition-all flex items-center gap-1 cursor-pointer select-none disabled:opacity-50 disabled:cursor-not-allowed ${
 																		isChecked
-																			? t === 9
+																			? tIdx === 2
 																				? 'bg-indigo-300 text-indigo-950 shadow-[1px_1px_0px_#000]'
-																				: t === 8
+																				: tIdx === 1
 																				? 'bg-purple-300 text-purple-950 shadow-[1px_1px_0px_#000]'
 																				: 'bg-amber-300 text-amber-950 shadow-[1px_1px_0px_#000]'
 																			: 'bg-white text-gray-400 hover:bg-gray-100 border-gray-300 opacity-60'
@@ -1370,8 +1398,8 @@ export default function KurikulumRaporManagementPage() {
 													</div>
 													<div className='mt-1 text-[10px] font-bold text-gray-600'>
 														{(() => {
-															const activeTingkat = normalizeTingkatArray(e.tingkat, e.nama_ekskul);
-															if (activeTingkat.length === 3) return 'Semua Kelas (7, 8, 9)';
+															const activeTingkat = normalizeTingkatArray(e.tingkat, e.nama_ekskul, jenjangConfig.jenjang);
+															if (activeTingkat.length === tingkatNums.length) return `Semua Kelas (${tingkatNums.join(', ')})`;
 															if (activeTingkat.length === 0) return 'Belum Diatur';
 															return `Kelas ${activeTingkat.join(' & ')}`;
 														})()}
@@ -1695,12 +1723,13 @@ export default function KurikulumRaporManagementPage() {
 														className='px-2.5 py-1 bg-white border-2 border-black rounded-lg text-xs font-bold cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed'>
 														{(() => {
 															const rawTingkat = String(plenoData?.kelas?.tingkat || plenoData?.kelas?.nama_kelas || '').trim();
-															const isKelas9 = rawTingkat === '9' || /^ix(?:\b|\s|\.|_|-|$)/i.test(rawTingkat);
+															const parsedTingkat = parseTingkatNumber(rawTingkat);
+															const isKelasAkhir = parsedTingkat === 9 || parsedTingkat === 12;
 															const tinggalOption = `Tinggal di Kelas ${plenoData.kelas.nama_kelas}`;
 															const plenoOptions = [];
 															if (item.default_next_class) plenoOptions.push(item.default_next_class);
 															if (!plenoOptions.includes(tinggalOption)) plenoOptions.push(tinggalOption);
-															if (isKelas9 && !plenoOptions.includes('Lulus dari Satuan Pendidikan')) {
+															if (isKelasAkhir && !plenoOptions.includes('Lulus dari Satuan Pendidikan')) {
 																plenoOptions.push('Lulus dari Satuan Pendidikan');
 															}
 															if (currentDecision && !plenoOptions.includes(currentDecision)) {
@@ -2112,33 +2141,18 @@ export default function KurikulumRaporManagementPage() {
 												}`}>
 												★ Seluruh Sekolah
 											</button>
-											<button
-												onClick={() => setSelectedJuaraTingkat('VII')}
-												className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-black transition-all cursor-pointer ${
-													selectedJuaraTingkat === 'VII'
-														? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
-														: 'bg-white hover:bg-gray-100'
-												}`}>
-												Tingkat VII
-											</button>
-											<button
-												onClick={() => setSelectedJuaraTingkat('VIII')}
-												className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-black transition-all cursor-pointer ${
-													selectedJuaraTingkat === 'VIII'
-														? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
-														: 'bg-white hover:bg-gray-100'
-												}`}>
-												Tingkat VIII
-											</button>
-											<button
-												onClick={() => setSelectedJuaraTingkat('IX')}
-												className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-black transition-all cursor-pointer ${
-													selectedJuaraTingkat === 'IX'
-														? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
-														: 'bg-white hover:bg-gray-100'
-												}`}>
-												Tingkat IX
-											</button>
+											{tingkatRomans.map((roman) => (
+												<button
+													key={roman}
+													onClick={() => setSelectedJuaraTingkat(roman)}
+													className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 border-black transition-all cursor-pointer ${
+														selectedJuaraTingkat === roman
+															? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
+															: 'bg-white hover:bg-gray-100'
+													}`}>
+													Tingkat {roman}
+												</button>
+											))}
 										</div>
 
 										<div className='relative min-w-[200px]'>

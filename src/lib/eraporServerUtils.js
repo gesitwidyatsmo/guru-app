@@ -1,5 +1,6 @@
 import { normStatus, parseJamPelajaran, calculateHariAlfa, evaluateDailyAttendance, isJumatOrLibur } from '@/lib/absensiUtils';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
+import { resolveSchoolJenjang } from '@/lib/jenjangUtils';
 import { fetchSiswaSafe, syncEkskulFromKuantitatif } from '@/utils/erapor';
 
 /**
@@ -743,4 +744,42 @@ export async function fetchScopedRaporTp(
 	}
 
 	return { data: rows, error: null, usedMissingIdUserFallback };
+}
+
+/**
+ * Mendeteksi jenjang sekolah ('SMP' | 'SMA') di server dari profil_sekolah, daftar kelas, dan mapel.
+ */
+export async function fetchSchoolJenjangFromDb(supabase, { rawProfil = null, kelasList = null, mapelList = null } = {}) {
+	try {
+		const queries = [];
+		if (!rawProfil) {
+			queries.push(
+				supabase.from('app_settings').select('value').eq('key', 'profil_sekolah').maybeSingle()
+			);
+		} else {
+			queries.push(Promise.resolve({ data: { value: rawProfil } }));
+		}
+
+		if (!kelasList) {
+			queries.push(supabase.from('kelas').select('nama_kelas').limit(50));
+		} else {
+			queries.push(Promise.resolve({ data: kelasList }));
+		}
+
+		const [profilRes, kelasRes] = await Promise.allSettled(queries);
+		const fetchedProfil =
+			profilRes.status === 'fulfilled' ? profilRes.value?.data?.value || null : rawProfil;
+		const fetchedKelas =
+			kelasRes.status === 'fulfilled' && Array.isArray(kelasRes.value?.data)
+				? kelasRes.value.data
+				: kelasList;
+
+		return resolveSchoolJenjang({
+			rawProfil: fetchedProfil,
+			kelasList: fetchedKelas,
+			mapelList,
+		});
+	} catch {
+		return resolveSchoolJenjang({ rawProfil, kelasList, mapelList });
+	}
 }

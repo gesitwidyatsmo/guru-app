@@ -1,3 +1,5 @@
+import { ALL_VALID_TINGKAT_NUMS, parseTingkatNumber, SMA_TINGKAT_NUMS, SMP_TINGKAT_NUMS } from '@/lib/jenjangUtils';
+
 /**
  * Utility Helper untuk Konversi Nilai Ekstrakurikuler (Aswaja & Khot)
  * Digunakan untuk menyinkronkan nilai angka (0-100) dari guru mapel ke format Predikat & Keterangan Rapor.
@@ -230,19 +232,22 @@ export const convertMapelScoreToEkskul = (mapelIdOrName, scoreAngka, manualDeskr
 };
 
 // 6. Target Jenjang / Tingkat Kelas Resmi untuk Setiap Ekstrakurikuler
-export const getEkskulTargetTingkat = (mapelIdOrName = '') => {
+export const getEkskulTargetTingkat = (mapelIdOrName = '', jenjang = null) => {
 	const str = String(mapelIdOrName || '').toUpperCase();
-	// Aswaja hanya wajib/diajarkan di kelas 9
+	if (jenjang === 'SMA') {
+		return [10, 11, 12];
+	}
+	// Aswaja hanya wajib/diajarkan di kelas 9 (SMP)
 	if (str === 'MP-ASW' || str.includes('ASWAJA') || str.includes('KE-NU-AN')) {
 		return [9];
 	}
-	// Khot, Pramuka, dan ekskul lainnya berlaku untuk seluruh tingkat (7, 8, 9)
+	// Khot, Pramuka, dan ekskul lainnya berlaku untuk seluruh tingkat SMP (7, 8, 9)
 	return [7, 8, 9];
 };
 
 // 7. Periksa Apakah Suatu Ekstrakurikuler Berlaku untuk Tingkat Kelas Tertentu
 export const isEkskulApplicableForTingkat = (mapelIdOrName = '', tingkat, customTingkat = null) => {
-	const numTingkat = parseInt(tingkat, 10);
+	const numTingkat = parseTingkatNumber(tingkat) ?? parseInt(tingkat, 10);
 	if (isNaN(numTingkat)) return true;
 
 	const obj = typeof mapelIdOrName === 'object' && mapelIdOrName !== null ? mapelIdOrName : null;
@@ -255,34 +260,50 @@ export const isEkskulApplicableForTingkat = (mapelIdOrName = '', tingkat, custom
 		}
 		if (Array.isArray(activeCustomTingkat)) {
 			if (activeCustomTingkat.includes('all') || activeCustomTingkat.includes('semua')) return true;
-			return activeCustomTingkat.map(Number).includes(numTingkat);
+			return activeCustomTingkat.map((x) => parseTingkatNumber(x) ?? Number(x)).includes(numTingkat);
 		}
-		const singleNum = parseInt(activeCustomTingkat, 10);
+		const singleNum = parseTingkatNumber(activeCustomTingkat) ?? parseInt(activeCustomTingkat, 10);
 		if (!isNaN(singleNum)) return singleNum === numTingkat;
 	}
 
-	// 2. Gunakan aturan target tingkat resmi
+	// 2. Gunakan aturan target tingkat resmi (untuk kelas 10..12 SMA default semua tingkat SMA jika tidak diset khusus)
+	if (numTingkat >= 10 && numTingkat <= 12) {
+		return true;
+	}
 	const allowed = getEkskulTargetTingkat(obj ? obj.id || obj.mapel : mapelIdOrName);
 	return allowed.includes(numTingkat);
 };
 
-// 8. Normalisasi Array Tingkat Kelas ([7, 8, 9]) untuk Fleksibilitas Multi-Select Checkbox
-export const normalizeTingkatArray = (tingkatVal, mapelName = '') => {
+// 8. Normalisasi Array Tingkat Kelas ([7, 8, 9] untuk SMP atau [10, 11, 12] untuk SMA)
+export const normalizeTingkatArray = (tingkatVal, mapelName = '', jenjang = null) => {
+	const defaultAll = jenjang === 'SMA' ? SMA_TINGKAT_NUMS : SMP_TINGKAT_NUMS;
+	const allowedPool =
+		jenjang === 'SMA'
+			? SMA_TINGKAT_NUMS
+			: jenjang === 'SMP'
+			? SMP_TINGKAT_NUMS
+			: ALL_VALID_TINGKAT_NUMS;
+
 	if (Array.isArray(tingkatVal)) {
 		const nums = tingkatVal
-			.map((x) => (x === 'all' || x === 'semua' ? [7, 8, 9] : parseInt(x, 10)))
+			.map((x) => {
+				if (x === 'all' || x === 'semua') return defaultAll;
+				return parseTingkatNumber(x);
+			})
 			.flat()
-			.filter((n) => [7, 8, 9].includes(n));
+			.filter((n) => allowedPool.includes(n));
 		if (nums.length > 0) return [...new Set(nums)].sort((a, b) => a - b);
 	}
 	if (typeof tingkatVal === 'string') {
-		if (tingkatVal === 'semua' || tingkatVal === 'all') return [7, 8, 9];
-		const num = parseInt(tingkatVal, 10);
-		if ([7, 8, 9].includes(num)) return [num];
+		const trimmed = tingkatVal.trim().toLowerCase();
+		if (trimmed === 'semua' || trimmed === 'all') return [...defaultAll];
+		const num = parseTingkatNumber(tingkatVal);
+		if (num !== null && allowedPool.includes(num)) return [num];
 	}
-	if (typeof tingkatVal === 'number' && [7, 8, 9].includes(tingkatVal)) {
+	if (typeof tingkatVal === 'number' && allowedPool.includes(tingkatVal)) {
 		return [tingkatVal];
 	}
+	if (jenjang === 'SMA') return [10, 11, 12];
 	const s = String(mapelName || '').toLowerCase();
 	if (s.includes('aswaja')) return [9];
 	return [7, 8, 9];

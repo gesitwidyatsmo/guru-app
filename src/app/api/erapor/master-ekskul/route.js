@@ -3,7 +3,7 @@ import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { isEkskulMapel, isEkskulApplicableForTingkat, normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess } from '@/lib/eraporAuth';
-import { isMissingColumnError, isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils';
+import { fetchSchoolJenjangFromDb, isMissingColumnError, isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils';
 
 const DEFAULT_EKSKUL = [
 	{ id: 1, nama_ekskul: 'Praja Muda Karana (Pramuka)', kategori: 'Wajib', deskripsi_standar: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan.', urutan: 1, is_aktif: true, tingkat: [7, 8, 9] },
@@ -64,15 +64,18 @@ export async function GET(request) {
 			rawList = appList;
 		}
 
+		const schoolJenjang = await fetchSchoolJenjangFromDb(supabase);
+		const defaultTingkat = schoolJenjang === 'SMA' ? [10, 11, 12] : [7, 8, 9];
+
 		if (!rawList) {
-			rawList = DEFAULT_EKSKUL;
+			rawList = DEFAULT_EKSKUL.map((item) => ({ ...item, tingkat: defaultTingkat }));
 		}
 
 		const normalized = (rawList || [])
 			.filter((e) => !isEkskulMapel(e.nama_ekskul))
 			.map((e) => ({
 				...e,
-				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
+				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul, schoolJenjang),
 			}));
 
 		if (tingkatParam) {
@@ -96,6 +99,7 @@ export async function POST(request) {
 		const authError = requireERaporWriteAccess(auth, EDIT_PRIVILEGED_ROLES);
 		if (authError) return authError;
 
+		const schoolJenjang = await fetchSchoolJenjangFromDb(supabase);
 		const body = await request.json();
 		const rawList = Array.isArray(body) ? body : body.list || [];
 		const list = rawList
@@ -107,7 +111,7 @@ export async function POST(request) {
 				deskripsi_standar: e.deskripsi_standar || '',
 				urutan: e.urutan || idx + 1,
 				is_aktif: e.is_aktif ?? true,
-				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul),
+				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul, schoolJenjang),
 			}));
 
 		const tingkatByName = new Map();
@@ -179,7 +183,8 @@ export async function POST(request) {
 					...row,
 					tingkat: normalizeTingkatArray(
 						row.tingkat ?? tingkatByName.get(String(row.nama_ekskul || '').toLowerCase()),
-						row.nama_ekskul
+						row.nama_ekskul,
+						schoolJenjang
 					),
 				}));
 			}

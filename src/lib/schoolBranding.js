@@ -1,9 +1,9 @@
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
-// In-memory cache agar response SSR sub-millisecond (0ms DB roundtrip)
+// In-memory cache agar response SSR sub-millisecond namun tetap cepat menyegarkan perubahan DB
 let cachedBranding = null;
 let lastFetchTime = 0;
-const CACHE_TTL = 10 * 60 * 1000; // 10 menit
+const CACHE_TTL = 60 * 1000; // 1 menit
 
 /**
  * Mengambil logo dan nama sekolah langsung di Server (SSR)

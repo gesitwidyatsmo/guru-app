@@ -11,6 +11,7 @@ import {
 	drawKopSuratPDF,
 	KopSuratHtmlPreview,
 } from '@/lib/pdfKopSurat';
+import { normalizeJenjang } from '@/lib/jenjangUtils';
 import { RaporCoverAndSchoolPreview } from '@/components/erapor/RaporLivePreviewCards';
 
 /**
@@ -48,7 +49,17 @@ export default function SchoolProfileSettingsPanel({
 				if (res.ok) {
 					const data = await res.json();
 					if (data?.value && typeof data.value === 'object') {
-						const merged = { ...DEFAULT_PROFIL_SEKOLAH, ...data.value };
+						const nameJenjang = normalizeJenjang(data.value.nama_sekolah);
+						const explicitJenjang = normalizeJenjang(data.value.jenjang);
+						const inferredJenjang =
+							nameJenjang === 'SMA' && (!explicitJenjang || explicitJenjang === 'SMP')
+								? 'SMA'
+								: explicitJenjang || nameJenjang;
+						const merged = {
+							...DEFAULT_PROFIL_SEKOLAH,
+							...data.value,
+							jenjang: inferredJenjang || DEFAULT_PROFIL_SEKOLAH.jenjang,
+						};
 						setProfil(merged);
 						setInitialProfil(merged);
 					}
@@ -364,7 +375,27 @@ export default function SchoolProfileSettingsPanel({
 									</p>
 								</div>
 
-								<div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+								<div className='grid grid-cols-1 sm:grid-cols-3 gap-4'>
+									<div>
+										<label className='block text-xs font-black uppercase text-black mb-1'>
+											Jenjang Satuan Pendidikan
+										</label>
+										<select
+											disabled={isReadOnly}
+											value={profil.jenjang || 'SMP'}
+											onChange={(e) => setProfil({ ...profil, jenjang: e.target.value })}
+											className='neo-input !py-2 text-xs font-black bg-white cursor-pointer'>
+											<option value='SMP'>SMP (Kelas VII–IX)</option>
+											<option value='MTs'>MTs (Kelas VII–IX)</option>
+											<option value='SMA'>SMA (Kelas X–XII)</option>
+											<option value='MA'>MA (Kelas X–XII)</option>
+											<option value='SMK'>SMK (Kelas X–XII)</option>
+										</select>
+										<p className='text-[10px] text-gray-500 mt-1 font-medium'>
+											Menentukan tingkat kelas &amp; KKTP (7–9 / 10–12)
+										</p>
+									</div>
+
 									<div>
 										<label className='block text-xs font-black uppercase text-black mb-1'>
 											NPSN

@@ -6,6 +6,7 @@ import KbmBlocker from './components/KbmBlocker';
 import PwaInstallPrompt from './components/PwaInstallPrompt';
 import { AcademicProvider } from '@/context/AcademicContext';
 import { getSchoolBranding } from '@/lib/schoolBranding';
+import { resolveSchoolBrandingDisplay } from '@/lib/jenjangUtils';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
 	variable: '--font-plus-jakarta-sans',
@@ -19,16 +20,34 @@ const geistMono = Geist_Mono({
 
 export async function generateMetadata() {
 	const branding = await getSchoolBranding();
-	const hasSetting = !!(branding?.logo || branding?.nama);
-	const appTitle = hasSetting ? 'SMP IT TBI 4' : 'Guru App';
+	const { fullName, shortName, description } = resolveSchoolBrandingDisplay(branding);
 
 	return {
 		title: {
-			default: appTitle,
-			template: `%s | ${appTitle}`,
+			default: fullName,
+			template: `%s | ${shortName}`,
 		},
-		description: 'Aplikasi manajemen KBM dan Jurnal Mengajar untuk Guru',
+		description,
 		manifest: '/manifest.json',
+		openGraph: {
+			type: 'website',
+			locale: 'id_ID',
+			title: fullName,
+			siteName: fullName,
+			description,
+			images: [
+				{
+					url: '/api/app-icon',
+					alt: `Logo ${fullName}`,
+				},
+			],
+		},
+		twitter: {
+			card: 'summary',
+			title: fullName,
+			description,
+			images: ['/api/app-icon'],
+		},
 		icons: {
 			icon: [
 				{ url: '/api/app-icon', sizes: 'any' },
@@ -42,7 +61,7 @@ export async function generateMetadata() {
 		appleWebApp: {
 			capable: true,
 			statusBarStyle: 'black-translucent',
-			title: appTitle,
+			title: shortName,
 			startupImage: [
 				{ url: '/ios/1024.png', media: '(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)' },
 				{ url: '/ios/1024.png', media: '(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)' },
@@ -60,12 +79,25 @@ export const viewport = {
 	maximumScale: 1,
 };
 
-export default function RootLayout({ children }) {
+export default async function RootLayout({ children }) {
+	const branding = await getSchoolBranding();
+	const { fullName, shortName } = resolveSchoolBrandingDisplay(branding);
+	const websiteJsonLd = {
+		'@context': 'https://schema.org',
+		'@type': 'WebSite',
+		name: fullName,
+		alternateName: shortName !== fullName ? shortName : undefined,
+	};
+
 	return (
 		<html lang='id'>
 			<head>
 				<link rel='icon' href='/api/app-icon' sizes='any' />
 				<link rel='apple-touch-icon' href='/api/app-icon' />
+				<script
+					type='application/ld+json'
+					dangerouslySetInnerHTML={{ __html: JSON.stringify(websiteJsonLd) }}
+				/>
 			</head>
 			<body className={`${plusJakartaSans.variable} ${geistMono.variable} antialiased`}>
 				<AcademicProvider>

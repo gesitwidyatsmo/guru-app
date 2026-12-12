@@ -9,37 +9,35 @@ import {
 	getPredikatFromNilai,
 	getDefaultNarasiEkskul,
 } from '@/lib/eraporEkskulUtils';
+import {
+	DEFAULT_KKTP_BY_TINGKAT_ALL,
+	parseTingkatNumber,
+	tingkatNumberToRoman,
+} from '@/lib/jenjangUtils';
 
 /**
- * Ekstrak tingkat kelas dari nama rombel (misal: "VII.A" -> 7, "VIII.B" -> 8, "IX.C" -> 9)
+ * Ekstrak tingkat kelas dari nama rombel (SMP: "VII.A" -> 7..9, SMA: "X.A" / "10.A" -> 10..12)
  * @param {string} namaKelas
- * @returns {number} Tingkat 7, 8, atau 9
+ * @returns {number} Tingkat 7..12 (default 7)
  */
 export function extractTingkat(namaKelas = '') {
-	const clean = String(namaKelas || '').toUpperCase();
-	if (clean.includes('VII') && !clean.includes('VIII')) return 7;
-	if (clean.includes('VIII')) return 8;
-	if (clean.includes('IX')) return 9;
-	if (clean.includes('7')) return 7;
-	if (clean.includes('8')) return 8;
-	if (clean.includes('9')) return 9;
-	return 7;
+	return parseTingkatNumber(namaKelas) ?? 7;
 }
 
 export function extractTingkatRoman(namaKelas = '') {
-	const num = extractTingkat(namaKelas);
-	if (num === 8) return 'VIII';
-	if (num === 9) return 'IX';
-	return 'VII';
+	return tingkatNumberToRoman(extractTingkat(namaKelas));
 }
 
-export const DEFAULT_KKTP_BY_TINGKAT = { VII: 70, VIII: 72, IX: 75 };
+export const DEFAULT_KKTP_BY_TINGKAT = DEFAULT_KKTP_BY_TINGKAT_ALL;
 
 /**
  * Mengambil nilai KKM / KKTP resmi dari kurikulum_kktp berdasarkan mapel, jenjang, dan periode.
+ * Mendukung format romawi ('VII'..'XII') maupun angka ('7'..'12') di kolom tingkat_kelas.
  */
 export async function getKKTPForMapel(supabase, { mapelId, namaKelas, tahunAjaran, semester }) {
-	const tingkat = extractTingkatRoman(namaKelas);
+	const tingkatNum = extractTingkat(namaKelas);
+	const tingkat = tingkatNumberToRoman(tingkatNum);
+	const tingkatCandidates = [...new Set([tingkat, String(tingkatNum)])];
 	const fallbackKkm = DEFAULT_KKTP_BY_TINGKAT[tingkat] || 75;
 	if (!mapelId || !namaKelas) {
 		return { kkm: fallbackKkm, kkmSource: 'Standar Sekolah', tingkat };
@@ -50,7 +48,7 @@ export async function getKKTPForMapel(supabase, { mapelId, namaKelas, tahunAjara
 			.from('kurikulum_kktp')
 			.select('nilai_kktp')
 			.eq('mapel_id', mapelId)
-			.eq('tingkat_kelas', tingkat)
+			.in('tingkat_kelas', tingkatCandidates)
 			.eq('tahun_ajar_id', tahunAjaran)
 			.eq('semester', parseInt(semester, 10))
 			.limit(1);
@@ -65,7 +63,7 @@ export async function getKKTPForMapel(supabase, { mapelId, namaKelas, tahunAjara
 		.from('kurikulum_kktp')
 		.select('nilai_kktp')
 		.eq('mapel_id', mapelId)
-		.eq('tingkat_kelas', tingkat)
+		.in('tingkat_kelas', tingkatCandidates)
 		.order('updated_at', { ascending: false })
 		.limit(1);
 

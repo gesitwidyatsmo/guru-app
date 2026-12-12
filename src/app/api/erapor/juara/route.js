@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { fetchSiswaSafe } from '@/utils/erapor';
+import { parseTingkatNumber, tingkatNumberToRoman } from '@/lib/jenjangUtils';
 import { isEkskulMapel } from '@/lib/eraporEkskulUtils';
 import { buildCategorizedAssignments, calculateStudentGradesList, isNonAcademicTask } from '@/lib/penilaianUtils';
 import { getERaporAuth, getWaliClassesForUser, PRIVILEGED_ROLES, requireERaporRole } from '@/lib/eraporAuth';
@@ -14,10 +15,15 @@ import {
 } from '@/lib/eraporServerUtils';
 
 function detectTingkat(namaKelas = '') {
+	const num = parseTingkatNumber(namaKelas);
+	if (num) return tingkatNumberToRoman(num);
 	const raw = String(namaKelas || '').toUpperCase();
-	if (raw.includes('IX') || raw.includes('9') || raw.includes('SEMBILAN')) return 'IX';
-	if (raw.includes('VIII') || raw.includes('8') || raw.includes('DELAPAN')) return 'VIII';
-	if (raw.includes('VII') || raw.includes('7') || raw.includes('TUJUH')) return 'VII';
+	if (raw.includes('SEMBILAN')) return 'IX';
+	if (raw.includes('DELAPAN')) return 'VIII';
+	if (raw.includes('TUJUH')) return 'VII';
+	if (raw.includes('DUA BELAS')) return 'XII';
+	if (raw.includes('SEBELAS')) return 'XI';
+	if (raw.includes('SEPULUH')) return 'X';
 	return 'Lainnya';
 }
 
@@ -400,6 +406,9 @@ export async function GET(request) {
 		const juaraUmumTingkat7 = hitungJuaraTingkat('VII');
 		const juaraUmumTingkat8 = hitungJuaraTingkat('VIII');
 		const juaraUmumTingkat9 = hitungJuaraTingkat('IX');
+		const juaraUmumTingkat10 = hitungJuaraTingkat('X');
+		const juaraUmumTingkat11 = hitungJuaraTingkat('XI');
+		const juaraUmumTingkat12 = hitungJuaraTingkat('XII');
 
 		const allValidRaw = studentScores.filter((s) => s.rata_rata > 0);
 		const completeSchoolStudents = allValidRaw.filter((s) => s.is_nilai_lengkap);
@@ -427,6 +436,9 @@ export async function GET(request) {
 				tingkat_7: juaraUmumTingkat7,
 				tingkat_8: juaraUmumTingkat8,
 				tingkat_9: juaraUmumTingkat9,
+				tingkat_10: juaraUmumTingkat10,
+				tingkat_11: juaraUmumTingkat11,
+				tingkat_12: juaraUmumTingkat12,
 				sekolah: juaraUmumSekolah,
 			},
 			stats: {

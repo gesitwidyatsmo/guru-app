@@ -39,17 +39,19 @@ export default function PwaInstallPrompt() {
   // 'android' | 'ios' | null — tipe prompt yang ditampilkan
   const [promptType, setPromptType] = useState(null);
   const [isDismissed, setIsDismissed] = useState(false);
-  const [appName, setAppName] = useState('SMP IT TBI 4');
+  const [appName, setAppName] = useState('Guru App');
   const [appIcon, setAppIcon] = useState('/api/app-icon');
   const pathname = usePathname();
 
   useEffect(() => {
     // Sinkronkan nama dan logo sekolah dari cache lokal & database
     if (typeof window !== 'undefined') {
-      const storedLogo = localStorage.getItem('school_logo');
-      const storedName = localStorage.getItem('school_name');
-      if (storedLogo) setAppIcon(storedLogo);
-      if (storedName) setAppName('SMP IT TBI 4');
+      Promise.resolve().then(() => {
+        const storedLogo = localStorage.getItem('school_logo');
+        const storedName = localStorage.getItem('school_name');
+        if (storedLogo) setAppIcon(storedLogo);
+        if (storedName) setAppName(storedName);
+      });
 
       fetch('/api/settings?key=profil_sekolah')
         .then((res) => (res.ok ? res.json() : null))
@@ -64,7 +66,7 @@ export default function PwaInstallPrompt() {
             setAppIcon('/logo gwa.png');
           }
           if (name) {
-            setAppName('SMP IT TBI 4');
+            setAppName(name);
             localStorage.setItem('school_name', name);
           } else {
             setAppName('Guru App');

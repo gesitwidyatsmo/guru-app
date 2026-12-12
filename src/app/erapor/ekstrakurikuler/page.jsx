@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import { extractTingkat } from '@/utils/erapor';
+import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import { useAcademic } from '@/context/AcademicContext';
 import { isEkskulMapel, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
@@ -418,14 +419,16 @@ export default function EkstrakurikulerPage() {
 							</span>
 
 							<span className='px-2.5 py-1 bg-yellow-100 text-yellow-950 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000]'>
-								Jenjang Kelas {currentTingkat} (Fase D)
+								Jenjang Kelas {currentTingkat} (Fase {getFaseForTingkat(currentTingkat)})
 							</span>
 
-							<span className='text-[11px] font-bold text-gray-600 hidden lg:inline'>
-								{currentTingkat === 9
-									? '• Ekskul Wajib Pesantren: Pramuka, Aswaja, Khot'
-									: '• Ekskul Wajib Pesantren: Pramuka & Khot (Aswaja khusus Kelas 9)'}
-							</span>
+							{currentTingkat <= 9 && (
+								<span className='text-[11px] font-bold text-gray-600 hidden lg:inline'>
+									{currentTingkat === 9
+										? '• Ekskul Wajib Pesantren: Pramuka, Aswaja, Khot'
+										: '• Ekskul Wajib Pesantren: Pramuka & Khot (Aswaja khusus Kelas 9)'}
+								</span>
+							)}
 						</div>
 
 						<div className='relative w-full sm:w-64'>
