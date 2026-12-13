@@ -42,6 +42,7 @@ import {
 	filterMatrixRowsForKelasSubset,
 } from '@/lib/eraporMatrixJpg';
 import { exportMatrixTableToPdf } from '@/lib/eraporMatrixPdf';
+import { formatStudentNameTitleCase } from '@/lib/eraporPrintUtils';
 
 function formatDateTimeShort(iso) {
 	if (!iso) return '-';
@@ -408,7 +409,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 				No: idx + 1,
 				Kelas: it.kelas_nama,
 				NIS: it.nis,
-				'Nama Siswa': it.siswa_nama,
+				'Nama Siswa': formatStudentNameTitleCase(it.siswa_nama),
 				'Mata Pelajaran': it.mapel_nama,
 				'Guru Pengampu': it.guru_nama,
 				'Nilai Akhir': it.nilai_akhir,
@@ -464,7 +465,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 			const row = {
 				No: idx + 1,
 				NIS: st.nis || '-',
-				'Nama Siswa': st.nama_lengkap,
+				'Nama Siswa': formatStudentNameTitleCase(st.nama_lengkap),
 			};
 			mapels.forEach((m) => {
 				const val = st.nilai?.[m.id];
@@ -1633,7 +1634,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 													<tr key={`${it.kelas_id}_${it.mapel_id}_${it.siswa_id}_${idx}`} className='hover:bg-rose-50/40'>
 														<td className='p-3 border-r border-gray-200 font-black'>{it.kelas_nama}</td>
 														<td className='p-3 border-r border-gray-200'>
-															<div className='font-bold text-black'>{it.siswa_nama}</div>
+															<div className='font-bold text-black'>{formatStudentNameTitleCase(it.siswa_nama)}</div>
 															<div className='text-[10px] text-gray-500'>NIS: {it.nis}</div>
 														</td>
 														<td className='p-3 border-r border-gray-200 font-bold'>{it.mapel_nama}</td>
@@ -1851,7 +1852,7 @@ export default function ERaporMonitoringDashboard({ mode = 'kepsek', cetakHref =
 													<tr key={st.siswa_id} className='hover:bg-indigo-50/40'>
 														<td className='p-2 border-r border-gray-200 text-center font-bold'>{idx + 1}</td>
 														<td className='p-2 sticky left-0 z-10 bg-white border-r-2 border-black'>
-															<div className='font-bold text-black'>{st.nama_lengkap}</div>
+															<div className='font-bold text-black'>{formatStudentNameTitleCase(st.nama_lengkap)}</div>
 															<div className='text-[10px] text-gray-500'>NIS: {st.nis || '-'}</div>
 														</td>
 														{(legerData.mapel_list || []).map((m) => {

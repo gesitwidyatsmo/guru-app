@@ -9,6 +9,7 @@ import {
 	fetchStudentsForKelasPeriod,
 } from '@/lib/eraporServerUtils';
 import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
+import { formatStudentNameTitleCase } from '@/lib/eraporPrintUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -157,7 +158,7 @@ export async function GET(request) {
 				siswa_id: s.id,
 				nis: s.nis,
 				nisn: s.nisn,
-				nama_lengkap: s.nama_lengkap,
+				nama_lengkap: formatStudentNameTitleCase(s.nama_lengkap),
 				jenis_kelamin: s.jenis_kelamin,
 				nilai: sGrades,
 				total: totalNilai,
