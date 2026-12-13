@@ -273,15 +273,18 @@ export default function JurnalPage() {
 
 	// Re-fetch jurnal & cek pergantian hari otomatis saat tab/PWA kembali aktif atau melewati tengah malam
 	useEffect(() => {
+		let lastFocusRefreshAt = Date.now();
 		const checkDateRolloverAndRefresh = () => {
 			const nowToday = getTodayDateString();
-			if (nowToday !== lastKnownTodayRef.current) {
+			const dateRolledOver = nowToday !== lastKnownTodayRef.current;
+			if (dateRolledOver) {
 				lastKnownTodayRef.current = nowToday;
 				if (!modalStateRef.current.isModalOpen && !modalStateRef.current.isEditing) {
 					setFormData((prev) => ({ ...prev, tanggal: nowToday }));
 				}
 			}
-			if (userId && userRole) {
+			if (userId && userRole && (dateRolledOver || Date.now() - lastFocusRefreshAt > 60000)) {
+				lastFocusRefreshAt = Date.now();
 				refreshJurnal(userId, userRole);
 			}
 		};

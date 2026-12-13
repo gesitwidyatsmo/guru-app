@@ -45,7 +45,7 @@ export default function SchoolProfileSettingsPanel({
 		const fetchProfil = async () => {
 			try {
 				setLoading(true);
-				const res = await fetch('/api/settings?key=profil_sekolah');
+				const res = await fetch('/api/settings?key=profil_sekolah&fresh=1', { cache: 'no-store' });
 				if (res.ok) {
 					const data = await res.json();
 					if (data?.value && typeof data.value === 'object') {

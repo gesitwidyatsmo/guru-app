@@ -87,9 +87,16 @@ function AdminSiswaContent() {
 	};
 
 	useEffect(() => {
+		let lastFocusLoadAt = Date.now();
 		loadData();
-		window.addEventListener('focus', loadData);
-		return () => window.removeEventListener('focus', loadData);
+		const handleFocus = () => {
+			if (Date.now() - lastFocusLoadAt > 60000) {
+				lastFocusLoadAt = Date.now();
+				loadData();
+			}
+		};
+		window.addEventListener('focus', handleFocus);
+		return () => window.removeEventListener('focus', handleFocus);
 	}, []);
 
 	// Update filter jika query param berubah

@@ -10,6 +10,48 @@ const PUBLIC_READABLE_SETTINGS_KEYS = new Set(['profil_sekolah', 'maintenance_mo
 const PRIVILEGED_SETTINGS_LIST_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Kurikulum', 'Bendahara']);
 const BISAROH_SETTINGS_READ_ROLES = new Set(['Admin', 'Superadmin', 'Kepala Sekolah', 'Bendahara']);
 
+// In-memory cache untuk key pengaturan yang sering dibaca agar hemat Egress Supabase
+const CACHEABLE_SETTINGS_TTL_MS = {
+	profil_sekolah: 5 * 60 * 1000, // 5 menit
+	geofence: 60 * 1000, // 1 menit
+	wa_admin_jurnal: 60 * 1000, // 1 menit
+};
+const settingsKeyCache = new Map();
+
+function getCachedSettingResponse(key) {
+	const ttl = CACHEABLE_SETTINGS_TTL_MS[key];
+	if (!ttl) return null;
+	const entry = settingsKeyCache.get(key);
+	if (!entry) return null;
+	if (Date.now() - entry.cachedAt >= ttl) {
+		settingsKeyCache.delete(key);
+		return null;
+	}
+	return entry.payload;
+}
+
+function setCachedSettingResponse(key, payload) {
+	if (!CACHEABLE_SETTINGS_TTL_MS[key]) return;
+	settingsKeyCache.set(key, { payload, cachedAt: Date.now() });
+}
+
+function invalidateSettingCache(key) {
+	if (key) settingsKeyCache.delete(key);
+}
+
+function buildSettingHeaders(key, bypassCache = false) {
+	if (bypassCache) {
+		return { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
+	}
+	if (key === 'profil_sekolah') {
+		return { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' };
+	}
+	if (key === 'geofence' || key === 'wa_admin_jurnal') {
+		return { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=300' };
+	}
+	return {};
+}
+
 async function syncProfilAlamatToRaporSettings(client, alamatBaru) {
 	const cleanAlamat = String(alamatBaru || '').trim();
 	try {
@@ -64,7 +106,7 @@ async function getActiveKepsekInfo() {
 	try {
 		const { data: kepsekUser } = await supabaseAdmin
 			.from('users')
-			.select('*')
+			.select('nama_lengkap, nip')
 			.eq('role', 'Kepala Sekolah')
 			.order('created_at', { ascending: false })
 			.limit(1)
@@ -87,6 +129,7 @@ export async function GET(req) {
 	try {
 		const { searchParams } = new URL(req.url);
 		const key = searchParams.get('key');
+		const bypassCache = searchParams.get('fresh') === '1';
 
 		// Hanya 'profil_sekolah' dan 'maintenance_mode' yang boleh dibaca tanpa sesi login
 		if (!key || !PUBLIC_READABLE_SETTINGS_KEYS.has(key)) {
@@ -99,6 +142,13 @@ export async function GET(req) {
 			}
 			if ((key === 'bisaroh_settings' || key === 'bisaroh_submissions') && !BISAROH_SETTINGS_READ_ROLES.has(auth.role)) {
 				return NextResponse.json({ error: 'Akses ditolak: Pengaturan bisaroh hanya untuk Bendahara/Pimpinan.' }, { status: 403 });
+			}
+		}
+
+		if (key && !bypassCache) {
+			const cachedPayload = getCachedSettingResponse(key);
+			if (cachedPayload) {
+				return NextResponse.json(cachedPayload, { headers: buildSettingHeaders(key, false) });
 			}
 		}
 
@@ -129,7 +179,9 @@ export async function GET(req) {
 			}
 
 			if (!data && key === 'geofence') {
-				return NextResponse.json({ key: 'geofence', value: DEFAULT_GEOFENCE, _seeded: false });
+				const payload = { key: 'geofence', value: DEFAULT_GEOFENCE, _seeded: false };
+				setCachedSettingResponse(key, payload);
+				return NextResponse.json(payload, { headers: buildSettingHeaders(key, bypassCache) });
 			}
 
 			if (key === 'profil_sekolah') {
@@ -142,10 +194,14 @@ export async function GET(req) {
 						nip_kepsek: kepsekInfo.nip_kepsek,
 					};
 				}
-				return NextResponse.json({ ...(data || { key: 'profil_sekolah' }), value: profileVal });
+				const payload = { ...(data || { key: 'profil_sekolah' }), value: profileVal };
+				setCachedSettingResponse(key, payload);
+				return NextResponse.json(payload, { headers: buildSettingHeaders(key, bypassCache) });
 			}
 
-			return NextResponse.json(data || { key, value: null });
+			const payload = data || { key, value: null };
+			setCachedSettingResponse(key, payload);
+			return NextResponse.json(payload, { headers: buildSettingHeaders(key, bypassCache) });
 		}
 
 		// Jika tanpa parameter key, ambil semua pengaturan
@@ -246,6 +302,8 @@ export async function PUT(req) {
 			}
 			throw error;
 		}
+
+		invalidateSettingCache(key);
 
 		if (key === 'profil_sekolah') {
 			clearSchoolBrandingCache();

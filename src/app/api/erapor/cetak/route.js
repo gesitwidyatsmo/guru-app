@@ -6,6 +6,7 @@ import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { resolveRaporCoverMinistry } from '@/lib/eraporPrintUtils';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import { fetchPeriodKbmAndJadwal, fetchStudentsForKelasPeriod } from '@/lib/eraporServerUtils';
+import { getCachedProfilSekolah } from '@/lib/schoolBranding';
 import {
 	getERaporAuth,
 	requireERaporRole,
@@ -100,14 +101,13 @@ export async function GET(request) {
 			tahunAjaran = activeTaRow?.nama || '2026/2027';
 		}
 
-		// 1. Ambil Profil Sekolah dari app_settings & rapor_pengaturan
-		const [settingRow, raporPengaturanRow, extraSettingsRow] = await Promise.all([
-			supabase.from('app_settings').select('value').eq('key', 'profil_sekolah').maybeSingle(),
+		// 1. Ambil Profil Sekolah (via server cache 5 menit) & pengaturan rapor
+		const [profil, raporPengaturanRow, extraSettingsRow] = await Promise.all([
+			getCachedProfilSekolah(supabase),
 			supabase.from('rapor_pengaturan').select('*').limit(1).maybeSingle(),
 			supabase.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle(),
 		]);
 
-		const profil = settingRow.data?.value || {};
 		const setRapor = raporPengaturanRow.data || {};
 		const extraSet = extraSettingsRow.data?.value || {};
 

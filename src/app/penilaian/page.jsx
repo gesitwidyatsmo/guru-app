@@ -219,9 +219,13 @@ export default function PenilaianPage() {
 				if (!cancelled) setLoadingTugas(false);
 			}
 		};
+		let lastFocusAt = Date.now();
 		fetchTugas();
 		const handleFocus = () => {
-			if (!Swal.isVisible()) fetchTugas();
+			if (!Swal.isVisible() && Date.now() - lastFocusAt > 60000) {
+				lastFocusAt = Date.now();
+				fetchTugas();
+			}
 		};
 		window.addEventListener('focus', handleFocus);
 		return () => {

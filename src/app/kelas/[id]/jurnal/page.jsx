@@ -166,15 +166,23 @@ export default function JurnalKelasPage() {
 	}, [classId]);
 
 	useEffect(() => {
+		let lastFocusRefreshAt = Date.now();
 		const handleFocusOrVisible = () => {
 			const nowToday = getTodayDateString();
-			if (nowToday !== lastKnownTodayRef.current) {
+			const dateRolledOver = nowToday !== lastKnownTodayRef.current;
+			if (dateRolledOver) {
 				lastKnownTodayRef.current = nowToday;
 				if (!modalStateRef.current.isModalOpen && !modalStateRef.current.isEditing) {
 					setFormData((prev) => ({ ...prev, tanggal: nowToday }));
 				}
 			}
-			if (userId && userRole && (kelasInfo?.kelas || kelasInfo?.nama_kelas)) {
+			if (
+				userId &&
+				userRole &&
+				(kelasInfo?.kelas || kelasInfo?.nama_kelas) &&
+				(dateRolledOver || Date.now() - lastFocusRefreshAt > 60000)
+			) {
+				lastFocusRefreshAt = Date.now();
 				refreshJurnal(userId, userRole, kelasInfo.kelas || kelasInfo.nama_kelas);
 			}
 		};

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole } from '@/lib/eraporAuth';
+import { clearSchoolBrandingCache, getCachedProfilSekolah } from '@/lib/schoolBranding';
 import {
 	makeTitimangsaKey,
 	matchesExpectedTitimangsaYear,
@@ -72,15 +73,14 @@ export async function GET(request) {
 		const queryTahunAjaran = searchParams.get('tahun_ajaran') || '';
 		const querySemester = searchParams.get('semester') ? parseInt(searchParams.get('semester'), 10) : null;
 
-		const [resRapor, resProfil, resSetting, resTahunAjar] = await Promise.all([
+		const [resRapor, profil, resSetting, resTahunAjar] = await Promise.all([
 			supabase.from('rapor_pengaturan').select('*').limit(1).maybeSingle(),
-			supabase.from('app_settings').select('value').eq('key', 'profil_sekolah').maybeSingle(),
+			getCachedProfilSekolah(supabase),
 			supabase.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle(),
 			supabase.from('tahun_ajar').select('id, nama, semester, is_aktif, tanggal_selesai').order('nama', { ascending: false }),
 		]);
 
 		const setRapor = resRapor?.data || {};
-		const profil = resProfil?.data?.value || {};
 		const extra = resSetting?.data?.value || {};
 		const periodeMap = extra?.periode_map && typeof extra.periode_map === 'object' ? extra.periode_map : {};
 		const periodeList = sortTitimangsaList(periodeMap);
@@ -310,6 +310,7 @@ export async function POST(request) {
 								updated_at: new Date().toISOString(),
 							})
 							.eq('key', 'profil_sekolah');
+						clearSchoolBrandingCache();
 					}
 				} catch (profErr) {
 					console.warn('Sync profil_sekolah warning:', profErr.message);
@@ -408,6 +409,7 @@ export async function POST(request) {
 						updated_at: new Date().toISOString(),
 					})
 					.eq('key', 'profil_sekolah');
+				clearSchoolBrandingCache();
 			}
 		} catch (profErr) {
 			console.warn('Sync profil_sekolah warning:', profErr.message);

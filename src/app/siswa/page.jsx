@@ -231,7 +231,7 @@ export default function Page() {
 			const [resSiswa, resKelas, resPoin] = await Promise.all([
 				fetch('/api/siswa', { cache: 'no-store' }).then((res) => res.json()),
 				fetch('/api/kelas?all=false', { cache: 'no-store' }).then((res) => res.json()),
-				supabase.from('poin').select('*'),
+				supabase.from('poin').select('siswa_id, tipe, poin'),
 			]);
 
 			const dataSiswa = resSiswa || [];
@@ -263,9 +263,16 @@ export default function Page() {
 	}, []);
 
 	useEffect(() => {
+		let lastFocusRefreshAt = Date.now();
 		fetchData();
-		window.addEventListener('focus', fetchData);
-		return () => window.removeEventListener('focus', fetchData);
+		const handleFocus = () => {
+			if (Date.now() - lastFocusRefreshAt > 60000) {
+				lastFocusRefreshAt = Date.now();
+				fetchData();
+			}
+		};
+		window.addEventListener('focus', handleFocus);
+		return () => window.removeEventListener('focus', handleFocus);
 	}, [fetchData]);
 
 	const filteredSiswa = useMemo(() => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Loader from '../components/loading';
 import Swal from 'sweetalert2';
@@ -10,12 +10,17 @@ import { createClient } from '@/utils/supabase/client';
 export default function TugasDashboard() {
 	const [tasks, setTasks] = useState([]);
 	const [loading, setLoading] = useState(true);
+	const lastFetchAtRef = useRef(0);
 
 	const fetchTasks = async () => {
 		try {
+			lastFetchAtRef.current = Date.now();
 			const supabase = createClient();
-			// We can fetch tasks ordered by created_at desc
-			const { data: tasksData, error } = await supabase.from('tugas_online').select('*').order('created_at', { ascending: false });
+			// Hanya ambil kolom metadata kartu tugas (hindari menarik payload JSON 'soal' yang besar)
+			const { data: tasksData, error } = await supabase
+				.from('tugas_online')
+				.select('id, pin, judul, mapel, materi, tipe_soal, created_at')
+				.order('created_at', { ascending: false });
 			if (error) throw error;
 			
 			if (tasksData) {
@@ -26,11 +31,7 @@ export default function TugasDashboard() {
 					mapel: task.mapel,
 					materi: task.materi,
 					tipe_soal: task.tipe_soal,
-					soal: typeof task.soal === 'string' ? task.soal : JSON.stringify(task.soal),
-					kategori: task.kategori,
-					type: task.type,
 					createdAt: task.created_at,
-					createdBy: task.created_by,
 				}));
 				setTasks(formattedTasks);
 			}
@@ -43,8 +44,13 @@ export default function TugasDashboard() {
 
 	useEffect(() => {
 		fetchTasks();
-		window.addEventListener("focus", fetchTasks);
-		return () => window.removeEventListener("focus", fetchTasks);
+		const handleFocus = () => {
+			if (Date.now() - lastFetchAtRef.current > 60000) {
+				fetchTasks();
+			}
+		};
+		window.addEventListener("focus", handleFocus);
+		return () => window.removeEventListener("focus", handleFocus);
 	}, []);
 
 	const handleDelete = async (id) => {

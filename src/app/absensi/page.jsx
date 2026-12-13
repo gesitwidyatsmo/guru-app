@@ -248,16 +248,21 @@ export default function AbsensiMapelPage() {
 	}, [selectedKelas, selectedMapel, tanggal, buildPeriodeQuery]);
 
 	useEffect(() => {
+		let lastFocusRefreshAt = Date.now();
 		fetchSesiHariIni();
 		const handleFocusOrVisible = () => {
 			const nowToday = getTodayDateString();
-			if (nowToday !== lastAutoDateRef.current) {
+			const dateRolledOver = nowToday !== lastAutoDateRef.current;
+			if (dateRolledOver) {
 				if (tanggalRef.current === lastAutoDateRef.current) {
 					setTanggal(nowToday);
 				}
 				lastAutoDateRef.current = nowToday;
 			}
-			fetchSesiHariIni();
+			if (dateRolledOver || Date.now() - lastFocusRefreshAt > 60000) {
+				lastFocusRefreshAt = Date.now();
+				fetchSesiHariIni();
+			}
 		};
 		const handleVisibility = () => {
 			if (document.visibilityState === 'visible') handleFocusOrVisible();
@@ -300,9 +305,16 @@ export default function AbsensiMapelPage() {
 	}, [selectedKelas, tanggal]);
 
 	useEffect(() => {
+		let lastSuratFocusAt = Date.now();
 		fetchSuratKeamanan();
-		window.addEventListener('focus', fetchSuratKeamanan);
-		return () => window.removeEventListener('focus', fetchSuratKeamanan);
+		const handleFocus = () => {
+			if (Date.now() - lastSuratFocusAt > 60000) {
+				lastSuratFocusAt = Date.now();
+				fetchSuratKeamanan();
+			}
+		};
+		window.addEventListener('focus', handleFocus);
+		return () => window.removeEventListener('focus', handleFocus);
 	}, [fetchSuratKeamanan]);
 
 	// Helper: Cek apakah surat keamanan berlaku untuk jam KBM tertentu
