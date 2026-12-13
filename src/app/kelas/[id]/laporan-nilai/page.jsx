@@ -95,7 +95,9 @@ export default function LaporanPage() {
 				const userId = user.id;
 
 				const isPrivileged = role === 'Admin' || role === 'Kepala Sekolah' || role === 'Kurikulum' || role === 'Kesiswaan';
-				const isHomeroom = (k.id_wali_kelas && k.id_wali_kelas === userId) || (k.wali_kelas && k.wali_kelas === user.nama_lengkap);
+				const isHomeroom = k.id_wali_kelas
+					? k.id_wali_kelas === userId
+					: Boolean(k.wali_kelas && k.wali_kelas === user.nama_lengkap);
 
 				setIsWaliKelas(Boolean(isHomeroom));
 

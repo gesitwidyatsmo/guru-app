@@ -28,10 +28,12 @@ jest.mock('@/lib/sessionToken', () => ({
 }));
 
 import {
+	getWaliClassesForUser,
 	matchesWaliNameStrict,
 	requireERaporRole,
 	requireERaporWriteAccess,
 	requireSiswaClassWriteAccess,
+	resolveWaliKelasName,
 	verifyTeacherMapelKelasAccess,
 	verifyWaliKelasAccess,
 	verifyWaliKelasByNameAccess,
@@ -222,6 +224,114 @@ describe('eraporAuth helpers', () => {
 
 			const waliDenied = await requireSiswaClassWriteAccess(supa, { userId: 'u-lain', role: 'Guru' }, 'VII A');
 			expect(waliDenied.status).toBe(403);
+		});
+	});
+
+	describe('resolveWaliKelasName & getWaliClassesForUser', () => {
+		it('memprioritaskan users.nama_lengkap dibanding cache teks kelas.wali_kelas yang basi', () => {
+			expect(
+				resolveWaliKelasName({
+					id: 'KLS-1',
+					id_wali_kelas: 'u-baru',
+					wali_kelas: 'Guru Lama',
+					users: { nama_lengkap: 'Guru Baru' },
+				})
+			).toBe('Guru Baru');
+		});
+
+		it('mengabaikan relasi wali_kelas / teks nama yang basi ketika kelas.id_wali_kelas sudah pindah ke guru lain', async () => {
+			const makeChain = (rows) => {
+				const chain = {
+					select: jest.fn(() => chain),
+					eq: jest.fn(() => chain),
+					ilike: jest.fn(() => chain),
+					maybeSingle: jest.fn(async () => ({ data: rows })),
+					then: (resolve, reject) => Promise.resolve({ data: rows }).then(resolve, reject),
+				};
+				return chain;
+			};
+
+			const supaOldTeacher = {
+				from: jest.fn((tbl) => {
+					if (tbl === 'wali_kelas') {
+						return makeChain([
+							{
+								id_kelas: 'KLS-1',
+								kelas: {
+									id: 'KLS-1',
+									nama_kelas: 'VII A',
+									id_wali_kelas: 'u-baru',
+									wali_kelas: 'Guru Lama',
+									users: { nama_lengkap: 'Guru Baru' },
+								},
+							},
+						]);
+					}
+					if (tbl === 'kelas') {
+						return {
+							select: jest.fn(() => ({
+								eq: jest.fn(async () => ({ data: [] })),
+								ilike: jest.fn(async () => ({
+									data: [
+										{
+											id: 'KLS-1',
+											nama_kelas: 'VII A',
+											id_wali_kelas: 'u-baru',
+											wali_kelas: 'Guru Lama',
+											users: { nama_lengkap: 'Guru Baru' },
+										},
+									],
+								})),
+							})),
+						};
+					}
+					return makeChain(null);
+				}),
+			};
+
+			const oldClasses = await getWaliClassesForUser(supaOldTeacher, {
+				userId: 'u-lama',
+				userName: 'Guru Lama',
+			});
+			expect(oldClasses).toEqual([]);
+
+			const supaNewTeacher = {
+				from: jest.fn((tbl) => {
+					if (tbl === 'wali_kelas') return makeChain([]);
+					if (tbl === 'kelas') {
+						return {
+							select: jest.fn(() => ({
+								eq: jest.fn(async () => ({
+									data: [
+										{
+											id: 'KLS-1',
+											nama_kelas: 'VII A',
+											id_wali_kelas: 'u-baru',
+											wali_kelas: 'Guru Lama',
+											users: { nama_lengkap: 'Guru Baru' },
+										},
+									],
+								})),
+								ilike: jest.fn(async () => ({ data: [] })),
+							})),
+						};
+					}
+					return makeChain(null);
+				}),
+			};
+
+			const newClasses = await getWaliClassesForUser(supaNewTeacher, {
+				userId: 'u-baru',
+				userName: 'Guru Baru',
+			});
+			expect(newClasses).toEqual([
+				{
+					id: 'KLS-1',
+					nama_kelas: 'VII A',
+					id_wali_kelas: 'u-baru',
+					wali_kelas: 'Guru Baru',
+				},
+			]);
 		});
 	});
 });

@@ -105,6 +105,17 @@ export function matchesWaliNameStrict(waliKelasField, userNamaLengkap) {
 	return tokens.some((t) => t === target);
 }
 
+export function resolveWaliKelasName(kls) {
+	if (!kls) return '';
+	const joinedName = Array.isArray(kls.users)
+		? kls.users[0]?.nama_lengkap
+		: kls.users?.nama_lengkap;
+	return String(joinedName || kls.wali_kelas || '').trim();
+}
+
+const KELAS_WITH_WALI_SELECT =
+	'id, nama_kelas, id_wali_kelas, wali_kelas, users!kelas_id_wali_kelas_fkey(nama_lengkap)';
+
 /**
  * Mengambil seluruh daftar rombel binaan Wali Kelas secara konsisten dari:
  * 1) kolom `kelas.id_wali_kelas`, 2) tabel relasi `wali_kelas`, dan 3) fallback nama ketat `kelas.wali_kelas`.
@@ -115,10 +126,10 @@ export async function getWaliClassesForUser(supabase, { userId, userName = '' } 
 	const db = supabaseAdmin || supabase;
 	const trimmedUserName = String(userName || '').trim();
 	const [{ data: directRows }, { data: relasiRows }, userRowRes, initialByNameRes] = await Promise.all([
-		db.from('kelas').select('id, nama_kelas, id_wali_kelas, wali_kelas').eq('id_wali_kelas', userId),
+		db.from('kelas').select(KELAS_WITH_WALI_SELECT).eq('id_wali_kelas', userId),
 		db
 			.from('wali_kelas')
-			.select('id_kelas, kelas:id_kelas(id, nama_kelas, id_wali_kelas, wali_kelas)')
+			.select(`id_kelas, kelas:id_kelas(${KELAS_WITH_WALI_SELECT})`)
 			.eq('user_id', userId)
 			.eq('is_active', true),
 		trimmedUserName
@@ -127,7 +138,7 @@ export async function getWaliClassesForUser(supabase, { userId, userName = '' } 
 		trimmedUserName
 			? db
 					.from('kelas')
-					.select('id, nama_kelas, id_wali_kelas, wali_kelas')
+					.select(KELAS_WITH_WALI_SELECT)
 					.ilike('wali_kelas', `%${trimmedUserName}%`)
 			: Promise.resolve({ data: null }),
 	]);
@@ -139,18 +150,31 @@ export async function getWaliClassesForUser(supabase, { userId, userName = '' } 
 		if (!trimmedUserName) {
 			const res = await db
 				.from('kelas')
-				.select('id, nama_kelas, id_wali_kelas, wali_kelas')
+				.select(KELAS_WITH_WALI_SELECT)
 				.ilike('wali_kelas', `%${resolvedName}%`);
 			byName = res?.data;
 		}
-		textRows = (byName || []).filter((r) => matchesWaliNameStrict(r.wali_kelas, resolvedName));
+		textRows = (byName || []).filter(
+			(r) =>
+				(!r.id_wali_kelas || r.id_wali_kelas === userId) &&
+				matchesWaliNameStrict(r.wali_kelas, resolvedName)
+		);
 	}
 
+	const validRelasiClasses = (relasiRows || [])
+		.map((r) => r.kelas)
+		.filter((kls) => Boolean(kls) && (!kls.id_wali_kelas || kls.id_wali_kelas === userId));
+
 	const merged = new Map();
-	[...(directRows || []), ...(relasiRows || []).map((r) => r.kelas).filter(Boolean), ...textRows].forEach((kls) => {
+	[...(directRows || []), ...validRelasiClasses, ...textRows].forEach((kls) => {
 		if (!kls?.id) return;
 		if (!merged.has(kls.id)) {
-			merged.set(kls.id, kls);
+			merged.set(kls.id, {
+				id: kls.id,
+				nama_kelas: kls.nama_kelas,
+				id_wali_kelas: kls.id_wali_kelas,
+				wali_kelas: resolveWaliKelasName(kls) || null,
+			});
 		}
 	});
 
@@ -185,8 +209,8 @@ export async function verifyWaliKelasAccess(
 	}
 	if (!kls) return false;
 
-	if (kls.id_wali_kelas && kls.id_wali_kelas === userId) {
-		return true;
+	if (kls.id_wali_kelas) {
+		return kls.id_wali_kelas === userId;
 	}
 
 	const { data: relasi } = await supabase

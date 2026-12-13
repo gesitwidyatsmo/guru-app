@@ -147,6 +147,77 @@ describe('CRUD fixes & silent 0-row / no-store guards', () => {
 		expect(resDelMissing.status).toBe(404);
 	});
 
+	test('PUT /api/kelas syncs kelas.wali_kelas text and wali_kelas relation table when id_wali_kelas changes', async () => {
+		mockGetERaporAuth.mockResolvedValue({ userId: 'USR-ADM', role: 'Admin', userName: 'Admin' });
+
+		let capturedUpdate = null;
+		let deletedOldWali = false;
+		let insertedWaliRow = null;
+
+		mockAdminFrom.mockImplementation((table) => {
+			if (table === 'users') {
+				return makeChain({ data: { id_user: 'USR-BARU', nama_lengkap: 'Ustadz Baru' }, error: null });
+			}
+			if (table === 'kelas') {
+				return {
+					update: jest.fn((payload) => {
+						capturedUpdate = payload;
+						return makeChain({ data: [{ id: 'KLS-1', ...payload }], error: null });
+					}),
+				};
+			}
+			if (table === 'tahun_ajar') {
+				return makeChain({ data: { id: 'TA-1' }, error: null });
+			}
+			if (table === 'wali_kelas') {
+				return {
+					delete: jest.fn(() => {
+						deletedOldWali = true;
+						return makeChain({ data: [], error: null });
+					}),
+					select: jest.fn(() => makeChain({ data: null, error: null })),
+					insert: jest.fn((rows) => {
+						insertedWaliRow = rows[0];
+						return makeChain({ data: rows, error: null });
+					}),
+				};
+			}
+			return makeChain({ data: null, error: null });
+		});
+
+		const resAssign = await putKelas(
+			makeReq('http://localhost/api/kelas', {
+				method: 'PUT',
+				body: { id: 'KLS-1', nama_kelas: 'VII A', id_wali_kelas: 'USR-BARU' },
+			})
+		);
+		expect(resAssign.status).toBe(200);
+		expect(capturedUpdate).toEqual({
+			nama_kelas: 'VII A',
+			id_wali_kelas: 'USR-BARU',
+			wali_kelas: 'Ustadz Baru',
+		});
+		expect(deletedOldWali).toBe(true);
+		expect(insertedWaliRow).toEqual({
+			user_id: 'USR-BARU',
+			id_kelas: 'KLS-1',
+			tahun_ajar_id: 'TA-1',
+			is_active: true,
+		});
+
+		const resClear = await putKelas(
+			makeReq('http://localhost/api/kelas', {
+				method: 'PUT',
+				body: { id: 'KLS-1', id_wali_kelas: null },
+			})
+		);
+		expect(resClear.status).toBe(200);
+		expect(capturedUpdate).toEqual({
+			id_wali_kelas: null,
+			wali_kelas: null,
+		});
+	});
+
 	test('/api/tahun-ajar/aktif allows Kurikulum, returns 404 before deactivating others when id missing, and verifies updated rows', async () => {
 		mockGetERaporAuth.mockResolvedValue({ userId: 'USR-KUR', role: 'Kurikulum', userName: 'Waka Kurikulum' });
 

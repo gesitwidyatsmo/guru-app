@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
+import { resolveWaliKelasName } from '@/lib/eraporAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,18 +12,19 @@ export async function GET(req) {
 		const filterStatus = searchParams.get('status');
 		const search = searchParams.get('search');
 
-		// 1. Ambil data kelas untuk memetakan nama wali kelas
+		// 1. Ambil data kelas untuk memetakan nama wali kelas (prioritas live join users via id_wali_kelas)
 		const { data: kelasListRaw } = await supabaseAdmin
 			.from('kelas')
-			.select('id, nama_kelas, wali_kelas')
+			.select('id, nama_kelas, id_wali_kelas, wali_kelas, users!kelas_id_wali_kelas_fkey(nama_lengkap)')
 			.order('nama_kelas', { ascending: true });
 
 		const waliKelasMap = {};
 		const kelasList = [];
 		(kelasListRaw || []).forEach((k) => {
 			if (k.nama_kelas) {
-				kelasList.push({ id: k.id, nama_kelas: k.nama_kelas, wali_kelas: k.wali_kelas || '' });
-				waliKelasMap[k.nama_kelas] = k.wali_kelas || 'Wali Kelas';
+				const liveWali = resolveWaliKelasName(k);
+				kelasList.push({ id: k.id, nama_kelas: k.nama_kelas, wali_kelas: liveWali });
+				waliKelasMap[k.nama_kelas] = liveWali || 'Wali Kelas';
 			}
 		});
 

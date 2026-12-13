@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { getTodayDateString } from '@/lib/dateUtils';
 import { normStatus, evaluateDailyAttendance, calculateHariAlfa, isJumatOrLibur } from '@/lib/absensiUtils';
-import { getERaporAuth, getWaliClassesForUser } from '@/lib/eraporAuth';
+import { getERaporAuth, getWaliClassesForUser, resolveWaliKelasName } from '@/lib/eraporAuth';
 import { fetchSiswaSafe } from '@/utils/erapor';
 
 export const dynamic = 'force-dynamic';
@@ -38,7 +38,7 @@ export async function GET(req) {
 			canPreviewRequestedClass
 				? supabaseAdmin
 						.from('kelas')
-						.select('id, nama_kelas, wali_kelas, id_wali_kelas')
+						.select('id, nama_kelas, wali_kelas, id_wali_kelas, users!kelas_id_wali_kelas_fkey(nama_lengkap)')
 						.eq('id', requestedKelasId)
 						.maybeSingle()
 				: getWaliClassesForUser(supabaseAdmin, { userId, userName }),
@@ -84,6 +84,11 @@ export async function GET(req) {
 		const totalPerempuan = siswaList.filter((s) => s.jenis_kelamin === 'Perempuan').length;
 		const siswaIds = siswaList.map((s) => s.id);
 
+		const resolvedWaliKelasName =
+			resolveWaliKelasName(targetKelas) ||
+			(targetKelas.id_wali_kelas === userId ? userName : '') ||
+			'Belum ditentukan';
+
 		// Mode ringan khusus halaman CRUD Biodata (tanpa beban query absensi/poin harian)
 		if (scope === 'biodata') {
 			return NextResponse.json(
@@ -93,7 +98,7 @@ export async function GET(req) {
 					kelas: {
 						id: targetKelas.id,
 						nama_kelas: targetKelas.nama_kelas,
-						wali_kelas: targetKelas.wali_kelas || userName,
+						wali_kelas: resolvedWaliKelasName,
 						id_wali_kelas: targetKelas.id_wali_kelas,
 					},
 					tahunAjar: activeTA || { nama: '2026/2027', semester: 1 },
@@ -377,7 +382,7 @@ export async function GET(req) {
 				kelas: {
 					id: targetKelas.id,
 					nama_kelas: targetKelas.nama_kelas,
-					wali_kelas: targetKelas.wali_kelas || userName,
+					wali_kelas: resolvedWaliKelasName,
 					id_wali_kelas: targetKelas.id_wali_kelas,
 				},
 				tahunAjar: activeTA || { nama: '2026/2027', semester: 1 },

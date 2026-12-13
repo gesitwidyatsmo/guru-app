@@ -116,7 +116,9 @@ export default function LaporanAbsensiMapelPage() {
 				const role = user.role;
 				const userId = user.id;
 				const isPrivileged = role === 'Admin' || role === 'Kepala Sekolah' || role === 'Kurikulum' || role === 'Kesiswaan';
-				const isHomeroom = (dataKelas.id_wali_kelas && dataKelas.id_wali_kelas === userId) || (dataKelas.wali_kelas && dataKelas.wali_kelas === user.nama_lengkap);
+				const isHomeroom = dataKelas.id_wali_kelas
+					? dataKelas.id_wali_kelas === userId
+					: Boolean(dataKelas.wali_kelas && dataKelas.wali_kelas === user.nama_lengkap);
 
 				setIsWaliKelas(Boolean(isHomeroom));
 

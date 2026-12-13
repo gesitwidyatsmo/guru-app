@@ -8,6 +8,94 @@ export const dynamic = 'force-dynamic';
 
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
+async function resolveWaliAssignment(db, { id_wali_kelas, wali_kelas }) {
+	if (id_wali_kelas !== undefined) {
+		const cleanId = id_wali_kelas ? String(id_wali_kelas).trim() : null;
+		if (!cleanId) {
+			return { hasChange: true, id_wali_kelas: null, wali_kelas: null };
+		}
+		const { data: waliUser } = await db
+			.from('users')
+			.select('id_user, nama_lengkap')
+			.eq('id_user', cleanId)
+			.maybeSingle();
+		return {
+			hasChange: true,
+			id_wali_kelas: cleanId,
+			wali_kelas: waliUser?.nama_lengkap || null,
+		};
+	}
+
+	if (wali_kelas !== undefined) {
+		const cleanName = String(wali_kelas || '').trim();
+		if (!cleanName || cleanName === 'Belum ditentukan') {
+			return { hasChange: false, id_wali_kelas: undefined, wali_kelas: undefined };
+		}
+		const { data: waliUser } = await db
+			.from('users')
+			.select('id_user, nama_lengkap')
+			.ilike('nama_lengkap', cleanName)
+			.maybeSingle();
+		if (waliUser?.id_user) {
+			return {
+				hasChange: true,
+				id_wali_kelas: waliUser.id_user,
+				wali_kelas: waliUser.nama_lengkap || cleanName,
+			};
+		}
+	}
+
+	return { hasChange: false, id_wali_kelas: undefined, wali_kelas: undefined };
+}
+
+async function syncWaliKelasTable(db, { kelasId, newWaliId }) {
+	try {
+		if (!kelasId) return;
+
+		// Hapus penugasan aktif lama untuk kelas ini agar tidak menabrak UNIQUE(user_id, tahun_ajar_id, is_active)
+		let deleteQuery = db
+			.from('wali_kelas')
+			.delete()
+			.eq('id_kelas', kelasId)
+			.eq('is_active', true);
+
+		if (newWaliId) {
+			deleteQuery = deleteQuery.neq('user_id', newWaliId);
+		}
+		await deleteQuery;
+
+		if (!newWaliId) return;
+
+		const { data: existingActive } = await db
+			.from('wali_kelas')
+			.select('id')
+			.eq('id_kelas', kelasId)
+			.eq('user_id', newWaliId)
+			.eq('is_active', true)
+			.maybeSingle();
+
+		if (existingActive) return;
+
+		const { data: activeTA } = await db
+			.from('tahun_ajar')
+			.select('id')
+			.eq('is_aktif', true)
+			.maybeSingle();
+
+		await db.from('wali_kelas').insert([
+			{
+				user_id: newWaliId,
+				id_kelas: kelasId,
+				tahun_ajar_id: activeTA?.id || null,
+				is_active: true,
+			},
+		]);
+	} catch (syncErr) {
+		// Jangan gagalkan simpan kelas jika tabel relasi wali_kelas belum tersedia atau ada constraint unik
+		console.warn('Warning sync tabel wali_kelas:', syncErr?.message || syncErr);
+	}
+}
+
 async function requireKelasManageAuth(request, actionLabel = 'mengelola kelas') {
 	const db = supabaseAdmin || (await createClient());
 	const auth = await getERaporAuth(request, db);
@@ -144,22 +232,32 @@ export async function POST(request) {
 		if (authErr) return authErr;
 
 		const body = await request.json();
-		const { nama_kelas, kelas, id_wali_kelas } = body;
+		const { nama_kelas, kelas, id_wali_kelas, wali_kelas } = body;
 		const resolvedNamaKelas = String(nama_kelas !== undefined ? nama_kelas : (kelas || '')).trim();
 
 		if (!resolvedNamaKelas) {
 			return NextResponse.json({ error: 'Nama kelas wajib diisi' }, { status: 400 });
 		}
 
+		const waliAssignment = await resolveWaliAssignment(db, { id_wali_kelas, wali_kelas });
+
 		const newKelas = {
 			id: `KLS-${generateId().toUpperCase()}`,
 			nama_kelas: resolvedNamaKelas,
-			id_wali_kelas: id_wali_kelas || null,
+			id_wali_kelas: waliAssignment.hasChange ? waliAssignment.id_wali_kelas : null,
+			wali_kelas: waliAssignment.hasChange ? waliAssignment.wali_kelas : null,
 			created_at: new Date().toISOString(),
 		};
 
 		const { data, error } = await db.from('kelas').insert([newKelas]).select();
 		if (error) throw error;
+
+		if (newKelas.id_wali_kelas) {
+			await syncWaliKelasTable(db, {
+				kelasId: data?.[0]?.id || newKelas.id,
+				newWaliId: newKelas.id_wali_kelas,
+			});
+		}
 
 		return NextResponse.json(data[0], { status: 201 });
 	} catch (error) {
@@ -186,18 +284,11 @@ export async function PUT(request) {
 		if (resolvedNamaKelas !== undefined && String(resolvedNamaKelas).trim() !== '') {
 			updateData.nama_kelas = String(resolvedNamaKelas).trim();
 		}
-		if (id_wali_kelas !== undefined) {
-			updateData.id_wali_kelas = id_wali_kelas || null;
-		} else if (wali_kelas && wali_kelas !== 'Belum ditentukan') {
-			// Dukungan kompatibilitas jika UI detail kelas mengirim nama wali kelas
-			const { data: waliUser } = await db
-				.from('users')
-				.select('id_user')
-				.ilike('nama_lengkap', String(wali_kelas).trim())
-				.maybeSingle();
-			if (waliUser?.id_user) {
-				updateData.id_wali_kelas = waliUser.id_user;
-			}
+
+		const waliAssignment = await resolveWaliAssignment(db, { id_wali_kelas, wali_kelas });
+		if (waliAssignment.hasChange) {
+			updateData.id_wali_kelas = waliAssignment.id_wali_kelas;
+			updateData.wali_kelas = waliAssignment.wali_kelas;
 		}
 
 		if (Object.keys(updateData).length === 0) {
@@ -214,6 +305,14 @@ export async function PUT(request) {
 		if (!data || data.length === 0) {
 			return NextResponse.json({ error: 'Data kelas tidak ditemukan atau gagal diperbarui.' }, { status: 404 });
 		}
+
+		if (waliAssignment.hasChange) {
+			await syncWaliKelasTable(db, {
+				kelasId: id,
+				newWaliId: waliAssignment.id_wali_kelas,
+			});
+		}
+
 		return NextResponse.json(data[0]);
 	} catch (error) {
 		console.error('Error in PUT /api/kelas:', error);

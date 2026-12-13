@@ -34,6 +34,11 @@ jest.mock('@/lib/eraporAuth', () => ({
 	getERaporAuth: (...args) => mockGetERaporAuth(...args),
 	getWaliClassesForUser: (...args) => mockGetWaliClassesForUser(...args),
 	requireSiswaClassWriteAccess: (...args) => mockRequireSiswaClassWriteAccess(...args),
+	resolveWaliKelasName: (kls) => {
+		if (!kls) return '';
+		const joinedName = Array.isArray(kls.users) ? kls.users[0]?.nama_lengkap : kls.users?.nama_lengkap;
+		return String(joinedName || kls.wali_kelas || '').trim();
+	},
 }));
 
 const mockFetchSiswaSafe = jest.fn();
@@ -143,5 +148,49 @@ describe('Wali Kelas Biodata API Routes', () => {
 		expect(res.status).toBe(500);
 		expect(body.success).toBeUndefined();
 		expect(body.error).toContain('tidak ada baris');
+	});
+
+	it('GET /api/wali-kelas/my-class?id_kelas=... uses live users.nama_lengkap instead of stale kelas.wali_kelas', async () => {
+		mockGetERaporAuth.mockResolvedValue({
+			userId: 'USR-ADMIN',
+			role: 'Admin',
+			userName: 'Administrator',
+		});
+		mockFrom.mockImplementation((table) => {
+			if (table === 'tahun_ajar') {
+				return {
+					select: jest.fn().mockReturnThis(),
+					eq: jest.fn().mockReturnThis(),
+					maybeSingle: jest.fn().mockResolvedValue({ data: { id: 'TA-1', nama: '2026/2027', semester: 1, is_aktif: true } }),
+				};
+			}
+			if (table === 'kelas') {
+				return {
+					select: jest.fn().mockReturnThis(),
+					eq: jest.fn().mockReturnThis(),
+					maybeSingle: jest.fn().mockResolvedValue({
+						data: {
+							id: 'KLS-VII-A',
+							nama_kelas: 'VII.A',
+							wali_kelas: 'Wali Kelas Lama',
+							id_wali_kelas: 'UID-BARU',
+							users: { nama_lengkap: 'Wali Kelas Baru' },
+						},
+					}),
+				};
+			}
+			throw new Error(`Unexpected table queried: ${table}`);
+		});
+		mockFetchSiswaSafe.mockResolvedValue({
+			data: [{ id: 'SIS-1', nama_lengkap: 'ABID', kelas: 'VII.A', jenis_kelamin: 'Laki-laki', status: 'Aktif' }],
+			error: null,
+		});
+
+		const res = await getMyClass({ url: 'http://localhost:3000/api/wali-kelas/my-class?id_kelas=KLS-VII-A&scope=biodata' });
+		const body = await res.json();
+
+		expect(res.status).toBe(200);
+		expect(body.kelas.id_wali_kelas).toBe('UID-BARU');
+		expect(body.kelas.wali_kelas).toBe('Wali Kelas Baru');
 	});
 });

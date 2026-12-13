@@ -59,7 +59,7 @@ export default function RiwayatAbsensiPage() {
 				const supabase = createClient();
 				const { data: dataKelas, error: errKelas } = await supabase
 					.from('kelas')
-					.select('nama_kelas, wali_kelas')
+					.select('nama_kelas, id_wali_kelas, wali_kelas, users!kelas_id_wali_kelas_fkey(nama_lengkap)')
 					.eq('id', id)
 					.single();
 
@@ -67,7 +67,13 @@ export default function RiwayatAbsensiPage() {
 
 				if (dataKelas) {
 					setNamaKelas(dataKelas.nama_kelas);
-					setWaliKelasName(dataKelas.wali_kelas || 'Wali Kelas');
+					const liveWali =
+						(Array.isArray(dataKelas.users)
+							? dataKelas.users[0]?.nama_lengkap
+							: dataKelas.users?.nama_lengkap) ||
+						dataKelas.wali_kelas ||
+						'Wali Kelas';
+					setWaliKelasName(liveWali);
 
 					const { data: dataSiswa, error: errSiswa } = await supabase
 						.from('siswa')
