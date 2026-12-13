@@ -393,4 +393,52 @@ describe('RaporPrintWorkspace', () => {
 			expect(screen.getByText('Bukan Wali Kelas')).toBeInTheDocument();
 		});
 	});
+
+	it('menjaga Cover tetap uppercase sementara Identitas Peserta Didik dan Header Nilai memakai Title Case', async () => {
+		global.fetch = jest.fn(async (url) => {
+			if (String(url).startsWith('/api/kelas')) {
+				return {
+					ok: true,
+					json: async () => [{ id: 'KLS-VII-A', nama_kelas: 'VII.A' }],
+				};
+			}
+			if (String(url).startsWith('/api/erapor/cetak')) {
+				return {
+					ok: true,
+					json: async () => ({
+						total_siswa: 1,
+						semester_label: '1 (Ganjil)',
+						sekolah: { nama_sekolah: 'SMP IT TEBUIRENG 4 AL-ISHLAH' },
+						students: [
+							{
+								siswa: { id: 'SIS-1', nama_lengkap: 'AHMAD FAUZAN BIN SALIM', nis: '1001', nisn: '001001', kelas: 'VII.A' },
+								kelas: { nama_kelas: 'VII.A', fase: 'D', wali_nama: 'Budi Wali', wali_nip: '-' },
+								mapel_scores: [
+									{ id: 'MP-1', nama_mapel: 'Matematika', nilai: 90, capaian: 'Baik' },
+								],
+								ekstrakurikuler: [],
+								ketidakhadiran: { sakit: 0, izin: 0, tanpa_keterangan: 0, catatan_wali_kelas: '' },
+							},
+						],
+					}),
+				};
+			}
+			throw new Error(`Unexpected fetch URL: ${url}`);
+		});
+
+		render(<RaporPrintWorkspace mode='kurikulum' />);
+
+		await waitFor(() => {
+			expect(screen.getByText('AHMAD FAUZAN BIN SALIM')).toBeInTheDocument();
+		});
+
+		const coverNameEl = screen.getByText('AHMAD FAUZAN BIN SALIM');
+		expect(coverNameEl).toHaveClass('uppercase');
+
+		const titleCaseEls = screen.getAllByText('Ahmad Fauzan bin Salim');
+		expect(titleCaseEls.length).toBeGreaterThanOrEqual(2);
+		titleCaseEls.forEach((el) => {
+			expect(el).not.toHaveClass('uppercase');
+		});
+	});
 });

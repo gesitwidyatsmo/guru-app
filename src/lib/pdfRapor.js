@@ -14,6 +14,7 @@ import {
 	formatBirthPlaceDate,
 	formatDateIndo,
 	formatGenderIndo,
+	formatStudentNameTitleCase,
 	formatStudentPhone,
 	formatStudentWali,
 	paginateRaporSubjects,
@@ -205,7 +206,7 @@ function drawStudentRunningHeader(doc, bundle, sekolah, { semesterLabel, tahunAj
 	const startY = 12;
 
 	const leftRows = [
-		{ label: 'Nama Peserta Didik', value: String(bundle?.siswa?.nama_lengkap || '-').toUpperCase(), labelBold: true, valueBold: true },
+		{ label: 'Nama Peserta Didik', value: formatStudentNameTitleCase(bundle?.siswa?.nama_lengkap), labelBold: true, valueBold: true },
 		{ label: 'NIS / NISN', value: `${bundle?.siswa?.nis || '-'} / ${bundle?.siswa?.nisn || '-'}`, labelBold: true },
 		{ label: 'Nama Sekolah', value: sekolah?.nama_sekolah || '-', labelBold: true },
 		{ label: 'Alamat Sekolah', value: sekolah?.alamat || '-', labelBold: true },
@@ -392,7 +393,7 @@ function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
 	setSafeCharSpace(doc, 0);
 
 	const rows = [
-		{ no: '1.', label: 'Nama Peserta Didik (Lengkap)', value: String(s.nama_lengkap || '-').toUpperCase(), indent: 7, valueBold: true },
+		{ no: '1.', label: 'Nama Peserta Didik (Lengkap)', value: formatStudentNameTitleCase(s.nama_lengkap), indent: 7, valueBold: true },
 		{ no: '2.', label: 'Nomor Induk / NISN', value: `${s.nis || '-'} / ${s.nisn || '-'}`, indent: 7 },
 		{ no: '3.', label: 'Tempat Tanggal Lahir', value: ttlDisplay, indent: 7 },
 		{ no: '4.', label: 'Jenis Kelamin', value: formatGenderIndo(s.jenis_kelamin), indent: 7 },

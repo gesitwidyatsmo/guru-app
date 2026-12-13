@@ -28,6 +28,7 @@ import {
 	formatBirthPlaceDate,
 	formatDateIndo,
 	formatGenderIndo,
+	formatStudentNameTitleCase,
 	formatStudentPhone,
 	formatStudentWali,
 	getTingkatKelas,
@@ -595,7 +596,7 @@ export default function RaporPrintWorkspace({
 								<td className='py-0.5 align-top font-bold' style={{ width: '24px' }}>1.</td>
 								<td className='py-0.5 align-top' style={{ width: '220px' }}>Nama Peserta Didik (Lengkap)</td>
 								<td className='py-0.5 text-center align-top' style={{ width: '15px' }}>:</td>
-								<td className='py-0.5 align-top font-bold uppercase'>{s.nama_lengkap}</td>
+								<td className='py-0.5 align-top font-bold'>{formatStudentNameTitleCase(s.nama_lengkap)}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>2.</td>
@@ -770,7 +771,7 @@ export default function RaporPrintWorkspace({
 								Nama Peserta Didik
 							</td>
 							<td className='py-0.5 text-center align-top' style={{ width: '14px' }}>:</td>
-							<td className='py-0.5 font-bold uppercase align-top'>{bundle.siswa.nama_lengkap}</td>
+							<td className='py-0.5 font-bold align-top'>{formatStudentNameTitleCase(bundle.siswa.nama_lengkap)}</td>
 						</tr>
 						<tr>
 							<td className='py-0.5 font-semibold align-top'>NIS / NISN</td>

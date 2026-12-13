@@ -7,6 +7,7 @@ import {
 	RAPOR_FIT_STEPS,
 	formatBirthPlaceDate,
 	formatGenderIndo,
+	formatStudentNameTitleCase,
 	formatStudentPhone,
 	formatStudentWali,
 	getDefaultSheetByKelas,
@@ -43,6 +44,16 @@ describe('eraporPrintUtils', () => {
 			expect(formatStudentWali({ wali_siswa: 'Ibu Siti', nama_wali: 'Bapak Ahmad' })).toBe('Bapak Ahmad');
 			expect(formatStudentWali({ wali_siswa: 'Ibu Siti', nama_wali: '' })).toBe('Ibu Siti');
 			expect(formatStudentWali({})).toBe('-');
+		});
+
+		it('memformat nama peserta didik ke Title Case EYD dan menjaga partikel bin/binti', () => {
+			expect(formatStudentNameTitleCase('AHMAD FAUZAN PRATAMA')).toBe('Ahmad Fauzan Pratama');
+			expect(formatStudentNameTitleCase('siti fatimah binti salim')).toBe('Siti Fatimah binti Salim');
+			expect(formatStudentNameTitleCase('AHMAD BIN ABDULLAH')).toBe('Ahmad bin Abdullah');
+			expect(formatStudentNameTitleCase("MA'RUF AL-FARISI")).toBe("Ma'ruf Al-Farisi");
+			expect(formatStudentNameTitleCase('M. RIZKY')).toBe('M. Rizky');
+			expect(formatStudentNameTitleCase('')).toBe('-');
+			expect(formatStudentNameTitleCase(null)).toBe('-');
 		});
 
 		it('mendeteksi tingkat kelas & default sheet dengan benar', () => {

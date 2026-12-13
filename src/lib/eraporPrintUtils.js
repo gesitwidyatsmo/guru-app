@@ -62,6 +62,35 @@ export const formatStudentWali = (siswa = {}) => {
 	return clean || '-';
 };
 
+const NAME_LOWERCASE_PARTICLES = new Set(['bin', 'binti']);
+
+/**
+ * Memformat nama peserta didik ke kaidah huruf kapital di awal setiap kata (Title Case / EYD)
+ * agar seragam di Identitas Rapor, Header Nilai, dan Leger Nilai meskipun data mentah DB
+ * tersimpan dengan huruf kapital semua atau campuran.
+ * @param {string} val
+ * @param {string} [fallback='-']
+ * @returns {string}
+ */
+export const formatStudentNameTitleCase = (val, fallback = '-') => {
+	const clean = String(val ?? '').trim().replace(/\s+/g, ' ');
+	if (!clean) return fallback;
+	if (clean === '-') return '-';
+	return clean
+		.split(' ')
+		.map((token, idx) => {
+			const lower = token.toLowerCase();
+			if (idx > 0 && NAME_LOWERCASE_PARTICLES.has(lower)) {
+				return lower;
+			}
+			return token
+				.split('-')
+				.map((seg) => seg.toLowerCase().replace(/[a-zA-Z\u00C0-\u024F]/, (ch) => ch.toUpperCase()))
+				.join('-');
+		})
+		.join(' ');
+};
+
 export const getTingkatKelas = (namaKelas = '') => {
 	return extractTingkat(String(namaKelas || ''));
 };

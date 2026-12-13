@@ -261,5 +261,21 @@ describe('pdfRapor helpers', () => {
 			expect(rectCall).toBeDefined();
 			expect(rectCall[1]).toBeLessThan(200);
 		});
+
+		it('menampilkan nama peserta didik KAPITAL SEMUA di Cover dan Title Case di Identitas serta Header Nilai', () => {
+			const doc = createMockJsPdfDoc();
+			renderRaporPdfDoc(doc, {
+				bundles: [makeStudentBundle({ siswa: { nama_lengkap: 'AHMAD FAUZAN BIN SALIM' } })],
+				sekolah,
+				semester: 1,
+				semesterLabel: '1 (Ganjil)',
+				tahunAjaran: '2026/2027',
+				activeSheet: 'semua',
+			});
+
+			const texts = doc.textCalls.map((c) => c.text);
+			expect(texts).toContain('AHMAD FAUZAN BIN SALIM');
+			expect(texts).toContain('Ahmad Fauzan bin Salim');
+		});
 	});
 });

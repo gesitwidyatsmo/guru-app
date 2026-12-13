@@ -8,7 +8,7 @@ import Swal from 'sweetalert2';
 import { fetchSchoolProfile, drawKopSuratPDF, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { formatIdentityNumber } from '@/lib/pdfPiagam';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
-import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
+import { buildERaporExportFilename, formatStudentNameTitleCase } from '@/lib/eraporPrintUtils';
 import {
 	TableProperties,
 	Download,
@@ -277,7 +277,7 @@ export default function RekapLegerPage() {
 				No: idx + 1,
 				NIS: s.nis || '-',
 				NISN: s.nisn || '-',
-				'Nama Siswa': s.nama_lengkap,
+				'Nama Siswa': formatStudentNameTitleCase(s.nama_lengkap),
 				'L/P': s.jenis_kelamin?.startsWith('P') ? 'P' : 'L',
 			};
 
@@ -373,7 +373,7 @@ export default function RekapLegerPage() {
 				const row = [
 					idx + 1,
 					s.nis || '-',
-					s.nama_lengkap,
+					formatStudentNameTitleCase(s.nama_lengkap),
 					s.jenis_kelamin?.startsWith('P') ? 'P' : 'L',
 				];
 
@@ -746,8 +746,8 @@ export default function RekapLegerPage() {
 										</td>
 										<td
 											className='w-60 min-w-[240px] max-w-[240px] p-2.5 font-black border-r-2 border-black sticky left-12 bg-white group-hover:bg-yellow-50 transition-colors z-10 shadow-[2px_0px_0px_#000] truncate'
-											title={s.nama_lengkap}>
-											{s.nama_lengkap}
+											title={formatStudentNameTitleCase(s.nama_lengkap)}>
+											{formatStudentNameTitleCase(s.nama_lengkap)}
 										</td>
 										<td className='w-12 min-w-[48px] max-w-[48px] p-2.5 text-center border-r-2 border-black'>
 											{s.jenis_kelamin?.startsWith('P') ? 'P' : 'L'}
