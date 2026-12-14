@@ -1,5 +1,5 @@
 /**
- * Generator Dokumen PDF Vektor Resmi E-Rapor (A4 Portrait 210mm x 297mm)
+ * Generator Dokumen PDF Vektor Resmi E-Rapor (Custom Portrait 216mm x 300mm)
  * Menggunakan jsPDF + jspdf-autotable agar hasil cetak 100% identik di semua browser & perangkat
  * tanpa bergantung pada pengaturan Paper Size maupun Headers/Footers browser.
  */
@@ -10,26 +10,65 @@ import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
 	buildRaporDocumentTitle,
 	buildRaporPdfFilename,
+	DEFAULT_A4_OFFSET_X_MM,
+	DEFAULT_A4_OFFSET_Y_MM,
 	estimateClosingBlockHeightMm,
 	formatBiodataTextTitleCase,
 	formatStudentNameTitleCase,
 	paginateRaporSubjects,
 	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
+	RAPOR_PAPER_MODES,
 	resolveRaporCoverMinistry,
+	resolveRaporPageGeometry,
 	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
 
-const PAGE_WIDTH_MM = 210;
-const PAGE_HEIGHT_MM = 297;
 const PT_TO_MM = 0.352778;
 
 const GRADE_COL_WIDTHS = {
 	no: 9.5,
 	mapel: 37.6,
 	nilai: 14.3,
-	capaian: 126.6,
+	capaian: 132.6,
 };
+
+function buildPdfLayout(geo) {
+	const fixedMarginLeft = geo.fixedPrintPad.left;
+	const fixedMarginRight = geo.fixedPrintPad.right;
+	const fixedContentW = Number((geo.pageWidthMm - fixedMarginLeft - fixedMarginRight).toFixed(2));
+
+	const stdMarginLeft = geo.stdPad.left;
+	const stdMarginRight = geo.stdPad.right;
+	const stdContentW = Number((geo.pageWidthMm - stdMarginLeft - stdMarginRight).toFixed(2));
+
+	return {
+		isA4Compensation: geo.isA4Compensation,
+		pageWidthMm: geo.pageWidthMm,
+		pageHeightMm: geo.pageHeightMm,
+		pageFormat: [geo.pageWidthMm, geo.pageHeightMm],
+		offsetX: geo.offsetXMm,
+		offsetY: geo.offsetYMm,
+		fixedMarginLeft,
+		fixedMarginRight,
+		fixedContentW,
+		fixedBottomMargin: Math.max(7, geo.fixedPrintPad.bottom),
+		stdMarginLeft,
+		stdMarginRight,
+		stdContentW,
+		stdCenterX: stdMarginLeft + stdContentW / 2,
+		fixedCenterX: fixedMarginLeft + fixedContentW / 2,
+		coverCenterX: geo.pageWidthMm / 2 + geo.offsetXMm,
+		colWidths: {
+			no: GRADE_COL_WIDTHS.no,
+			mapel: GRADE_COL_WIDTHS.mapel,
+			nilai: GRADE_COL_WIDTHS.nilai,
+			capaian: Number(Math.max(80, fixedContentW - GRADE_COL_WIDTHS.no - GRADE_COL_WIDTHS.mapel - GRADE_COL_WIDTHS.nilai).toFixed(2)),
+		},
+	};
+}
+
+const DEFAULT_PDF_LAYOUT = buildPdfLayout(resolveRaporPageGeometry());
 
 /**
  * Menghasilkan nama file PDF rapor yang rapi sesuai mode siswa/rombel & jenis lembar.
@@ -52,7 +91,7 @@ export function selectPdfGradeFitStep(
 	const list = Array.isArray(subjects) ? subjects : [];
 	const headerHeightMm = 11.5;
 	const usableMapelWidth = Math.max(20, (colWidths.mapel || 37.6) - 3.2);
-	const usableCapaianWidth = Math.max(40, (colWidths.capaian || 126.6) - 3.6);
+	const usableCapaianWidth = Math.max(40, (colWidths.capaian || 132.6) - 3.6);
 
 	const measureAtStep = (step) => {
 		const capLineHeightMm = step.fs * PT_TO_MM * 1.28;
@@ -198,10 +237,16 @@ function setSafeCharSpace(doc, space = 0) {
  * Menggambar Header Identitas Siswa & Sekolah (Pola A) di bagian paling atas halaman nilai/penutup.
  * Judul "LAPORAN HASIL BELAJAR (RAPOR)" diletakkan di bawah garis pembatas hanya saat `showTitle = true`.
  */
-function drawStudentRunningHeader(doc, bundle, sekolah, { semesterLabel, tahunAjaran, showTitle = false }) {
-	const marginX = 11;
-	const contentW = PAGE_WIDTH_MM - marginX * 2; // 188mm
-	const startY = 12;
+function drawStudentRunningHeader(
+	doc,
+	bundle,
+	sekolah,
+	{ semesterLabel, tahunAjaran, showTitle = false, layout = DEFAULT_PDF_LAYOUT }
+) {
+	const marginLeft = layout.fixedMarginLeft;
+	const marginRight = layout.fixedMarginRight;
+	const contentW = layout.fixedContentW;
+	const startY = 12 + layout.offsetY;
 
 	const leftRows = [
 		{ label: 'Nama Peserta Didik', value: formatStudentNameTitleCase(bundle?.siswa?.nama_lengkap), labelBold: true, valueBold: true },
@@ -218,18 +263,18 @@ function drawStudentRunningHeader(doc, bundle, sekolah, { semesterLabel, tahunAj
 	];
 
 	const leftEndY = drawKeyValueRows(doc, leftRows, {
-		x: marginX,
+		x: marginLeft,
 		startY,
 		labelWidth: 35,
 		colonWidth: 3.5,
-		valueWidth: 72,
+		valueWidth: Math.min(75, Math.max(55, contentW - 73.5 - 40.5)),
 		fontSize: 9.5,
 		lineHeight: 3.9,
 		rowGap: 0.65,
 	});
 
 	const rightEndY = drawKeyValueRows(doc, rightRows, {
-		x: 125.5,
+		x: layout.pageWidthMm - marginRight - 73.5,
 		startY,
 		labelWidth: 27,
 		colonWidth: 3.5,
@@ -242,14 +287,14 @@ function drawStudentRunningHeader(doc, bundle, sekolah, { semesterLabel, tahunAj
 	const lineY = Math.max(leftEndY, rightEndY) + 1.2;
 	doc.setDrawColor(0, 0, 0);
 	doc.setLineWidth(0.55);
-	doc.line(marginX, lineY, marginX + contentW, lineY);
+	doc.line(marginLeft, lineY, marginLeft + contentW, lineY);
 
 	if (showTitle) {
 		doc.setFont('helvetica', 'bold');
 		doc.setFontSize(11.5);
 		doc.setTextColor(0, 0, 0);
 		setSafeCharSpace(doc, 0.25);
-		doc.text('LAPORAN HASIL BELAJAR (RAPOR)', PAGE_WIDTH_MM / 2, lineY + 5.5, { align: 'center' });
+		doc.text('LAPORAN HASIL BELAJAR (RAPOR)', layout.fixedCenterX, lineY + 5.5, { align: 'center' });
 		setSafeCharSpace(doc, 0);
 		return lineY + 9.2;
 	}
@@ -257,15 +302,16 @@ function drawStudentRunningHeader(doc, bundle, sekolah, { semesterLabel, tahunAj
 	return lineY + 5.2;
 }
 
-function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1 }) {
-	const centerX = PAGE_WIDTH_MM / 2;
+function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1, layout = DEFAULT_PDF_LAYOUT }) {
+	const centerX = layout.coverCenterX;
+	const oy = layout.offsetY;
 	doc.setTextColor(0, 0, 0);
 
 	// Header Cover
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(18);
 	setSafeCharSpace(doc, 0.4);
-	doc.text('RAPOR', centerX, 26, { align: 'center' });
+	doc.text('RAPOR', centerX, 26 + oy, { align: 'center' });
 
 	doc.setFontSize(15);
 	setSafeCharSpace(doc, 0.25);
@@ -274,7 +320,7 @@ function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1 }) {
 		170
 	);
 	schoolLines.forEach((line, idx) => {
-		doc.text(line, centerX, 34 + idx * 6.5, { align: 'center' });
+		doc.text(line, centerX, 34 + oy + idx * 6.5, { align: 'center' });
 	});
 	setSafeCharSpace(doc, 0);
 
@@ -291,7 +337,7 @@ function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1 }) {
 				drawW = maxBox * logoAspect;
 			}
 			const logoX = centerX - drawW / 2;
-			const logoY = 112 - drawH / 2;
+			const logoY = 112 + oy - drawH / 2;
 			doc.addImage(logoDataUrl, fmt, logoX, logoY, drawW, drawH);
 		} catch (err) {
 			console.warn('Gagal merender logo pada PDF Cover:', err);
@@ -308,16 +354,16 @@ function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1 }) {
 	const namaLines = doc.splitTextToSize(namaText, boxW - 8);
 	const namaBoxH = namaLines.length > 1 ? 18.5 : 13;
 
-	doc.text('Nama Peserta Didik :', centerX, 173, { align: 'center' });
+	doc.text('Nama Peserta Didik :', centerX, 173 + oy, { align: 'center' });
 	doc.setDrawColor(0, 0, 0);
 	doc.setLineWidth(0.75);
-	doc.rect(boxX, 176.5, boxW, namaBoxH);
+	doc.rect(boxX, 176.5 + oy, boxW, namaBoxH);
 	namaLines.forEach((line, idx) => {
-		const textStartY = namaLines.length > 1 ? 183.5 + idx * 5.6 : 184.5;
+		const textStartY = (namaLines.length > 1 ? 183.5 : 184.5) + oy + idx * 5.6;
 		doc.text(line, centerX, textStartY, { align: 'center' });
 	});
 
-	const nisLabelY = 176.5 + namaBoxH + 10;
+	const nisLabelY = 176.5 + oy + namaBoxH + 10;
 	const nisBoxY = nisLabelY + 3.5;
 	doc.text('NIS / NISN :', centerX, nisLabelY, { align: 'center' });
 	doc.rect(boxX, nisBoxY, boxW, 13);
@@ -327,26 +373,31 @@ function drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect = 1 }) {
 	});
 
 	// Footer Kementerian Resmi
+	const footerLine2Y = layout.isA4Compensation
+		? Math.min(layout.pageHeightMm - 12, 280 + oy)
+		: layout.pageHeightMm - 20;
+	const footerLine1Y = footerLine2Y - 7;
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(12);
 	setSafeCharSpace(doc, 0.3);
-	doc.text(resolveRaporCoverMinistry(sekolah), centerX, 270, { align: 'center' });
+	doc.text(resolveRaporCoverMinistry(sekolah), centerX, footerLine1Y, { align: 'center' });
 	doc.setFontSize(11.5);
-	doc.text('REPUBLIK INDONESIA', centerX, 277, { align: 'center' });
+	doc.text('REPUBLIK INDONESIA', centerX, footerLine2Y, { align: 'center' });
 	setSafeCharSpace(doc, 0);
 }
 
-function drawSchoolIdentitySheet(doc, sekolah) {
-	const centerX = PAGE_WIDTH_MM / 2;
-	const marginX = 13;
+function drawSchoolIdentitySheet(doc, sekolah, layout = DEFAULT_PDF_LAYOUT) {
+	const centerX = layout.stdCenterX;
+	const marginLeft = layout.stdMarginLeft;
+	const oy = layout.offsetY;
 	doc.setTextColor(0, 0, 0);
 
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(16);
 	setSafeCharSpace(doc, 0.25);
-	doc.text('RAPOR', centerX, 20, { align: 'center' });
+	doc.text('RAPOR', centerX, 20 + oy, { align: 'center' });
 	doc.setFontSize(14);
-	doc.text(String(sekolah?.nama_sekolah || 'SMP IT TEBUIRENG 4 AL-ISHLAH').toUpperCase(), centerX, 27.5, {
+	doc.text(String(sekolah?.nama_sekolah || 'SMP IT TEBUIRENG 4 AL-ISHLAH').toUpperCase(), centerX, 27.5 + oy, {
 		align: 'center',
 	});
 	setSafeCharSpace(doc, 0);
@@ -366,28 +417,29 @@ function drawSchoolIdentitySheet(doc, sekolah) {
 	];
 
 	drawKeyValueRows(doc, rows, {
-		x: marginX,
-		startY: 39,
+		x: marginLeft,
+		startY: 39 + oy,
 		labelWidth: 61,
 		colonWidth: 5,
-		valueWidth: 118,
+		valueWidth: layout.stdContentW - 66,
 		fontSize: 11,
 		lineHeight: 5.0,
 		rowGap: 2.2,
 	});
 }
 
-function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
+function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor, layout = DEFAULT_PDF_LAYOUT }) {
 	const bio = resolveStudentBiodataDisplay(bundle?.siswa);
-	const centerX = PAGE_WIDTH_MM / 2;
-	const marginX = 13;
+	const centerX = layout.stdCenterX;
+	const marginLeft = layout.stdMarginLeft;
+	const oy = layout.offsetY;
 	const tempatDisplay = formatBiodataTextTitleCase(tempatRapor || 'Kuala Gading', 'Kuala Gading');
 
 	doc.setTextColor(0, 0, 0);
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(12);
 	setSafeCharSpace(doc, 0.25);
-	doc.text('IDENTITAS PESERTA DIDIK', centerX, 17, { align: 'center' });
+	doc.text('IDENTITAS PESERTA DIDIK', centerX, 17 + oy, { align: 'center' });
 	setSafeCharSpace(doc, 0);
 
 	const rows = [
@@ -419,31 +471,32 @@ function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
 	];
 
 	const endRowsY = drawKeyValueRows(doc, rows, {
-		x: marginX,
-		startY: 25,
+		x: marginLeft,
+		startY: 25 + oy,
 		labelWidth: 62,
 		colonWidth: 4,
-		valueWidth: 114,
+		valueWidth: layout.stdContentW - 70,
 		fontSize: 9.5,
 		lineHeight: 4.1,
 		rowGap: 1.2,
 	});
 
 	// Kotak Foto 3x4 & TTD Kepala Sekolah menempel proporsional di bawah biodata
-	const footerY = Math.min(endRowsY + 5, 240);
+	const footerY = Math.min(endRowsY + 5, layout.pageHeightMm - 55);
+	const photoX = marginLeft + 8.5;
 	doc.setDrawColor(0, 0, 0);
 	doc.setLineWidth(0.5);
 	doc.setFillColor(249, 250, 251);
-	doc.rect(21.5, footerY, 30, 40, 'FD');
+	doc.rect(photoX, footerY, 30, 40, 'FD');
 
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(8.5);
 	doc.setTextColor(107, 114, 128);
-	doc.text('Foto', 36.5, footerY + 18, { align: 'center' });
-	doc.text('3 x 4 cm', 36.5, footerY + 23, { align: 'center' });
+	doc.text('Foto', photoX + 15, footerY + 18, { align: 'center' });
+	doc.text('3 x 4 cm', photoX + 15, footerY + 23, { align: 'center' });
 
 	doc.setTextColor(0, 0, 0);
-	const signCenterX = 152;
+	const signCenterX = layout.pageWidthMm - layout.stdMarginRight - 45;
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(10);
 	doc.text(`${tempatDisplay}, ${bio.diterimaPadaTanggal}`, signCenterX, footerY + 6, {
@@ -459,8 +512,8 @@ function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
 	doc.text(`NIP. ${sekolah?.nip_kepsek || '-'}`, signCenterX, footerY + 38, { align: 'center' });
 }
 
-function drawWaliSignatureOnly(doc, bundle, startY, { tempatRapor, tanggalRapor }) {
-	const signCenterX = 165.5;
+function drawWaliSignatureOnly(doc, bundle, startY, { tempatRapor, tanggalRapor, layout = DEFAULT_PDF_LAYOUT }) {
+	const signCenterX = layout.pageWidthMm - layout.fixedMarginRight - 33.5;
 	doc.setTextColor(0, 0, 0);
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(9.5);
@@ -483,7 +536,7 @@ export function selectPdfClosingFitStep(
 	doc,
 	bundle,
 	startY,
-	{ semester = 1, autoFit = false } = {}
+	{ semester = 1, autoFit = false, layout = DEFAULT_PDF_LAYOUT } = {}
 ) {
 	if (!autoFit) {
 		return {
@@ -497,9 +550,8 @@ export function selectPdfClosingFitStep(
 		};
 	}
 
-	const marginX = 11;
-	const contentW = PAGE_WIDTH_MM - marginX * 2;
-	const availableHeightMm = Math.max(120, PAGE_HEIGHT_MM - 10 - startY);
+	const contentW = layout.fixedContentW;
+	const availableHeightMm = Math.max(120, layout.pageHeightMm - layout.fixedBottomMargin - startY);
 	const ekskulList = bundle?.ekstrakurikuler || [];
 	const ekskulBody =
 		ekskulList.length === 0
@@ -533,7 +585,7 @@ export function selectPdfClosingFitStep(
 			doc.setFont('helvetica', 'bold');
 			const nameLines = doc.splitTextToSize(String(row[1] || '-'), Math.max(20, 54.5 - padH)).length;
 			doc.setFont('helvetica', 'normal');
-			const sumLines = doc.splitTextToSize(String(row[2] || '-'), Math.max(40, 124 - padH)).length;
+			const sumLines = doc.splitTextToSize(String(row[2] || '-'), Math.max(40, contentW - 64 - padH)).length;
 			ekskulH += Math.max(nameLines, sumLines) * lineH + padH + 0.4;
 		});
 
@@ -627,14 +679,15 @@ function drawClosingSections(
 	bundle,
 	sekolah,
 	startY,
-	{ semester, tempatRapor, tanggalRapor, autoFit = false }
+	{ semester, tempatRapor, tanggalRapor, autoFit = false, layout = DEFAULT_PDF_LAYOUT }
 ) {
-	const marginX = 11;
-	const contentW = PAGE_WIDTH_MM - marginX * 2;
+	const marginLeft = layout.fixedMarginLeft;
+	const marginRight = layout.fixedMarginRight;
+	const contentW = layout.fixedContentW;
 	let y = startY;
 
 	const { step, extraEkskulPadY, extraAbsensiPadY, extraCatatanH, extraGapMm } =
-		selectPdfClosingFitStep(doc, bundle, startY, { semester, autoFit });
+		selectPdfClosingFitStep(doc, bundle, startY, { semester, autoFit, layout });
 	const bodyFs = step.fs;
 	const cellPad = step.pyMm;
 	const sectionGap = step.gapMm + extraGapMm;
@@ -651,7 +704,7 @@ function drawClosingSections(
 	doc.setTextColor(0, 0, 0);
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(bodyFs);
-	doc.text('KEGIATAN EKSTRAKURIKULER', marginX, y);
+	doc.text('KEGIATAN EKSTRAKURIKULER', marginLeft, y);
 	y += 2;
 
 	const ekskulBody =
@@ -668,7 +721,7 @@ function drawClosingSections(
 
 	autoTable(doc, {
 		startY: y,
-		margin: { left: marginX, right: marginX },
+		margin: { left: marginLeft, right: marginRight },
 		tableWidth: contentW,
 		head: [['No', 'Nama Kegiatan Ekstrakurikuler', 'Predikat & Keterangan']],
 		body: ekskulBody,
@@ -693,7 +746,7 @@ function drawClosingSections(
 		columnStyles: {
 			0: { cellWidth: 9.5, halign: 'center' },
 			1: { cellWidth: 54.5, fontStyle: 'bold' },
-			2: { cellWidth: 124 },
+			2: { cellWidth: contentW - 64 },
 		},
 	});
 
@@ -702,7 +755,7 @@ function drawClosingSections(
 	// 2. Ketidakhadiran
 	autoTable(doc, {
 		startY: y,
-		margin: { left: marginX, right: marginX },
+		margin: { left: marginLeft, right: marginRight },
 		tableWidth: 69,
 		head: [[{ content: 'Ketidakhadiran', colSpan: 3, styles: { halign: 'center' } }]],
 		body: [
@@ -742,7 +795,7 @@ function drawClosingSections(
 	// 3. Catatan Wali Kelas
 	doc.setFont('helvetica', 'bold');
 	doc.setFontSize(bodyFs);
-	doc.text('CATATAN WALI KELAS', marginX, y);
+	doc.text('CATATAN WALI KELAS', marginLeft, y);
 	y += 2;
 
 	const catatanFontSize = catatanWali.length > 220 ? Math.max(7.2, bodyFs - 0.8) : bodyFs;
@@ -756,12 +809,12 @@ function drawClosingSections(
 
 	doc.setDrawColor(0, 0, 0);
 	doc.setLineWidth(0.3);
-	doc.roundedRect(marginX, y, contentW, catatanBoxH, 1.2, 1.2);
+	doc.roundedRect(marginLeft, y, contentW, catatanBoxH, 1.2, 1.2);
 	const catatanCapH = catatanFontSize * PT_TO_MM * 0.72;
 	const catatanVisualH = Math.max(0, catatanLines.length - 1) * catatanLineH + catatanCapH;
 	const catatanStartY = y + (catatanBoxH - catatanVisualH) / 2 + catatanCapH;
 	catatanLines.forEach((line, idx) => {
-		doc.text(line, marginX + 2.5, catatanStartY + idx * catatanLineH);
+		doc.text(line, marginLeft + 2.5, catatanStartY + idx * catatanLineH);
 	});
 	y += catatanBoxH + sectionGap;
 
@@ -783,23 +836,23 @@ function drawClosingSections(
 		const plenoBoxH =
 			11.5 + decisionLines.length * plenoLineH + (noteLines.length > 0 ? noteLines.length * plenoLineH + 1 : 0);
 
-		doc.roundedRect(marginX, y, contentW, plenoBoxH, 1.2, 1.2);
+		doc.roundedRect(marginLeft, y, contentW, plenoBoxH, 1.2, 1.2);
 		doc.setFont('helvetica', 'bold');
 		doc.setFontSize(bodyFs);
-		doc.text('KEPUTUSAN :', marginX + 2.5, y + 4.3);
+		doc.text('KEPUTUSAN :', marginLeft + 2.5, y + 4.3);
 
 		doc.setFont('helvetica', 'normal');
 		doc.setFontSize(plenoFs);
 		doc.text(
 			'Berdasarkan pencapaian kompetensi pada semester ke-1 dan ke-2, peserta didik ditetapkan :',
-			marginX + 2.5,
+			marginLeft + 2.5,
 			y + 8.8
 		);
 
 		doc.setFont('helvetica', 'bold');
 		doc.setFontSize(bodyFs);
 		decisionLines.forEach((line, idx) => {
-			doc.text(line, marginX + 2.5, y + 13.3 + idx * plenoLineH);
+			doc.text(line, marginLeft + 2.5, y + 13.3 + idx * plenoLineH);
 		});
 
 		if (noteLines.length > 0) {
@@ -807,7 +860,7 @@ function drawClosingSections(
 			doc.setFontSize(noteFs);
 			const noteStartY = y + 13.3 + decisionLines.length * plenoLineH + 1;
 			noteLines.forEach((line, idx) => {
-				doc.text(line, marginX + 2.5, noteStartY + idx * plenoLineH);
+				doc.text(line, marginLeft + 2.5, noteStartY + idx * plenoLineH);
 			});
 		}
 
@@ -815,16 +868,16 @@ function drawClosingSections(
 	}
 
 	// 5. Blok 3 Tanda Tangan Resmi (Kepala Sekolah selalu di bawah baris NIP Wali Kelas)
-	const remainingForSign = PAGE_HEIGHT_MM - 10 - y;
+	const remainingForSign = layout.pageHeightMm - layout.fixedBottomMargin - y;
 	const signGapTop = autoFit
 		? Math.min(step.signGapMm, remainingForSign < 48 ? 11 : step.signGapMm)
 		: remainingForSign < 48
 		? 12
 		: 14.5;
 
-	const leftSignX = 46;
-	const rightSignX = 164;
-	const centerSignX = PAGE_WIDTH_MM / 2;
+	const leftSignX = marginLeft + 35;
+	const rightSignX = layout.pageWidthMm - marginRight - 35;
+	const centerSignX = layout.fixedCenterX;
 
 	doc.setFontSize(bodyFs);
 	doc.setFont('helvetica', 'bold');
@@ -866,14 +919,16 @@ function drawGradeSheet(
 	sekolah,
 	page,
 	pIdx,
-	{ semester, semesterLabel, tahunAjaran, tempatRapor, tanggalRapor, renderClosingInline }
+	{ semester, semesterLabel, tahunAjaran, tempatRapor, tanggalRapor, renderClosingInline, layout = DEFAULT_PDF_LAYOUT }
 ) {
-	const marginX = 11;
-	const contentW = PAGE_WIDTH_MM - marginX * 2; // 188mm
+	const marginLeft = layout.fixedMarginLeft;
+	const marginRight = layout.fixedMarginRight;
+	const contentW = layout.fixedContentW;
 	const headerEndY = drawStudentRunningHeader(doc, bundle, sekolah, {
 		semesterLabel,
 		tahunAjaran,
 		showTitle: pIdx === 0,
+		layout,
 	});
 
 	const closingContext = {
@@ -885,10 +940,14 @@ function drawGradeSheet(
 	const footerReservedMm = renderClosingInline
 		? Math.max(115, estimateClosingBlockHeightMm(closingContext) + 8)
 		: 28;
-	const availableTableHeightMm = Math.max(45, PAGE_HEIGHT_MM - 11 - headerEndY - footerReservedMm);
+	const availableTableHeightMm = Math.max(
+		45,
+		layout.pageHeightMm - (layout.fixedBottomMargin + 1) - headerEndY - footerReservedMm
+	);
 
 	const subjects = page?.items || [];
-	const fit = selectPdfGradeFitStep(doc, subjects, availableTableHeightMm, GRADE_COL_WIDTHS);
+	const colWidths = layout.colWidths;
+	const fit = selectPdfGradeFitStep(doc, subjects, availableTableHeightMm, colWidths);
 
 	const bodyRows =
 		subjects.length === 0
@@ -902,7 +961,7 @@ function drawGradeSheet(
 
 	autoTable(doc, {
 		startY: headerEndY,
-		margin: { left: marginX, right: marginX, bottom: 10 },
+		margin: { left: marginLeft, right: marginRight, bottom: layout.fixedBottomMargin },
 		tableWidth: contentW,
 		head: [['No', 'Mata Pelajaran', 'Nilai\nAkhir', 'Capaian Kompetensi']],
 		body: bodyRows,
@@ -927,15 +986,15 @@ function drawGradeSheet(
 			cellPadding: { top: 2.2, bottom: 2.2, left: 1.5, right: 1.5 },
 		},
 		columnStyles: {
-			0: { cellWidth: GRADE_COL_WIDTHS.no, halign: 'center', fontStyle: 'bold', fontSize: 9.5 },
+			0: { cellWidth: colWidths.no, halign: 'center', fontStyle: 'bold', fontSize: 9.5 },
 			1: {
-				cellWidth: GRADE_COL_WIDTHS.mapel,
+				cellWidth: colWidths.mapel,
 				fontStyle: 'bold',
 				fontSize: fit.step.mapelFs,
 				cellPadding: { top: fit.padY, bottom: fit.padY, left: 1.6, right: 1.6 },
 			},
-			2: { cellWidth: GRADE_COL_WIDTHS.nilai, halign: 'center', fontStyle: 'bold', fontSize: 10 },
-			3: { cellWidth: GRADE_COL_WIDTHS.capaian, halign: 'left' },
+			2: { cellWidth: colWidths.nilai, halign: 'center', fontStyle: 'bold', fontSize: 10 },
+			3: { cellWidth: colWidths.capaian, halign: 'left' },
 		},
 		willDrawCell: (data) => {
 			if (subjects.length > 0 && data.section === 'body' && data.column.index === 3) {
@@ -987,28 +1046,37 @@ function drawGradeSheet(
 			semester,
 			tempatRapor,
 			tanggalRapor,
+			layout,
 		});
 	} else {
-		drawWaliSignatureOnly(doc, bundle, afterTableY, { tempatRapor, tanggalRapor });
+		drawWaliSignatureOnly(doc, bundle, afterTableY, { tempatRapor, tanggalRapor, layout });
 	}
 }
 
-function drawClosingSheet(doc, bundle, sekolah, { semester, semesterLabel, tahunAjaran, tempatRapor, tanggalRapor }) {
+function drawClosingSheet(
+	doc,
+	bundle,
+	sekolah,
+	{ semester, semesterLabel, tahunAjaran, tempatRapor, tanggalRapor, layout = DEFAULT_PDF_LAYOUT }
+) {
 	const headerEndY = drawStudentRunningHeader(doc, bundle, sekolah, {
 		semesterLabel,
 		tahunAjaran,
 		showTitle: false,
+		layout,
 	});
 	drawClosingSections(doc, bundle, sekolah, headerEndY, {
 		semester,
 		tempatRapor,
 		tanggalRapor,
 		autoFit: true,
+		layout,
 	});
 }
 
 /**
- * Merender seluruh lembar rapor aktif ke dalam instance `jsPDF` A4 Portrait.
+ * Merender seluruh lembar rapor aktif ke dalam instance `jsPDF` ukuran 216mm x 300mm Portrait
+ * (atau A4 210mm x 297mm terkompensasi bila `paperMode = 'a4_216'`).
  * Dipisahkan dari `generateRaporPDF` agar mudah diuji secara deterministik di Jest.
  */
 export function renderRaporPdfDoc(
@@ -1024,11 +1092,17 @@ export function renderRaporPdfDoc(
 		activeSheet = 'semua',
 		logoDataUrl = DEFAULT_LOGO_KIRI,
 		logoAspect = 1,
+		paperMode = RAPOR_PAPER_MODES.NATIVE_216X300,
+		offsetXMm = DEFAULT_A4_OFFSET_X_MM,
+		offsetYMm = DEFAULT_A4_OFFSET_Y_MM,
 	} = {}
 ) {
 	if (typeof doc.setLineHeightFactor === 'function') {
 		doc.setLineHeightFactor(1.28);
 	}
+
+	const geo = resolveRaporPageGeometry({ paperMode, offsetXMm, offsetYMm });
+	const layout = buildPdfLayout(geo);
 
 	const showCover = activeSheet === 'semua' || activeSheet === 'cover';
 	const showSekolah = activeSheet === 'semua' || activeSheet === 'sekolah';
@@ -1040,7 +1114,7 @@ export function renderRaporPdfDoc(
 	let sheetCount = 0;
 	const pushSheet = (drawFn) => {
 		if (sheetCount > 0) {
-			doc.addPage('a4', 'portrait');
+			doc.addPage(layout.pageFormat, 'portrait');
 		}
 		sheetCount += 1;
 		drawFn();
@@ -1059,13 +1133,13 @@ export function renderRaporPdfDoc(
 		);
 
 		if (showCover) {
-			pushSheet(() => drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect }));
+			pushSheet(() => drawCoverSheet(doc, bundle, sekolah, { logoDataUrl, logoAspect, layout }));
 		}
 		if (showSekolah) {
-			pushSheet(() => drawSchoolIdentitySheet(doc, sekolah));
+			pushSheet(() => drawSchoolIdentitySheet(doc, sekolah, layout));
 		}
 		if (showBiodata) {
-			pushSheet(() => drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }));
+			pushSheet(() => drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor, layout }));
 		}
 		if (showNilai) {
 			subjectPages.forEach((page, pIdx) => {
@@ -1079,6 +1153,7 @@ export function renderRaporPdfDoc(
 						tempatRapor,
 						tanggalRapor,
 						renderClosingInline,
+						layout,
 					})
 				);
 			});
@@ -1091,6 +1166,7 @@ export function renderRaporPdfDoc(
 						tahunAjaran,
 						tempatRapor,
 						tanggalRapor,
+						layout,
 					})
 				);
 			}
@@ -1103,6 +1179,7 @@ export function renderRaporPdfDoc(
 					tahunAjaran,
 					tempatRapor,
 					tanggalRapor,
+					layout,
 				})
 			);
 		}
@@ -1172,7 +1249,7 @@ async function resolveLogoAsset(rawSrc) {
 }
 
 /**
- * Menghasilkan file PDF A4 resmi dan membuka tab preview PDF (`action = 'open'`)
+ * Menghasilkan file PDF resmi (216mm x 300mm Portrait) dan membuka tab preview PDF (`action = 'open'`)
  * atau mengunduhnya langsung (`action = 'download'`).
  */
 export async function generateRaporPDF({
@@ -1185,16 +1262,20 @@ export async function generateRaporPDF({
 	tanggalRapor = '',
 	activeSheet = 'semua',
 	action = 'open',
+	paperMode = RAPOR_PAPER_MODES.NATIVE_216X300,
+	offsetXMm = DEFAULT_A4_OFFSET_X_MM,
+	offsetYMm = DEFAULT_A4_OFFSET_Y_MM,
 } = {}) {
 	if (!Array.isArray(bundles) || bundles.length === 0) {
 		throw new Error('Tidak ada data siswa yang dapat dicetak ke PDF.');
 	}
 
+	const geo = resolveRaporPageGeometry({ paperMode, offsetXMm, offsetYMm });
 	const { logoDataUrl, logoAspect } = await resolveLogoAsset(sekolah?.logo_kiri);
 	const doc = new jsPDF({
 		orientation: 'portrait',
 		unit: 'mm',
-		format: 'a4',
+		format: [geo.pageWidthMm, geo.pageHeightMm],
 		compress: true,
 	});
 
@@ -1209,6 +1290,9 @@ export async function generateRaporPDF({
 		activeSheet,
 		logoDataUrl,
 		logoAspect,
+		paperMode,
+		offsetXMm,
+		offsetYMm,
 	});
 
 	const filename = resolveRaporFilename({ bundles, activeSheet, semester, tahunAjaran });

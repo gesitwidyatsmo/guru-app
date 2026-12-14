@@ -616,7 +616,7 @@ export default function ERaporDashboard() {
 											className='p-3 bg-yellow-200 hover:bg-yellow-300 border-2 border-black rounded-xl shadow-[2px_2px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center justify-between'>
 											<div className='flex items-center gap-2'>
 												<Printer className='w-4 h-4 text-black shrink-0' />
-												<span className='text-xs font-black text-black'>Cetak Rapor A4</span>
+												<span className='text-xs font-black text-black'>Cetak Rapor (216×300mm)</span>
 											</div>
 											<ArrowRight className='w-3.5 h-3.5 text-black' />
 										</Link>

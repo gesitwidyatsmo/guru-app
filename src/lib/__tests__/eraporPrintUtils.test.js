@@ -22,7 +22,10 @@ import {
 	getDefaultSheetByKelas,
 	getTingkatKelas,
 	paginateRaporSubjects,
+	RAPOR_PAPER_MODES,
 	resolveRaporCoverMinistry,
+	resolveRaporPageGeometry,
+	formatCssPaddingMm,
 	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
 
@@ -370,6 +373,30 @@ describe('eraporPrintUtils', () => {
 					ext: 'pdf',
 				})
 			).toBe('Piagam_Juara_1_IX_A_Ahmad_Siswa_Semester_1_2026-2027.pdf');
+		});
+	});
+
+	describe('resolveRaporPageGeometry', () => {
+		it('mengembalikan dimensi 216x300mm simetris pada mode bawaan', () => {
+			const geo = resolveRaporPageGeometry();
+			expect(geo.isA4Compensation).toBe(false);
+			expect(geo.pageWidthMm).toBe(216);
+			expect(geo.pageHeightMm).toBe(300);
+			expect(formatCssPaddingMm(geo.stdPad)).toBe('11mm 13mm');
+			expect(formatCssPaddingMm(geo.fixedPrintPad)).toBe('9mm 11mm 10mm 11mm');
+		});
+
+		it('menggeser konten +3mm kanan & +1.5mm bawah pada mode kompensasi A4 agar tepat di tengah kertas fisik 216x300mm', () => {
+			const geo = resolveRaporPageGeometry({ paperMode: RAPOR_PAPER_MODES.A4_ON_216X300 });
+			expect(geo.isA4Compensation).toBe(true);
+			expect(geo.pageWidthMm).toBe(210);
+			expect(geo.pageHeightMm).toBe(297);
+			expect(geo.fixedPrintPad).toEqual({ top: 10.5, right: 8, bottom: 8.5, left: 14 });
+			expect(geo.stdPad).toEqual({ top: 12.5, right: 10, bottom: 9.5, left: 16 });
+			// Verifikasi titik tengah fisik di atas kertas 216mm:
+			// left = 14mm, right inside A4 = 8mm, sisa kertas kanan = 6mm => physical right = 14mm
+			const contentWidth = geo.pageWidthMm - geo.fixedPrintPad.left - geo.fixedPrintPad.right;
+			expect(geo.fixedPrintPad.left + contentWidth / 2).toBe(108);
 		});
 	});
 });

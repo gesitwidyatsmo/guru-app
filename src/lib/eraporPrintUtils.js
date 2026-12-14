@@ -788,6 +788,84 @@ export function paginateRaporSubjects(
 	};
 }
 
+export const RAPOR_PAPER_MODES = {
+	NATIVE_216X300: '216x300',
+	A4_ON_216X300: 'a4_216',
+};
+
+export const DEFAULT_A4_OFFSET_X_MM = 3;
+export const DEFAULT_A4_OFFSET_Y_MM = 1.5;
+
+function clampNumber(val, min, max, fallback) {
+	const num = Number(val);
+	if (!Number.isFinite(num)) return fallback;
+	return Math.min(max, Math.max(min, Math.round(num * 2) / 2));
+}
+
+function makePaddingBox(top, right, bottom, left) {
+	return {
+		top: Number(top.toFixed(1)),
+		right: Number(right.toFixed(1)),
+		bottom: Number(bottom.toFixed(1)),
+		left: Number(left.toFixed(1)),
+	};
+}
+
+export function formatCssPaddingMm(box) {
+	if (!box) return '11mm 13mm';
+	if (box.top === box.bottom && box.left === box.right) {
+		return `${box.top}mm ${box.left}mm`;
+	}
+	return `${box.top}mm ${box.right}mm ${box.bottom}mm ${box.left}mm`;
+}
+
+/**
+ * Menghitung geometri halaman cetak rapor untuk dua skenario:
+ * - `'216x300'` (bawaan): Kertas fisik 216 x 300 mm dengan margin simetris.
+ * - `'a4_216'` (Kompensasi A4): Saat driver printer guru hanya memiliki ukuran A4 (210 x 297 mm)
+ *   dan mencetak pada kertas rapor fisik 216 x 300 mm (rata kiri, sisa 6 mm di kanan & 3 mm di bawah).
+ *   Offset default (+3 mm kanan, +1.5 mm bawah) menggeser seluruh konten tepat ke tengah kertas fisik.
+ */
+export function resolveRaporPageGeometry({
+	paperMode = RAPOR_PAPER_MODES.NATIVE_216X300,
+	offsetXMm = DEFAULT_A4_OFFSET_X_MM,
+	offsetYMm = DEFAULT_A4_OFFSET_Y_MM,
+} = {}) {
+	const isA4Compensation = paperMode === RAPOR_PAPER_MODES.A4_ON_216X300;
+	if (!isA4Compensation) {
+		return {
+			paperMode: RAPOR_PAPER_MODES.NATIVE_216X300,
+			isA4Compensation: false,
+			pageWidthMm: 216,
+			pageHeightMm: 300,
+			offsetXMm: 0,
+			offsetYMm: 0,
+			stdPad: makePaddingBox(11, 13, 11, 13),
+			coverPad: makePaddingBox(20, 15, 16, 15),
+			fixedPreviewPad: makePaddingBox(9, 11, 14, 11),
+			fixedPrintPad: makePaddingBox(9, 11, 10, 11),
+			coverPrintMinHeightMm: 290,
+		};
+	}
+
+	const ox = clampNumber(offsetXMm, -4, 6, DEFAULT_A4_OFFSET_X_MM);
+	const oy = clampNumber(offsetYMm, -3, 5, DEFAULT_A4_OFFSET_Y_MM);
+
+	return {
+		paperMode: RAPOR_PAPER_MODES.A4_ON_216X300,
+		isA4Compensation: true,
+		pageWidthMm: 210,
+		pageHeightMm: 297,
+		offsetXMm: ox,
+		offsetYMm: oy,
+		stdPad: makePaddingBox(11 + oy, 13 - ox, 11 - oy, 13 + ox),
+		coverPad: makePaddingBox(20 + oy, 15 - ox, 16 - oy, 15 + ox),
+		fixedPreviewPad: makePaddingBox(9 + oy, 11 - ox, 14 - oy, 11 + ox),
+		fixedPrintPad: makePaddingBox(9 + oy, 11 - ox, 10 - oy, 11 + ox),
+		coverPrintMinHeightMm: 287,
+	};
+}
+
 export const DEFAULT_RAPOR_COVER_MINISTRY = 'KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH';
 
 /**

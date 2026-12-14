@@ -22,8 +22,8 @@ function createMockJsPdfDoc() {
 		addPageCalls,
 		internal: {
 			pageSize: {
-				getWidth: () => 210,
-				getHeight: () => 297,
+				getWidth: () => 216,
+				getHeight: () => 300,
 			},
 		},
 		lastAutoTable: { finalY: 50 },
@@ -177,7 +177,7 @@ describe('pdfRapor helpers', () => {
 			nip_kepsek: '-',
 		};
 
-		it('merender 6 lembar A4 untuk 12 mapel pada mode semua (Cover, Sekolah, Biodata, Nilai 1, Nilai 2, Penutup)', () => {
+		it('merender 6 lembar 216mm x 300mm untuk 12 mapel pada mode semua (Cover, Sekolah, Biodata, Nilai 1, Nilai 2, Penutup)', () => {
 			const doc = createMockJsPdfDoc();
 			const count = renderRaporPdfDoc(doc, {
 				bundles: [makeStudentBundle()],
@@ -192,7 +192,7 @@ describe('pdfRapor helpers', () => {
 
 			expect(count).toBe(6);
 			expect(doc.addPageCalls).toHaveLength(5);
-			expect(doc.addPageCalls[0]).toEqual({ format: 'a4', orientation: 'portrait' });
+			expect(doc.addPageCalls[0]).toEqual({ format: [216, 300], orientation: 'portrait' });
 		});
 
 		it('menampilkan judul LAPORAN HASIL BELAJAR (RAPOR) hanya 1 kali pada Lembar Nilai 1', () => {
@@ -421,6 +421,31 @@ describe('pdfRapor helpers', () => {
 			expect(borderFit.fits).toBe(true);
 			expect(borderFit.extraEkskulPadY).toBeLessThanOrEqual(5.9);
 			expect(borderFit.extraCatatanH).toBeLessThanOrEqual(20);
+		});
+
+		it('mendukung mode kompensasi A4 (210x297mm) dengan menggeser titik tengah ke 108mm untuk kertas fisik 216x300mm', () => {
+			const doc = createMockJsPdfDoc();
+			const count = renderRaporPdfDoc(doc, {
+				bundles: [makeStudentBundle()],
+				sekolah,
+				semester: 1,
+				semesterLabel: '1 (Ganjil)',
+				tahunAjaran: '2026/2027',
+				tempatRapor: 'Kuala Gading',
+				tanggalRapor: '20 Desember 2026',
+				activeSheet: 'semua',
+				paperMode: 'a4_216',
+			});
+
+			expect(count).toBe(6);
+			expect(doc.addPageCalls[0]).toEqual({ format: [210, 297], orientation: 'portrait' });
+
+			const coverTitle = doc.textCalls.find((c) => c.text === 'RAPOR');
+			expect(coverTitle?.x).toBe(108);
+			expect(coverTitle?.y).toBe(27.5);
+
+			const raporHeading = doc.textCalls.find((c) => c.text === 'LAPORAN HASIL BELAJAR (RAPOR)');
+			expect(raporHeading?.x).toBe(108);
 		});
 	});
 });

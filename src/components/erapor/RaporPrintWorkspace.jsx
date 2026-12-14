@@ -17,23 +17,35 @@ import {
 	FlaskConical,
 	Download,
 	Loader2,
+	HelpCircle,
 } from 'lucide-react';
 import Loader from '@/app/components/loading';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
+import BrowserPrintTutorialModal from '@/components/erapor/BrowserPrintTutorialModal';
 import { useAcademic } from '@/context/AcademicContext';
 import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
 	buildRaporDocumentTitle,
 	buildRaporSimulationBundle,
+	DEFAULT_A4_OFFSET_X_MM,
+	DEFAULT_A4_OFFSET_Y_MM,
 	formatBiodataTextTitleCase,
+	formatCssPaddingMm,
 	formatStudentNameTitleCase,
 	getTingkatKelas,
 	paginateRaporSubjects,
 	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
+	RAPOR_PAPER_MODES,
 	resolveRaporCoverMinistry,
+	resolveRaporPageGeometry,
 	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
+
+const PAPER_MODE_STORAGE_KEY = 'erapor_print_paper_mode';
+const A4_OFFSET_X_STORAGE_KEY = 'erapor_print_a4_offset_x';
+const A4_OFFSET_Y_STORAGE_KEY = 'erapor_print_a4_offset_y';
+const SKIP_PRINT_TUTORIAL_STORAGE_KEY = 'erapor_skip_print_tutorial';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -60,7 +72,7 @@ const FILL_RESERVE_PX = 16;
 const FILL_MAX_EXTRA_PER_ROW_PX = 45;
 
 /**
- * Lembar Nilai berukuran tetap A4 (area konten 188mm x 278mm, identik antara preview & cetak).
+ * Lembar Nilai berukuran tetap 216mm x 300mm (area konten 194mm x 277mm, identik antara preview & cetak).
  * Header dan blok TTD/penutup tidak pernah menyusut; area tabel mapel yang menyesuaikan dengan
  * menurunkan ukuran font kolom Capaian Kompetensi secara bertahap (9.5pt -> 7pt) berdasarkan
  * pengukuran DOM nyata. Bila pada 7pt masih meluap, lembar kembali ke tinggi otomatis (tidak ada
@@ -167,7 +179,7 @@ function FitGradeSheet({ fitKey, header, table, footer }) {
 }
 
 /**
- * Lembar Penutup berukuran tetap A4 dengan auto-fit bertahap (9.5pt -> 7.5pt) bila daftar
+ * Lembar Penutup berukuran tetap 216mm x 300mm dengan auto-fit bertahap (9.5pt -> 7.5pt) bila daftar
  * ekstrakurikuler + catatan wali kelas + keputusan pleno + 3 TTD padat, sehingga tetap muat 1 lembar.
  */
 function FitClosingSheet({ fitKey, header, content }) {
@@ -350,15 +362,93 @@ export default function RaporPrintWorkspace({
 	const [pdfActionLoading, setPdfActionLoading] = useState(null); // null | 'open' | 'download'
 	const [classPrintStatus, setClassPrintStatus] = useState(null);
 	const [togglingPrintStatus, setTogglingPrintStatus] = useState(false);
+	const [paperMode, setPaperMode] = useState(RAPOR_PAPER_MODES.NATIVE_216X300);
+	const [a4OffsetX, setA4OffsetX] = useState(DEFAULT_A4_OFFSET_X_MM);
+	const [a4OffsetY, setA4OffsetY] = useState(DEFAULT_A4_OFFSET_Y_MM);
+	const [showPrintTutorial, setShowPrintTutorial] = useState(false);
 
 	useEffect(() => {
-		if (typeof window !== 'undefined') {
-			const params = new URLSearchParams(window.location.search);
-			const simParam = params.get('simulasi');
-			if (simParam === '1' || simParam === 'true') {
-				setIsSimulationMode(true);
-				setActiveSheet('nilai');
+		if (typeof window === 'undefined') return;
+		const params = new URLSearchParams(window.location.search);
+		const simParam = params.get('simulasi');
+		if (simParam === '1' || simParam === 'true') {
+			setIsSimulationMode(true);
+			setActiveSheet('nilai');
+		}
+		try {
+			const savedMode = window.localStorage?.getItem(PAPER_MODE_STORAGE_KEY);
+			if (
+				savedMode === RAPOR_PAPER_MODES.NATIVE_216X300 ||
+				savedMode === RAPOR_PAPER_MODES.A4_ON_216X300
+			) {
+				setPaperMode(savedMode);
 			}
+			const rawOx = window.localStorage?.getItem(A4_OFFSET_X_STORAGE_KEY);
+			if (rawOx !== null && rawOx !== '') {
+				const savedOx = Number(rawOx);
+				if (Number.isFinite(savedOx)) setA4OffsetX(savedOx);
+			}
+			const rawOy = window.localStorage?.getItem(A4_OFFSET_Y_STORAGE_KEY);
+			if (rawOy !== null && rawOy !== '') {
+				const savedOy = Number(rawOy);
+				if (Number.isFinite(savedOy)) setA4OffsetY(savedOy);
+			}
+		} catch {
+			// abaikan error akses localStorage
+		}
+	}, []);
+
+	const pageGeo = useMemo(
+		() =>
+			resolveRaporPageGeometry({
+				paperMode,
+				offsetXMm: a4OffsetX,
+				offsetYMm: a4OffsetY,
+			}),
+		[paperMode, a4OffsetX, a4OffsetY]
+	);
+
+	const handleSelectPaperMode = useCallback((nextMode) => {
+		setPaperMode(nextMode);
+		try {
+			window.localStorage?.setItem(PAPER_MODE_STORAGE_KEY, nextMode);
+		} catch {
+			// abaikan
+		}
+	}, []);
+
+	const handleAdjustA4Offset = useCallback((axis, delta) => {
+		if (axis === 'x') {
+			setA4OffsetX((prev) => {
+				const next = Math.min(6, Math.max(-4, Math.round((prev + delta) * 2) / 2));
+				try {
+					window.localStorage?.setItem(A4_OFFSET_X_STORAGE_KEY, String(next));
+				} catch {
+					// abaikan
+				}
+				return next;
+			});
+		} else {
+			setA4OffsetY((prev) => {
+				const next = Math.min(5, Math.max(-3, Math.round((prev + delta) * 2) / 2));
+				try {
+					window.localStorage?.setItem(A4_OFFSET_Y_STORAGE_KEY, String(next));
+				} catch {
+					// abaikan
+				}
+				return next;
+			});
+		}
+	}, []);
+
+	const handleResetA4Offset = useCallback(() => {
+		setA4OffsetX(DEFAULT_A4_OFFSET_X_MM);
+		setA4OffsetY(DEFAULT_A4_OFFSET_Y_MM);
+		try {
+			window.localStorage?.setItem(A4_OFFSET_X_STORAGE_KEY, String(DEFAULT_A4_OFFSET_X_MM));
+			window.localStorage?.setItem(A4_OFFSET_Y_STORAGE_KEY, String(DEFAULT_A4_OFFSET_Y_MM));
+		} catch {
+			// abaikan
 		}
 	}, []);
 
@@ -555,7 +645,7 @@ export default function RaporPrintWorkspace({
 		};
 	}, [raporDocTitle, displayedBundles.length]);
 
-	const handleBrowserPrint = useCallback(() => {
+	const executeBrowserPrint = useCallback(() => {
 		if (typeof document !== 'undefined' && raporDocTitle) {
 			document.title = raporDocTitle;
 		}
@@ -563,6 +653,33 @@ export default function RaporPrintWorkspace({
 			window.print();
 		}
 	}, [raporDocTitle]);
+
+	const handleBrowserPrint = useCallback(() => {
+		try {
+			if (typeof window !== 'undefined' && window.localStorage?.getItem(SKIP_PRINT_TUTORIAL_STORAGE_KEY) === '1') {
+				executeBrowserPrint();
+				return;
+			}
+		} catch {
+			// abaikan
+		}
+		setShowPrintTutorial(true);
+	}, [executeBrowserPrint]);
+
+	const handleConfirmPrintTutorial = useCallback(
+		(dontShowAgain = false) => {
+			if (dontShowAgain) {
+				try {
+					window.localStorage?.setItem(SKIP_PRINT_TUTORIAL_STORAGE_KEY, '1');
+				} catch {
+					// abaikan
+				}
+			}
+			setShowPrintTutorial(false);
+			executeBrowserPrint();
+		},
+		[executeBrowserPrint]
+	);
 
 	const handleGeneratePdf = useCallback(
 		async (action = 'open') => {
@@ -580,13 +697,16 @@ export default function RaporPrintWorkspace({
 					tanggalRapor: tanggalRaporDisplay,
 					activeSheet,
 					action,
+					paperMode: pageGeo.paperMode,
+					offsetXMm: pageGeo.offsetXMm,
+					offsetYMm: pageGeo.offsetYMm,
 				});
 			} catch (err) {
 				console.error('Gagal membuat PDF rapor:', err);
 				Swal.fire({
 					icon: 'error',
 					title: 'Gagal Membuat PDF',
-					text: err?.message || 'Terjadi kesalahan saat menyusun dokumen PDF A4.',
+					text: err?.message || 'Terjadi kesalahan saat menyusun dokumen PDF rapor.',
 				});
 			} finally {
 				setPdfActionLoading(null);
@@ -602,6 +722,9 @@ export default function RaporPrintWorkspace({
 			tempatRaporDisplay,
 			tanggalRaporDisplay,
 			activeSheet,
+			pageGeo.paperMode,
+			pageGeo.offsetXMm,
+			pageGeo.offsetYMm,
 		]
 	);
 
@@ -1303,6 +1426,9 @@ export default function RaporPrintWorkspace({
 						tempatRaporDisplay,
 						tanggalRaporDisplay,
 						bundle.kelas.wali_nama,
+						pageGeo.paperMode,
+						pageGeo.offsetXMm,
+						pageGeo.offsetYMm,
 						String(bundle.ketidakhadiran?.catatan_wali_kelas || '').length,
 						(bundle.ekstrakurikuler || []).length,
 						...page.items.map(
@@ -1338,6 +1464,9 @@ export default function RaporPrintWorkspace({
 					tempatRaporDisplay,
 					tanggalRaporDisplay,
 					bundle.kelas.wali_nama,
+					pageGeo.paperMode,
+					pageGeo.offsetXMm,
+					pageGeo.offsetYMm,
 					String(bundle.ketidakhadiran?.catatan_wali_kelas || bundle.ketidakhadiran?.catatan || '').length,
 					String(bundle.pleno_keputusan?.keputusan || '').length,
 					...(bundle.ekstrakurikuler || []).map(
@@ -1371,6 +1500,9 @@ export default function RaporPrintWorkspace({
 					tempatRaporDisplay,
 					tanggalRaporDisplay,
 					bundle.kelas.wali_nama,
+					pageGeo.paperMode,
+					pageGeo.offsetXMm,
+					pageGeo.offsetYMm,
 					String(bundle.ketidakhadiran?.catatan_wali_kelas || bundle.ketidakhadiran?.catatan || '').length,
 					String(bundle.pleno_keputusan?.keputusan || '').length,
 					...(bundle.ekstrakurikuler || []).map(
@@ -1407,21 +1539,21 @@ export default function RaporPrintWorkspace({
 							font-family: Arial, Helvetica, sans-serif;
 						}
 						.rapor-sheet {
-							width: 210mm;
-							min-height: 297mm;
-							padding: 11mm 13mm;
+							width: ${pageGeo.pageWidthMm}mm;
+							min-height: ${pageGeo.pageHeightMm}mm;
+							padding: ${formatCssPaddingMm(pageGeo.stdPad)};
 							box-sizing: border-box;
 							color: #000000;
 							position: relative;
 						}
 						.rapor-cover-sheet {
-							padding: 20mm 15mm 16mm;
+							padding: ${formatCssPaddingMm(pageGeo.coverPad)};
 						}
-						/* Lembar Nilai ukuran tetap: area konten 188mm x 274mm (cadangan aman ~5mm di bawah area cetak A4) */
+						/* Lembar Nilai ukuran tetap: terkunci antara preview & cetak */
 						.rapor-sheet.rapor-sheet-fixed {
-							height: 297mm;
-							min-height: 297mm;
-							padding: 9mm 11mm 14mm;
+							height: ${pageGeo.pageHeightMm}mm;
+							min-height: ${pageGeo.pageHeightMm}mm;
+							padding: ${formatCssPaddingMm(pageGeo.fixedPreviewPad)};
 							display: flex;
 							flex-direction: column;
 							overflow: hidden;
@@ -1468,7 +1600,7 @@ export default function RaporPrintWorkspace({
 						}
 						@media print {
 							@page {
-								size: A4 portrait;
+								size: ${pageGeo.pageWidthMm}mm ${pageGeo.pageHeightMm}mm;
 								margin: 0mm;
 							}
 							:root {
@@ -1519,7 +1651,7 @@ export default function RaporPrintWorkspace({
 								height: auto !important;
 								max-height: none !important;
 								margin: 0 !important;
-								padding: 11mm 13mm !important;
+								padding: ${formatCssPaddingMm(pageGeo.stdPad)} !important;
 								box-sizing: border-box !important;
 								border: none !important;
 								border-radius: 0 !important;
@@ -1531,7 +1663,7 @@ export default function RaporPrintWorkspace({
 							}
 							.rapor-sheet.rapor-sheet-fixed,
 							.rapor-sheet.rapor-sheet-fixed.rapor-fit-overflow {
-								padding: 9mm 11mm 10mm !important;
+								padding: ${formatCssPaddingMm(pageGeo.fixedPrintPad)} !important;
 								box-sizing: border-box !important;
 								height: auto !important;
 								min-height: 0 !important;
@@ -1548,11 +1680,11 @@ export default function RaporPrintWorkspace({
 								display: none !important;
 							}
 							.rapor-cover-sheet {
-								min-height: 290mm !important;
+								min-height: ${pageGeo.coverPrintMinHeightMm}mm !important;
 								display: flex !important;
 								flex-direction: column !important;
 								justify-content: space-between !important;
-								padding: 20mm 15mm 16mm !important;
+								padding: ${formatCssPaddingMm(pageGeo.coverPad)} !important;
 								box-sizing: border-box !important;
 							}
 							.rapor-no-break {
@@ -1584,402 +1716,498 @@ export default function RaporPrintWorkspace({
 				</div>
 			)}
 
-			{/* Header Kontrol Cetak */}
-			<div className='print:hidden flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 sm:p-6 border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000]'>
-				<div className='space-y-1'>
-					{isKurikulumMode && (
-						<div className='flex items-center gap-2 mb-1'>
-							<Link
-								href={backHref}
-								className='inline-flex items-center gap-1 text-xs font-black text-gray-700 hover:text-black underline'>
-								<ArrowLeft className='w-3.5 h-3.5' />
-								<span>{backLabel}</span>
-							</Link>
-						</div>
-					)}
-					<h2 className='text-xl sm:text-2xl font-black text-black flex items-center gap-2'>
-						<Printer className='w-6 h-6 text-emerald-600' />
-						<span>{isKurikulumMode ? 'Pusat Cetak Rapor Kurikulum (Semua Rombel)' : 'Cetak Rapor Resmi (A4)'}</span>
-					</h2>
-					<p className='text-xs sm:text-sm font-medium text-gray-600'>
-						{isKurikulumMode
-							? 'Pratinjau dan cetak dokumen Rapor Pendidikan Kurikulum Merdeka seluruh rombel dengan paginasi A4 dinamis.'
-							: 'Pratinjau dokumen Rapor Pendidikan Kurikulum Merdeka dengan paginasi A4 dinamis agar tabel & tanda tangan tidak terpotong.'}
-					</p>
-				</div>
-
-				<div className='flex flex-wrap items-center gap-2.5'>
-					{isKurikulumMode && <AcademicPeriodChip />}
-					<button
-						type='button'
-						onClick={() => {
-							if (isSimulationMode) {
-								setIsSimulationMode(false);
-							} else {
-								setIsSimulationMode(true);
-								setActiveSheet('nilai');
-							}
-						}}
-						className={`px-3.5 py-2.5 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer ${
-							isSimulationMode
-								? 'bg-purple-300 hover:bg-purple-400 text-black'
-								: 'bg-white hover:bg-purple-100 text-black'
-						}`}>
-						<FlaskConical className='w-4 h-4' />
-						<span>{isSimulationMode ? 'Keluar Simulasi' : 'Simulasi Tata Letak'}</span>
-					</button>
-					<button
-						type='button'
-						onClick={() => handleGeneratePdf('open')}
-						disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
-						className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
-						{pdfActionLoading === 'open' ? (
-							<Loader2 className='w-4 h-4 animate-spin' />
-						) : (
-							<Printer className='w-4 h-4' />
+			{/* Panel Terpadu Pengaturan & Cetak Rapor */}
+			<div className='print:hidden bg-white border-3 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] overflow-hidden'>
+				{/* Bagian 1: Judul Halaman & Tombol Cetak Utama */}
+				<div className='p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 border-b-2 border-black/15'>
+					<div className='space-y-1'>
+						{isKurikulumMode && (
+							<div className='flex items-center gap-2 mb-1'>
+								<Link
+									href={backHref}
+									className='inline-flex items-center gap-1 text-xs font-black text-gray-700 hover:text-black underline'>
+									<ArrowLeft className='w-3.5 h-3.5' />
+									<span>{backLabel}</span>
+								</Link>
+							</div>
 						)}
-						<span>
-							{pdfActionLoading === 'open'
-								? 'Menyusun PDF A4...'
-								: effectiveSiswaId === 'ALL'
-								? `Cetak / Buka PDF (${students.length} Siswa)`
-								: activeSheet === 'semua'
-								? 'Cetak / Buka PDF Rapor (A4)'
-								: activeSheet === 'semester'
-								? 'Cetak / Buka PDF Nilai Semester'
-								: activeSheet === 'nilai'
-								? 'Cetak / Buka PDF Nilai (A4)'
-								: activeSheet === 'ekskul'
-								? 'Cetak / Buka PDF Penutup'
-								: activeSheet === 'cover'
-								? 'Cetak / Buka PDF Cover'
-								: activeSheet === 'sekolah'
-								? 'Cetak / Buka PDF Data Sekolah'
-								: 'Cetak / Buka PDF Biodata'}
-						</span>
-					</button>
-					<button
-						type='button'
-						onClick={() => handleGeneratePdf('download')}
-						disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
-						className='px-3.5 py-2.5 bg-emerald-300 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
-						{pdfActionLoading === 'download' ? (
-							<Loader2 className='w-4 h-4 animate-spin' />
-						) : (
-							<Download className='w-4 h-4' />
-						)}
-						<span>{pdfActionLoading === 'download' ? 'Mengunduh...' : 'Unduh PDF'}</span>
-					</button>
-					<button
-						type='button'
-						onClick={handleBrowserPrint}
-						disabled={isEffectiveLoading || displayedBundles.length === 0}
-						title='Alternatif cetak langsung HTML via dialog browser'
-						className='px-3 py-2.5 bg-white hover:bg-gray-100 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer'>
-						<Printer className='w-3.5 h-3.5' />
-						<span>Print Browser</span>
-					</button>
-				</div>
-			</div>
+						<h2 className='text-xl sm:text-2xl font-black text-black flex items-center gap-2'>
+							<Printer className='w-6 h-6 text-emerald-600' />
+							<span>{isKurikulumMode ? 'Pusat Cetak Rapor Kurikulum (Semua Rombel)' : 'Cetak Rapor Resmi (216×300mm)'}</span>
+						</h2>
+						<p className='text-xs sm:text-sm font-medium text-gray-600'>
+							{isKurikulumMode
+								? 'Pratinjau dan cetak dokumen Rapor Pendidikan Kurikulum Merdeka seluruh rombel dengan paginasi 216×300mm dinamis.'
+								: 'Pratinjau dokumen Rapor Pendidikan Kurikulum Merdeka dengan paginasi 216×300mm dinamis agar tabel & tanda tangan tidak terpotong.'}
+						</p>
+					</div>
 
-			{/* Bar Filter */}
-			{!isEffectiveLoading && (kelasList.length > 0 || isSimulationMode) && (
-				<div className='print:hidden space-y-3'>
-					{isSimulationMode && (
-						<div className='p-4 bg-purple-100 border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] space-y-2.5'>
-							<div className='flex flex-wrap items-center justify-between gap-2'>
-								<div className='flex items-center gap-2 text-xs sm:text-sm font-black text-black'>
-									<FlaskConical className='w-4 h-4 text-purple-700 shrink-0' />
-									<span>Mode Simulasi Tata Letak (Data Dummy di Memori — Tidak Mengubah Database)</span>
-								</div>
-								<button
-									type='button'
-									onClick={() => setIsSimulationMode(false)}
-									className='px-2.5 py-1 bg-white hover:bg-gray-100 text-black border border-black rounded-lg text-[11px] font-black cursor-pointer'>
-									Kembali ke Data Asli
-								</button>
-							</div>
-							<div className='flex flex-wrap items-center gap-1.5'>
-								<span className='text-[11px] font-bold text-purple-950 mr-1'>Pilih Skenario:</span>
-								{[
-									{ id: 'SIM-1', label: '1. Pas (10 Mapel)' },
-									{ id: 'SIM-2', label: '2. Padat (12 Mapel)' },
-									{ id: 'SIM-3', label: '3. Sangat Panjang (13 Mapel)' },
-									{ id: 'SIM-4', label: '4. 3 Mapel + Penutup' },
-									{ id: 'SIM-5', label: '5. Kosong (-)' },
-									{ id: 'ALL', label: 'Semua (5 Siswa)' },
-								].map((sc) => (
-									<button
-										key={sc.id}
-										type='button'
-										onClick={() => setSimSelectedSiswaId(sc.id)}
-										className={`px-2.5 py-1 text-[11px] font-black rounded-lg border border-black transition-all cursor-pointer ${
-											simSelectedSiswaId === sc.id
-												? 'bg-black text-yellow-300'
-												: 'bg-white text-black hover:bg-yellow-100'
-										}`}>
-										{sc.label}
-									</button>
-								))}
-							</div>
-						</div>
-					)}
-					<div className='p-4 sm:p-5 bg-white border-2 border-black rounded-2xl shadow-[3px_3px_0px_0px_#000] flex flex-wrap gap-4 items-center justify-between'>
-						<div className='flex flex-wrap items-center gap-3 w-full lg:w-auto'>
-							<div className='flex items-center gap-2'>
-								<Users className='w-4 h-4 text-emerald-700' />
-								<span className='text-xs font-black uppercase text-gray-600'>Kelas:</span>
-								{isSimulationMode ? (
-									<span className='px-3 py-1 bg-purple-200 border border-black rounded-lg text-xs font-black'>
-										VII.SIMULASI (Dummy Memori)
-									</span>
-								) : kelasList.length > 1 ? (
-									<select
-										value={selectedKelasId}
-										onChange={(e) => {
-											setSelectedKelasId(e.target.value);
-											setSelectedSiswaId('');
-											setBundleData(null);
-											setErrorMsg('');
-										}}
-										className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
-										{kelasList.map((k) => (
-											<option key={k.id} value={k.id}>
-												{k.nama_kelas || k.kelas}
-											</option>
-										))}
-									</select>
-								) : (
-									<span className='px-3 py-1 bg-yellow-200 border border-black rounded-lg text-xs font-black'>
-										{kelasList[0]?.nama_kelas || kelasList[0]?.kelas}
-									</span>
-								)}
-							</div>
-
-							<div className='flex items-center gap-2'>
-								<BookOpen className='w-4 h-4 text-blue-700' />
-								<span className='text-xs font-black uppercase text-gray-600'>Siswa:</span>
-								<select
-									value={effectiveSiswaId}
-									onChange={(e) =>
-										isSimulationMode
-											? setSimSelectedSiswaId(e.target.value)
-											: setSelectedSiswaId(e.target.value)
+					<div className='flex flex-wrap items-center gap-2.5'>
+						{isKurikulumMode && <AcademicPeriodChip />}
+						<div className='hidden' aria-hidden='true'>
+							<button
+								type='button'
+								onClick={() => {
+									if (isSimulationMode) {
+										setIsSimulationMode(false);
+									} else {
+										setIsSimulationMode(true);
+										setActiveSheet('nilai');
 									}
-									className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold max-w-xs cursor-pointer'>
-									<option value='ALL'>Semua Siswa Rombel ({students.length} Siswa)</option>
-									{students.map((s) => (
-										<option key={s.siswa.id} value={s.siswa.id}>
-											{s.siswa.nama_lengkap} ({s.siswa.nis || s.siswa.nisn || '-'})
-										</option>
+								}}
+								className={`px-3.5 py-2.5 font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] transition-all flex items-center gap-2 cursor-pointer ${
+									isSimulationMode
+										? 'bg-purple-300 hover:bg-purple-400 text-black'
+										: 'bg-white hover:bg-purple-100 text-black'
+								}`}>
+								<FlaskConical className='w-4 h-4' />
+								<span>{isSimulationMode ? 'Keluar Simulasi' : 'Simulasi Tata Letak'}</span>
+							</button>
+							<button
+								type='button'
+								onClick={() => handleGeneratePdf('open')}
+								disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
+								className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
+								{pdfActionLoading === 'open' ? (
+									<Loader2 className='w-4 h-4 animate-spin' />
+								) : (
+									<Printer className='w-4 h-4' />
+								)}
+								<span>
+									{pdfActionLoading === 'open'
+										? `Menyusun PDF (${pageGeo.isA4Compensation ? 'A4 → 216×300' : '216×300mm'})...`
+										: effectiveSiswaId === 'ALL'
+										? `Cetak / Buka PDF (${students.length} Siswa)`
+										: activeSheet === 'semua'
+										? `Cetak / Buka PDF Rapor (${pageGeo.isA4Compensation ? 'Mode A4' : '216×300mm'})`
+										: activeSheet === 'semester'
+										? 'Cetak / Buka PDF Nilai Semester'
+										: activeSheet === 'nilai'
+										? `Cetak / Buka PDF Nilai (${pageGeo.isA4Compensation ? 'Mode A4' : '216×300mm'})`
+										: activeSheet === 'ekskul'
+										? 'Cetak / Buka PDF Penutup'
+										: activeSheet === 'cover'
+										? 'Cetak / Buka PDF Cover'
+										: activeSheet === 'sekolah'
+										? 'Cetak / Buka PDF Data Sekolah'
+										: 'Cetak / Buka PDF Biodata'}
+								</span>
+							</button>
+							<button
+								type='button'
+								onClick={() => handleGeneratePdf('download')}
+								disabled={isEffectiveLoading || displayedBundles.length === 0 || Boolean(pdfActionLoading)}
+								className='px-3.5 py-2.5 bg-emerald-300 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
+								{pdfActionLoading === 'download' ? (
+									<Loader2 className='w-4 h-4 animate-spin' />
+								) : (
+									<Download className='w-4 h-4' />
+								)}
+								<span>{pdfActionLoading === 'download' ? 'Mengunduh...' : 'Unduh PDF'}</span>
+							</button>
+						</div>
+						<div className='inline-flex items-center gap-1.5'>
+							<button
+								type='button'
+								onClick={handleBrowserPrint}
+								disabled={isEffectiveLoading || displayedBundles.length === 0}
+								title='Cetak langsung HTML via dialog browser'
+								className='px-4 py-2.5 bg-yellow-300 hover:bg-yellow-400 text-black font-black text-xs sm:text-sm rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer'>
+								<Printer className='w-4 h-4' />
+								<span>Print Browser</span>
+							</button>
+							<button
+								type='button'
+								onClick={() => setShowPrintTutorial(true)}
+								disabled={isEffectiveLoading || displayedBundles.length === 0}
+								aria-label='Panduan Pengaturan Cetak'
+								title='Lihat panduan pengaturan Print Browser'
+								className='p-2.5 bg-white hover:bg-yellow-100 text-black font-black text-xs rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000] hover:translate-x-[1px] hover:translate-y-[1px] disabled:opacity-50 transition-all flex items-center justify-center cursor-pointer'>
+								<HelpCircle className='w-4 h-4' />
+							</button>
+						</div>
+					</div>
+				</div>
+
+				{/* Bagian 2: Kontrol Terpadu (Filter Data, Halaman Rapor, Titimangsa, Pilihan Kertas & Tips) */}
+				{!isEffectiveLoading && (kelasList.length > 0 || isSimulationMode) && (
+					<div className='divide-y-2 divide-black/10'>
+						{isSimulationMode && (
+							<div className='p-3.5 sm:px-5 bg-purple-100 space-y-2'>
+								<div className='flex flex-wrap items-center justify-between gap-2'>
+									<div className='flex items-center gap-2 text-xs sm:text-sm font-black text-black'>
+										<FlaskConical className='w-4 h-4 text-purple-700 shrink-0' />
+										<span>Mode Simulasi Tata Letak (Data Dummy di Memori — Tidak Mengubah Database)</span>
+									</div>
+									<button
+										type='button'
+										onClick={() => setIsSimulationMode(false)}
+										className='px-2.5 py-1 bg-white hover:bg-gray-100 text-black border border-black rounded-lg text-[11px] font-black cursor-pointer'>
+										Kembali ke Data Asli
+									</button>
+								</div>
+								<div className='flex flex-wrap items-center gap-1.5'>
+									<span className='text-[11px] font-bold text-purple-950 mr-1'>Pilih Skenario:</span>
+									{[
+										{ id: 'SIM-1', label: '1. Pas (10 Mapel)' },
+										{ id: 'SIM-2', label: '2. Padat (12 Mapel)' },
+										{ id: 'SIM-3', label: '3. Sangat Panjang (13 Mapel)' },
+										{ id: 'SIM-4', label: '4. 3 Mapel + Penutup' },
+										{ id: 'SIM-5', label: '5. Kosong (-)' },
+										{ id: 'ALL', label: 'Semua (5 Siswa)' },
+									].map((sc) => (
+										<button
+											key={sc.id}
+											type='button'
+											onClick={() => setSimSelectedSiswaId(sc.id)}
+											className={`px-2.5 py-1 text-[11px] font-black rounded-lg border border-black transition-all cursor-pointer ${
+												simSelectedSiswaId === sc.id
+													? 'bg-black text-yellow-300'
+													: 'bg-white text-black hover:bg-yellow-100'
+											}`}>
+											{sc.label}
+										</button>
 									))}
-								</select>
+								</div>
 							</div>
+						)}
 
-							<span className='px-2.5 py-1 bg-gray-100 text-black border border-black rounded-lg text-xs font-black'>
-								Semester {semester} • {tahunAjaran}
-							</span>
-
-							{showPrintStatus && !isSimulationMode && classPrintStatus && (
-								<div className='flex items-center gap-1.5'>
-									<span
-										className={`inline-flex items-center gap-1 px-2.5 py-1 border border-black rounded-lg text-xs font-black ${
-											classPrintStatus.is_printed_complete
-												? 'bg-emerald-200 text-emerald-950'
-												: 'bg-rose-100 text-rose-950'
-										}`}>
-										{classPrintStatus.is_printed_complete ? (
-											<>
-												<CheckCircle2 className='w-3.5 h-3.5' />
-												<span>Selesai Cetak</span>
-											</>
+						{/* Baris A: Filter Kelas, Siswa, Status Cetak & Titimangsa */}
+						<div className='px-4 py-3 sm:px-5 space-y-2.5'>
+							<div className='flex flex-wrap items-center justify-between gap-3'>
+								<div className='flex flex-wrap items-center gap-3'>
+									<div className='flex items-center gap-2'>
+										<Users className='w-4 h-4 text-emerald-700' />
+										<span className='text-xs font-black uppercase text-gray-600'>Kelas:</span>
+										{isSimulationMode ? (
+											<span className='px-3 py-1 bg-purple-200 border border-black rounded-lg text-xs font-black'>
+												VII.SIMULASI (Dummy Memori)
+											</span>
+										) : kelasList.length > 1 ? (
+											<select
+												value={selectedKelasId}
+												onChange={(e) => {
+													setSelectedKelasId(e.target.value);
+													setSelectedSiswaId('');
+													setBundleData(null);
+													setErrorMsg('');
+												}}
+												className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold cursor-pointer'>
+												{kelasList.map((k) => (
+													<option key={k.id} value={k.id}>
+														{k.nama_kelas || k.kelas}
+													</option>
+												))}
+											</select>
 										) : (
-											<>
-												<AlertCircle className='w-3.5 h-3.5' />
-												<span>Belum Ditandai Selesai Cetak</span>
-											</>
+											<span className='px-3 py-1 bg-yellow-200 border border-black rounded-lg text-xs font-black'>
+												{kelasList[0]?.nama_kelas || kelasList[0]?.kelas}
+											</span>
 										)}
+									</div>
+
+									<div className='flex items-center gap-2'>
+										<BookOpen className='w-4 h-4 text-blue-700' />
+										<span className='text-xs font-black uppercase text-gray-600'>Siswa:</span>
+										<select
+											value={effectiveSiswaId}
+											onChange={(e) =>
+												isSimulationMode
+													? setSimSelectedSiswaId(e.target.value)
+													: setSelectedSiswaId(e.target.value)
+											}
+											className='px-3 py-1.5 bg-gray-50 border-2 border-black rounded-xl text-xs font-bold max-w-xs cursor-pointer'>
+											<option value='ALL'>Semua Siswa Rombel ({students.length} Siswa)</option>
+											{students.map((s) => (
+												<option key={s.siswa.id} value={s.siswa.id}>
+													{s.siswa.nama_lengkap} ({s.siswa.nis || s.siswa.nisn || '-'})
+												</option>
+											))}
+										</select>
+									</div>
+
+									<span className='px-2.5 py-1 bg-gray-100 text-black border border-black rounded-lg text-xs font-black'>
+										Semester {semester} • {tahunAjaran}
 									</span>
-									{!readOnlyPrintStatus && (
+
+									{showPrintStatus && !isSimulationMode && classPrintStatus && (
+										<div className='flex items-center gap-1.5'>
+											<span
+												className={`inline-flex items-center gap-1 px-2.5 py-1 border border-black rounded-lg text-xs font-black ${
+													classPrintStatus.is_printed_complete
+														? 'bg-emerald-200 text-emerald-950'
+														: 'bg-rose-100 text-rose-950'
+												}`}>
+												{classPrintStatus.is_printed_complete ? (
+													<>
+														<CheckCircle2 className='w-3.5 h-3.5' />
+														<span>Selesai Cetak</span>
+													</>
+												) : (
+													<>
+														<AlertCircle className='w-3.5 h-3.5' />
+														<span>Belum Ditandai Selesai Cetak</span>
+													</>
+												)}
+											</span>
+											{!readOnlyPrintStatus && (
+												<button
+													type='button'
+													disabled={togglingPrintStatus}
+													onClick={handleToggleClassPrintStatus}
+													className='px-2.5 py-1 bg-white hover:bg-emerald-100 text-black border border-black rounded-lg text-xs font-black cursor-pointer disabled:opacity-50'>
+													{classPrintStatus.is_printed_complete
+														? 'Batal Selesai Cetak'
+														: 'Tandai Kelas Selesai Cetak'}
+												</button>
+											)}
+										</div>
+									)}
+								</div>
+
+								{/* Titimangsa Ringkas */}
+								<div className='flex items-center gap-2 flex-wrap'>
+									<Calendar className='w-4 h-4 text-purple-600 shrink-0' />
+									<span className='text-xs font-black text-black'>
+										Titimangsa: <strong>{tempatRaporDisplay}</strong>, <strong>{tanggalRaporDisplay || '-'}</strong>
+									</span>
+									{isOfficialDate ? (
+										<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-md'>
+											<CheckCircle2 className='w-3 h-3 text-emerald-700' />
+											<span>Disahkan Kurikulum</span>
+										</span>
+									) : customTanggalRapor ? (
+										<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-blue-100 text-blue-900 border border-blue-400 rounded-md'>
+											<Edit3 className='w-3 h-3 text-blue-700' />
+											<span>Disesuaikan Sesi Cetak</span>
+										</span>
+									) : (
+										<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-400 rounded-md'>
+											<AlertCircle className='w-3 h-3 text-amber-700' />
+											<span>Tanggal Otomatis Periode ({semester === 1 ? 'Ganjil' : 'Genap'})</span>
+										</span>
+									)}
+
+									{isEditingTitimangsa ? (
+										<div className='flex items-center gap-1.5 flex-wrap'>
+											<input
+												type='text'
+												value={customTempatRapor !== '' ? customTempatRapor : tempatRaporDisplay}
+												onChange={(e) => setCustomTempatRapor(e.target.value)}
+												placeholder='Kota / Tempat'
+												className='px-2 py-1 text-xs font-bold border-2 border-black rounded-lg w-32 bg-gray-50 focus:bg-yellow-50'
+											/>
+											<input
+												type='text'
+												value={customTanggalRapor !== '' ? customTanggalRapor : tanggalRaporDisplay}
+												onChange={(e) => setCustomTanggalRapor(e.target.value)}
+												placeholder='cth: 20 Desember 2026'
+												className='px-2 py-1 text-xs font-bold border-2 border-black rounded-lg w-40 bg-gray-50 focus:bg-yellow-50'
+											/>
+											<button
+												type='button'
+												onClick={() => setIsEditingTitimangsa(false)}
+												className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 text-black border border-black rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer'>
+												<Check className='w-3 h-3' /> Terapkan
+											</button>
+											{(customTanggalRapor || customTempatRapor) && (
+												<button
+													type='button'
+													onClick={() => {
+														setCustomTanggalRapor('');
+														setCustomTempatRapor('');
+														setIsEditingTitimangsa(false);
+													}}
+													className='px-2 py-1 bg-gray-200 hover:bg-gray-300 text-black border border-black rounded-lg text-xs font-bold cursor-pointer'
+													title='Kembalikan ke default'>
+													<RotateCcw className='w-3 h-3' />
+												</button>
+											)}
+										</div>
+									) : (
 										<button
 											type='button'
-											disabled={togglingPrintStatus}
-											onClick={handleToggleClassPrintStatus}
-											className='px-2.5 py-1 bg-white hover:bg-emerald-100 text-black border border-black rounded-lg text-xs font-black cursor-pointer disabled:opacity-50'>
-											{classPrintStatus.is_printed_complete
-												? 'Batal Selesai Cetak'
-												: 'Tandai Kelas Selesai Cetak'}
+											onClick={() => setIsEditingTitimangsa(true)}
+											className='px-2.5 py-1 bg-gray-100 hover:bg-yellow-200 text-black border border-black rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition-all'>
+											<Edit3 className='w-3 h-3' /> Ubah Tanggal Sesi
 										</button>
 									)}
+								</div>
+							</div>
+
+							{!isOfficialDate && !customTanggalRapor && (
+								<div className='px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] text-amber-900 font-medium flex items-center gap-2'>
+									<AlertCircle className='w-3.5 h-3.5 text-amber-600 shrink-0' />
+									<span>
+										<strong>Perhatian:</strong> Tanggal rapor <strong>{tanggalRaporDisplay}</strong> dihitung otomatis dari kalender semester ini ({semesterLabel}) karena tanggal resmi untuk tahun ajaran terkait belum ditetapkan di Manajemen Rapor.
+									</span>
 								</div>
 							)}
 						</div>
 
-						{/* Tab Navigasi Lembar */}
-						<div className='flex items-center gap-1.5 bg-gray-100 p-1.5 border-2 border-black rounded-xl flex-wrap'>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('semua')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-									activeSheet === 'semua' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								<span>Buku Lengkap</span>
-								{currentTingkat === 7 && (
-									<span
-										className={`text-[9.5px] px-1.5 py-0.5 rounded font-black uppercase ${
-											activeSheet === 'semua' ? 'bg-yellow-400 text-black' : 'bg-gray-200 text-gray-700'
-										}`}>
-										Default
-									</span>
-								)}
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('cover')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-									activeSheet === 'cover' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								Cover
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('sekolah')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-									activeSheet === 'sekolah' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								Data Sekolah
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('biodata')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-									activeSheet === 'biodata' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								Biodata Siswa
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('semester')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
-									activeSheet === 'semester' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								<span>Nilai Semester</span>
-								{(currentTingkat === 8 || currentTingkat === 9) && (
-									<span
-										className={`text-[9.5px] px-1.5 py-0.5 rounded font-black uppercase ${
-											activeSheet === 'semester' ? 'bg-yellow-400 text-black' : 'bg-gray-200 text-gray-700'
-										}`}>
-										Default
-									</span>
-								)}
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('nilai')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-									activeSheet === 'nilai' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								Lembar Nilai
-							</button>
-							<button
-								type='button'
-								onClick={() => setActiveSheet('ekskul')}
-								className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-									activeSheet === 'ekskul' ? 'bg-black text-white shadow-[1px_1px_0px_#000]' : 'text-gray-700 hover:bg-white'
-								}`}>
-								Lembar Penutup
-							</button>
-						</div>
-					</div>
-
-					{/* Bar Status Titimangsa */}
-					<div className='p-3 sm:px-5 sm:py-3 bg-white border-2 border-black rounded-2xl shadow-[2.5px_2.5px_0px_0px_#000] space-y-2'>
-						<div className='flex flex-wrap items-center justify-between gap-3'>
-							<div className='flex items-center gap-2.5 flex-wrap'>
-								<Calendar className='w-4 h-4 text-purple-600 shrink-0' />
-								<span className='text-xs font-black text-black'>
-									Titimangsa: <strong>{tempatRaporDisplay}</strong>, <strong>{tanggalRaporDisplay || '-'}</strong>
-								</span>
-
-								{isOfficialDate ? (
-									<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-md shadow-[1px_1px_0px_#000]'>
-										<CheckCircle2 className='w-3 h-3 text-emerald-700' />
-										<span>Disahkan Kurikulum</span>
-									</span>
-								) : customTanggalRapor ? (
-									<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-blue-100 text-blue-900 border border-blue-400 rounded-md shadow-[1px_1px_0px_#000]'>
-										<Edit3 className='w-3 h-3 text-blue-700' />
-										<span>Disesuaikan Sesi Cetak</span>
-									</span>
-								) : (
-									<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-400 rounded-md shadow-[1px_1px_0px_#000]'>
-										<AlertCircle className='w-3 h-3 text-amber-700' />
-										<span>Tanggal Otomatis Periode ({semester === 1 ? 'Ganjil' : 'Genap'})</span>
-									</span>
-								)}
+						{/* Baris B: Halaman yang Mau Diprint */}
+						<div className='px-4 py-3 sm:px-5 bg-gray-50/70 space-y-2'>
+							<div className='flex flex-wrap items-center gap-2'>
+								<span className='text-xs font-black text-black mr-1 shrink-0'>Halaman Dicetak:</span>
+								<div className='flex flex-wrap items-center gap-1.5'>
+									{[
+										{ id: 'semua', label: 'Buku Lengkap', isDefault: currentTingkat === 7 },
+										{ id: 'cover', label: 'Cover' },
+										{ id: 'sekolah', label: 'Data Sekolah' },
+										{ id: 'biodata', label: 'Biodata Siswa' },
+										{ id: 'semester', label: 'Nilai Semester', isDefault: currentTingkat === 8 || currentTingkat === 9 },
+										{ id: 'nilai', label: 'Lembar Nilai' },
+										{ id: 'ekskul', label: 'Lembar Penutup' },
+									].map((tab) => {
+										const isActive = activeSheet === tab.id;
+										return (
+											<button
+												key={tab.id}
+												type='button'
+												onClick={() => setActiveSheet(tab.id)}
+												className={`px-3 py-1.5 text-xs font-bold rounded-xl border-2 transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+													isActive
+														? 'bg-black text-white border-black shadow-[2px_2px_0px_0px_#facc15]'
+														: 'bg-white text-gray-800 border-gray-300 hover:border-black hover:bg-yellow-50'
+												}`}>
+												<span>{tab.label}</span>
+												{tab.isDefault && (
+													<span
+														className={`text-[9.5px] px-1.5 py-0.5 rounded font-black uppercase ${
+															isActive ? 'bg-yellow-400 text-black' : 'bg-gray-200 text-gray-700'
+														}`}>
+														Default
+													</span>
+												)}
+											</button>
+										);
+									})}
+								</div>
 							</div>
+						</div>
 
-							<div className='flex items-center gap-2'>
-								{isEditingTitimangsa ? (
-									<div className='flex items-center gap-1.5 flex-wrap'>
-										<input
-											type='text'
-											value={customTempatRapor !== '' ? customTempatRapor : tempatRaporDisplay}
-											onChange={(e) => setCustomTempatRapor(e.target.value)}
-											placeholder='Kota / Tempat'
-											className='px-2 py-1 text-xs font-bold border-2 border-black rounded-lg w-32 bg-gray-50 focus:bg-yellow-50'
-										/>
-										<input
-											type='text'
-											value={customTanggalRapor !== '' ? customTanggalRapor : tanggalRaporDisplay}
-											onChange={(e) => setCustomTanggalRapor(e.target.value)}
-											placeholder='cth: 20 Desember 2026'
-											className='px-2 py-1 text-xs font-bold border-2 border-black rounded-lg w-40 bg-gray-50 focus:bg-yellow-50'
-										/>
+						{/* Baris C: Pilihan Kertas Printer */}
+						<div className='px-4 py-3 sm:px-5 bg-white space-y-2'>
+							<div className='flex flex-wrap items-center justify-between gap-2.5'>
+								<div className='flex flex-wrap items-center gap-2'>
+									<span className='text-xs font-black text-black shrink-0'>Kertas Printer:</span>
+									<div className='inline-flex flex-wrap items-center gap-1 bg-gray-100 p-1 border-2 border-black rounded-xl'>
 										<button
 											type='button'
-											onClick={() => setIsEditingTitimangsa(false)}
-											className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 text-black border border-black rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer'>
-											<Check className='w-3 h-3' /> Terapkan
+											onClick={() => handleSelectPaperMode(RAPOR_PAPER_MODES.NATIVE_216X300)}
+											className={`px-2.5 py-1 text-[11px] font-black rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+												!pageGeo.isA4Compensation
+													? 'bg-black text-white shadow-[1px_1px_0px_#000]'
+													: 'text-gray-700 hover:bg-white'
+											}`}>
+											Ukuran Asli (216×300 mm)
 										</button>
-										{(customTanggalRapor || customTempatRapor) && (
+										<button
+											type='button'
+											onClick={() => handleSelectPaperMode(RAPOR_PAPER_MODES.A4_ON_216X300)}
+											className={`px-2.5 py-1 text-[11px] font-black rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+												pageGeo.isA4Compensation
+													? 'bg-emerald-400 text-black border border-black shadow-[1px_1px_0px_#000]'
+													: 'text-gray-700 hover:bg-white'
+											}`}>
+											Printer Hanya Ada A4 (Geser Tengah)
+										</button>
+									</div>
+								</div>
+
+								{pageGeo.isA4Compensation && (
+									<div className='flex flex-wrap items-center gap-2 text-[11px] font-bold'>
+										<div className='inline-flex items-center gap-1 bg-emerald-50 border border-black rounded-lg px-2 py-1'>
+											<span className='text-gray-700'>Geser Kanan:</span>
 											<button
 												type='button'
-												onClick={() => {
-													setCustomTanggalRapor('');
-													setCustomTempatRapor('');
-													setIsEditingTitimangsa(false);
-												}}
-												className='px-2 py-1 bg-gray-200 hover:bg-gray-300 text-black border border-black rounded-lg text-xs font-bold cursor-pointer'
-												title='Kembalikan ke default'>
-												<RotateCcw className='w-3 h-3' />
+												aria-label='Kurangi geser kanan'
+												onClick={() => handleAdjustA4Offset('x', -0.5)}
+												className='w-5 h-5 rounded bg-white border border-black font-black leading-none hover:bg-yellow-200 cursor-pointer'>
+												-
+											</button>
+											<span className='min-w-[44px] text-center font-black text-black'>
+												{pageGeo.offsetXMm >= 0 ? `+${pageGeo.offsetXMm}` : pageGeo.offsetXMm} mm
+											</span>
+											<button
+												type='button'
+												aria-label='Tambah geser kanan'
+												onClick={() => handleAdjustA4Offset('x', 0.5)}
+												className='w-5 h-5 rounded bg-white border border-black font-black leading-none hover:bg-yellow-200 cursor-pointer'>
+												+
+											</button>
+										</div>
+
+										<div className='inline-flex items-center gap-1 bg-emerald-50 border border-black rounded-lg px-2 py-1'>
+											<span className='text-gray-700'>Geser Bawah:</span>
+											<button
+												type='button'
+												aria-label='Kurangi geser bawah'
+												onClick={() => handleAdjustA4Offset('y', -0.5)}
+												className='w-5 h-5 rounded bg-white border border-black font-black leading-none hover:bg-yellow-200 cursor-pointer'>
+												-
+											</button>
+											<span className='min-w-[44px] text-center font-black text-black'>
+												{pageGeo.offsetYMm >= 0 ? `+${pageGeo.offsetYMm}` : pageGeo.offsetYMm} mm
+											</span>
+											<button
+												type='button'
+												aria-label='Tambah geser bawah'
+												onClick={() => handleAdjustA4Offset('y', 0.5)}
+												className='w-5 h-5 rounded bg-white border border-black font-black leading-none hover:bg-yellow-200 cursor-pointer'>
+												+
+											</button>
+										</div>
+
+										{(pageGeo.offsetXMm !== DEFAULT_A4_OFFSET_X_MM ||
+											pageGeo.offsetYMm !== DEFAULT_A4_OFFSET_Y_MM) && (
+											<button
+												type='button'
+												onClick={handleResetA4Offset}
+												className='px-2 py-1 bg-gray-100 hover:bg-gray-200 border border-black rounded-lg font-black flex items-center gap-1 cursor-pointer'
+												title='Kembalikan ke +3 mm kanan, +1.5 mm bawah'>
+												<RotateCcw className='w-3 h-3' /> Reset
 											</button>
 										)}
 									</div>
-								) : (
-									<button
-										type='button'
-										onClick={() => setIsEditingTitimangsa(true)}
-										className='px-2.5 py-1 bg-gray-100 hover:bg-yellow-200 text-black border border-black rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition-all'>
-										<Edit3 className='w-3 h-3' /> Ubah Tanggal Sesi
-									</button>
 								)}
 							</div>
+
+							{pageGeo.isA4Compensation && (
+								<div className='flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-400 rounded-xl text-[11px] text-emerald-950 font-medium'>
+									<CheckCircle2 className='w-3.5 h-3.5 text-emerald-700 shrink-0' />
+									<span>
+										<strong>Kompensasi Cetak A4 Aktif:</strong> Ukuran dokumen disesuaikan ke <strong>A4 (210 × 297 mm)</strong> dan isi digeser <strong>{pageGeo.offsetXMm >= 0 ? `+${pageGeo.offsetXMm}` : pageGeo.offsetXMm} mm ke kanan</strong> &amp; <strong>{pageGeo.offsetYMm >= 0 ? `+${pageGeo.offsetYMm}` : pageGeo.offsetYMm} mm ke bawah</strong> agar tetap simetris di tengah kertas <strong>216 × 300 mm</strong>.
+									</span>
+								</div>
+							)}
 						</div>
 
-						{!isOfficialDate && !customTanggalRapor && (
-							<div className='px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] text-amber-900 font-medium flex items-center gap-2'>
-								<AlertCircle className='w-3.5 h-3.5 text-amber-600 shrink-0' />
-								<span>
-									<strong>Perhatian:</strong> Tanggal rapor <strong>{tanggalRaporDisplay}</strong> dihitung otomatis dari kalender semester ini ({semesterLabel}) karena tanggal resmi untuk tahun ajaran terkait belum ditetapkan di Manajemen Rapor.
-								</span>
+						{/* Baris C: Tips Cetak Terintegrasi */}
+						{preparedSheetList.length > 0 && (
+							<div className='px-4 py-2 sm:px-5 bg-sky-50 text-[11px] font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2'>
+								{pageGeo.isA4Compensation ? (
+									<span>
+										💡 <strong>Tips Cetak Mode A4:</strong> Klik <strong>Print Browser</strong> → buka <strong>More settings</strong> → atur <strong>Paper size: A4</strong>, <strong>Margins: Default</strong>, <strong>Scale: Default</strong>, lalu <strong>unceklis</strong> <em>Two-sided</em> &amp; <em>Options</em>. Disarankan tes cetak 1 lembar dahulu.
+									</span>
+								) : (
+									<span>
+										💡 <strong>Tips Cetak Rapor:</strong> Klik <strong>Print Browser</strong> → buka <strong>More settings</strong> (<strong>Margins: Default</strong>, <strong>Scale: Default</strong>, unceklis <em>Two-sided</em> &amp; <em>Options</em>). Jika printer hanya menyediakan kertas <strong>A4</strong> dan hasil masih lebih ke kiri, aktifkan <strong>Printer Hanya Ada A4</strong> lalu geser kanan <strong>+3 s.d. +3.5 mm</strong>.
+									</span>
+								)}
+								<button
+									type='button'
+									onClick={() => setShowPrintTutorial(true)}
+									className='underline font-black text-sky-900 hover:text-black shrink-0 cursor-pointer'>
+									Lihat Panduan Gambar
+								</button>
 							</div>
 						)}
 					</div>
-				</div>
-			)}
+				)}
+			</div>
 
-			{/* Area Lembar Kertas A4 */}
+			{/* Area Lembar Kertas Rapor */}
 			{!isSimulationMode && kelasList.length === 0 && !loading ? (
 				<div className='p-8 bg-white border-2 border-black rounded-2xl shadow-[4px_4px_0px_0px_#000] text-center space-y-2 print:hidden'>
 					<AlertCircle className='w-8 h-8 mx-auto text-amber-500' />
@@ -2016,13 +2244,7 @@ export default function RaporPrintWorkspace({
 					<h3 className='text-base font-black text-black'>Belum Ada Data Siswa untuk Dicetak</h3>
 				</div>
 			) : (
-				<>
-					<div className='print:hidden px-3.5 py-2 bg-sky-50 border-2 border-black rounded-xl text-[11px] font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2'>
-						<span>
-							💡 <strong>Tips Cetak Presisi A4:</strong> Gunakan tombol <strong>Cetak / Buka PDF (A4)</strong> atau <strong>Unduh PDF</strong> agar ukuran kertas A4, margin, font, dan bebas URL <em>Headers &amp; Footers</em> terkunci seragam di semua browser (Chrome, Brave, Opera, HP). Untuk tombol cadangan <em>Print Browser</em>, pastikan Paper Size <strong>A4</strong> dan Skala <strong>100%</strong>.
-						</span>
-					</div>
-					<div id='rapor-print-container' className='block space-y-8 py-4 overflow-x-auto print:overflow-visible print:py-0 print:space-y-0'>
+				<div id='rapor-print-container' className='block space-y-8 py-4 overflow-x-auto print:overflow-visible print:py-0 print:space-y-0'>
 						{preparedSheetList.map((sheet, idx) => {
 							const isLastSheet = idx === preparedSheetList.length - 1;
 							const nextSheet = !isLastSheet ? preparedSheetList[idx + 1] : null;
@@ -2044,9 +2266,19 @@ export default function RaporPrintWorkspace({
 								</div>
 							);
 						})}
-					</div>
-				</>
+				</div>
 			)}
+
+			<BrowserPrintTutorialModal
+				isOpen={showPrintTutorial}
+				onClose={() => setShowPrintTutorial(false)}
+				onProceedPrint={handleConfirmPrintTutorial}
+				isA4Compensation={pageGeo.isA4Compensation}
+				offsetXMm={pageGeo.offsetXMm}
+				offsetYMm={pageGeo.offsetYMm}
+				onEnableA4Mode={() => handleSelectPaperMode(RAPOR_PAPER_MODES.A4_ON_216X300)}
+				onAdjustOffsetX={(delta) => handleAdjustA4Offset('x', delta)}
+			/>
 		</div>
 	);
 }
