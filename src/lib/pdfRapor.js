@@ -18,6 +18,7 @@ import {
 	formatStudentPhone,
 	formatStudentWali,
 	paginateRaporSubjects,
+	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
 	resolveRaporCoverMinistry,
 } from '@/lib/eraporPrintUtils';
@@ -477,10 +478,169 @@ function drawWaliSignatureOnly(doc, bundle, startY, { tempatRapor, tanggalRapor 
 	doc.text(`NIP. ${bundle?.kelas?.wali_nip || '-'}`, signCenterX, startY + 23.1, { align: 'center' });
 }
 
-function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRapor, tanggalRapor }) {
+/**
+ * Memilih tahap auto-fit Lembar Penutup (`RAPOR_CLOSING_FIT_STEPS`) terbesar yang muat
+ * pada halaman A4 PDF berdasarkan pengukuran teks nyata `jsPDF.splitTextToSize`.
+ */
+export function selectPdfClosingFitStep(
+	doc,
+	bundle,
+	startY,
+	{ semester = 1, autoFit = false } = {}
+) {
+	if (!autoFit) {
+		return {
+			stepIndex: 0,
+			step: RAPOR_CLOSING_FIT_STEPS[0],
+			fits: true,
+			extraEkskulPadY: 0,
+			extraAbsensiPadY: 0,
+			extraCatatanH: 0,
+			extraGapMm: 0,
+		};
+	}
+
+	const marginX = 11;
+	const contentW = PAGE_WIDTH_MM - marginX * 2;
+	const availableHeightMm = Math.max(120, PAGE_HEIGHT_MM - 10 - startY);
+	const ekskulList = bundle?.ekstrakurikuler || [];
+	const ekskulBody =
+		ekskulList.length === 0
+			? [['1.', '-', '-']]
+			: ekskulList.map((ex, i) => {
+					const predText = ex.predikat && ex.predikat !== '-' ? ex.predikat : '';
+					const ketText = ex.keterangan && ex.keterangan !== '-' ? ex.keterangan : '';
+					const summary = predText
+						? `${predText}${ketText ? ` — ${ketText}` : ''}`
+						: ketText || '-';
+					return [`${i + 1}.`, ex.nama_kegiatan || ex.nama_ekskul || '-', summary];
+			  });
+
+	const catatanWali = String(
+		bundle?.ketidakhadiran?.catatan_wali_kelas || bundle?.ketidakhadiran?.catatan || ''
+	).trim();
+	const isSem2 = Number(semester) === 2;
+	const plenoDecision = bundle?.pleno_keputusan?.keputusan || '';
+	const plenoNote = bundle?.pleno_keputusan?.catatan || '';
+	const decisionText =
+		plenoDecision || '(Keputusan kenaikan kelas / kelulusan belum ditetapkan di Pleno)';
+
+	for (let i = 0; i < RAPOR_CLOSING_FIT_STEPS.length; i++) {
+		const step = RAPOR_CLOSING_FIT_STEPS[i];
+		const lineH = step.fs * PT_TO_MM * 1.28;
+		const padH = step.pyMm * 2;
+
+		let ekskulH = 2 + (lineH + padH); // title + header row
+		ekskulBody.forEach((row) => {
+			doc.setFontSize(step.fs);
+			doc.setFont('helvetica', 'bold');
+			const nameLines = doc.splitTextToSize(String(row[1] || '-'), Math.max(20, 54.5 - padH)).length;
+			doc.setFont('helvetica', 'normal');
+			const sumLines = doc.splitTextToSize(String(row[2] || '-'), Math.max(40, 124 - padH)).length;
+			ekskulH += Math.max(nameLines, sumLines) * lineH + padH + 0.4;
+		});
+
+		const absensiH = 4 * (step.fs * PT_TO_MM * 1.22 + padH);
+
+		const catatanFs = catatanWali.length > 220 ? Math.max(7.2, step.fs - 0.8) : step.fs;
+		const catatanLineH = catatanFs * PT_TO_MM * 1.32;
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(catatanFs);
+		const catatanLines = doc.splitTextToSize(catatanWali || '-', contentW - 5).length;
+		const catatanBoxH = Math.max(catatanLineH + padH + 0.8, catatanLines * catatanLineH + padH + 0.8);
+		const catatanH = 2 + catatanBoxH;
+
+		let plenoH = 0;
+		if (isSem2) {
+			const plenoFs = Math.max(7.2, step.fs - 0.3);
+			const plenoLineH = plenoFs * PT_TO_MM * 1.26;
+			doc.setFont('helvetica', 'bold');
+			doc.setFontSize(step.fs);
+			const decLines = doc.splitTextToSize(decisionText, contentW - 5).length;
+			doc.setFont('helvetica', 'italic');
+			doc.setFontSize(Math.max(7, step.fs - 0.8));
+			const noteLines = plenoNote
+				? doc.splitTextToSize(`Catatan Pleno: ${plenoNote}`, contentW - 5).length
+				: 0;
+			plenoH = 11.5 + decLines * plenoLineH + (noteLines > 0 ? noteLines * plenoLineH + 1 : 0) + step.gapMm;
+		}
+
+		const signH = 8.6 + step.signGapMm + step.signSubGapMm + 8.6 + step.signGapMm;
+		const totalH = ekskulH + step.gapMm + absensiH + step.gapMm + catatanH + step.gapMm + plenoH + signH;
+
+		if (totalH <= availableHeightMm) {
+			let extraEkskulPadY = 0;
+			let extraAbsensiPadY = 0;
+			let extraCatatanH = 0;
+			let extraGapMm = 0;
+
+			// Bila font normal 9.5pt masih menyisakan ruang cukup besar, lebarkan baris ekskul & kotak catatan secara seragam
+			if (i === 0) {
+				const freeMm = availableHeightMm - totalH - 4.2;
+				if (freeMm >= 3) {
+					const ekskulCount = Math.max(1, ekskulBody.length);
+					const unitCount = ekskulCount + 1; // baris ekskul + kotak catatan wali kelas
+					const stretchBudget = Math.min(unitCount * 11.8, freeMm * 0.75);
+					const extraUnitH = stretchBudget / unitCount;
+
+					extraEkskulPadY = Number((extraUnitH / 2).toFixed(2));
+					if (extraEkskulPadY < 0.3) extraEkskulPadY = 0;
+
+					extraCatatanH = Number((extraEkskulPadY * 2).toFixed(2));
+					if (extraCatatanH < 0.6) extraCatatanH = 0;
+
+					const absensiBudget = Math.min(3 * 4.2, freeMm * 0.1);
+					extraAbsensiPadY = Number((absensiBudget / 3 / 2).toFixed(2));
+					if (extraAbsensiPadY < 0.25) extraAbsensiPadY = 0;
+
+					const usedMm =
+						extraEkskulPadY * 2 * ekskulCount + extraCatatanH + extraAbsensiPadY * 2 * 3;
+					const remainingMm = Math.max(0, freeMm - usedMm);
+					extraGapMm = Number(Math.min(3.7, remainingMm / 4).toFixed(2));
+					if (extraGapMm < 0.3) extraGapMm = 0;
+				}
+			}
+
+			return {
+				stepIndex: i,
+				step,
+				fits: true,
+				extraEkskulPadY,
+				extraAbsensiPadY,
+				extraCatatanH,
+				extraGapMm,
+			};
+		}
+	}
+
+	const lastIdx = RAPOR_CLOSING_FIT_STEPS.length - 1;
+	return {
+		stepIndex: lastIdx,
+		step: RAPOR_CLOSING_FIT_STEPS[lastIdx],
+		fits: false,
+		extraEkskulPadY: 0,
+		extraAbsensiPadY: 0,
+		extraCatatanH: 0,
+		extraGapMm: 0,
+	};
+}
+
+function drawClosingSections(
+	doc,
+	bundle,
+	sekolah,
+	startY,
+	{ semester, tempatRapor, tanggalRapor, autoFit = false }
+) {
 	const marginX = 11;
 	const contentW = PAGE_WIDTH_MM - marginX * 2;
 	let y = startY;
+
+	const { step, extraEkskulPadY, extraAbsensiPadY, extraCatatanH, extraGapMm } =
+		selectPdfClosingFitStep(doc, bundle, startY, { semester, autoFit });
+	const bodyFs = step.fs;
+	const cellPad = step.pyMm;
+	const sectionGap = step.gapMm + extraGapMm;
 
 	const ekskulList = bundle?.ekstrakurikuler || [];
 	const catatanWali = String(
@@ -493,7 +653,7 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 	// 1. Kegiatan Ekstrakurikuler
 	doc.setTextColor(0, 0, 0);
 	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(9.5);
+	doc.setFontSize(bodyFs);
 	doc.text('KEGIATAN EKSTRAKURIKULER', marginX, y);
 	y += 2;
 
@@ -518,11 +678,11 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 		theme: 'grid',
 		styles: {
 			font: 'helvetica',
-			fontSize: 9.5,
+			fontSize: bodyFs,
 			textColor: [0, 0, 0],
 			lineColor: [0, 0, 0],
 			lineWidth: 0.3,
-			cellPadding: 1.6,
+			cellPadding: Number((cellPad + extraEkskulPadY).toFixed(2)),
 			valign: 'middle',
 			overflow: 'linebreak',
 		},
@@ -531,6 +691,7 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 			textColor: [0, 0, 0],
 			fontStyle: 'bold',
 			halign: 'center',
+			cellPadding: cellPad,
 		},
 		columnStyles: {
 			0: { cellWidth: 9.5, halign: 'center' },
@@ -539,7 +700,7 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 		},
 	});
 
-	y = (doc.lastAutoTable?.finalY || y + 18) + 4.2;
+	y = (doc.lastAutoTable?.finalY || y + 18) + sectionGap;
 
 	// 2. Ketidakhadiran
 	autoTable(doc, {
@@ -559,17 +720,18 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 		theme: 'grid',
 		styles: {
 			font: 'helvetica',
-			fontSize: 9.5,
+			fontSize: bodyFs,
 			textColor: [0, 0, 0],
 			lineColor: [0, 0, 0],
 			lineWidth: 0.3,
-			cellPadding: 1.5,
+			cellPadding: Number((Math.max(0.7, cellPad - 0.1) + extraAbsensiPadY).toFixed(2)),
 			valign: 'middle',
 		},
 		headStyles: {
 			fillColor: [243, 244, 246],
 			textColor: [0, 0, 0],
 			fontStyle: 'bold',
+			cellPadding: Math.max(0.7, cellPad - 0.1),
 		},
 		columnStyles: {
 			0: { cellWidth: 38.5, fontStyle: 'bold' },
@@ -578,82 +740,96 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 		},
 	});
 
-	y = (doc.lastAutoTable?.finalY || y + 22) + 4.8;
+	y = (doc.lastAutoTable?.finalY || y + 22) + sectionGap;
 
 	// 3. Catatan Wali Kelas
 	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(9.5);
+	doc.setFontSize(bodyFs);
 	doc.text('CATATAN WALI KELAS', marginX, y);
 	y += 2;
 
-	const catatanFontSize = catatanWali.length > 220 ? 8.5 : 9.5;
-	const catatanLineH = catatanFontSize * PT_TO_MM * 1.35;
+	const catatanFontSize = catatanWali.length > 220 ? Math.max(7.2, bodyFs - 0.8) : bodyFs;
+	const catatanLineH = catatanFontSize * PT_TO_MM * 1.32;
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(catatanFontSize);
 	const catatanLines = doc.splitTextToSize(catatanWali || '-', contentW - 5);
-	const catatanBoxH = Math.max(12, catatanLines.length * catatanLineH + 4.5);
+	const catatanBoxH =
+		Math.max(catatanLineH + cellPad * 2 + 0.8, catatanLines.length * catatanLineH + cellPad * 2 + 0.8) +
+		extraCatatanH;
 
 	doc.setDrawColor(0, 0, 0);
 	doc.setLineWidth(0.3);
 	doc.roundedRect(marginX, y, contentW, catatanBoxH, 1.2, 1.2);
+	const catatanCapH = catatanFontSize * PT_TO_MM * 0.72;
+	const catatanVisualH = Math.max(0, catatanLines.length - 1) * catatanLineH + catatanCapH;
+	const catatanStartY = y + (catatanBoxH - catatanVisualH) / 2 + catatanCapH;
 	catatanLines.forEach((line, idx) => {
-		doc.text(line, marginX + 2.5, y + 4.5 + idx * catatanLineH);
+		doc.text(line, marginX + 2.5, catatanStartY + idx * catatanLineH);
 	});
-	y += catatanBoxH + 4.5;
+	y += catatanBoxH + sectionGap;
 
 	// 4. Keputusan Pleno Kenaikan Kelas / Kelulusan (Khusus Semester 2)
 	if (isSem2) {
 		const decisionText =
 			plenoDecision || '(Keputusan kenaikan kelas / kelulusan belum ditetapkan di Pleno)';
+		const plenoFs = Math.max(7.2, bodyFs - 0.3);
+		const plenoLineH = plenoFs * PT_TO_MM * 1.26;
 		doc.setFont('helvetica', 'bold');
-		doc.setFontSize(9.2);
+		doc.setFontSize(bodyFs);
 		const decisionLines = doc.splitTextToSize(decisionText, contentW - 5);
+		const noteFs = Math.max(7, bodyFs - 0.8);
+		doc.setFont('helvetica', 'italic');
+		doc.setFontSize(noteFs);
 		const noteLines = plenoNote
 			? doc.splitTextToSize(`Catatan Pleno: ${plenoNote}`, contentW - 5)
 			: [];
 		const plenoBoxH =
-			12.5 + decisionLines.length * 4.1 + (noteLines.length > 0 ? noteLines.length * 3.8 + 1 : 0);
+			11.5 + decisionLines.length * plenoLineH + (noteLines.length > 0 ? noteLines.length * plenoLineH + 1 : 0);
 
 		doc.roundedRect(marginX, y, contentW, plenoBoxH, 1.2, 1.2);
 		doc.setFont('helvetica', 'bold');
-		doc.setFontSize(9.5);
-		doc.text('KEPUTUSAN :', marginX + 2.5, y + 4.5);
+		doc.setFontSize(bodyFs);
+		doc.text('KEPUTUSAN :', marginX + 2.5, y + 4.3);
 
 		doc.setFont('helvetica', 'normal');
-		doc.setFontSize(9);
+		doc.setFontSize(plenoFs);
 		doc.text(
 			'Berdasarkan pencapaian kompetensi pada semester ke-1 dan ke-2, peserta didik ditetapkan :',
 			marginX + 2.5,
-			y + 9.2
+			y + 8.8
 		);
 
 		doc.setFont('helvetica', 'bold');
-		doc.setFontSize(9.5);
+		doc.setFontSize(bodyFs);
 		decisionLines.forEach((line, idx) => {
-			doc.text(line, marginX + 2.5, y + 14 + idx * 4.1);
+			doc.text(line, marginX + 2.5, y + 13.3 + idx * plenoLineH);
 		});
 
 		if (noteLines.length > 0) {
 			doc.setFont('helvetica', 'italic');
-			doc.setFontSize(8.5);
-			const noteStartY = y + 14 + decisionLines.length * 4.1 + 1;
+			doc.setFontSize(noteFs);
+			const noteStartY = y + 13.3 + decisionLines.length * plenoLineH + 1;
 			noteLines.forEach((line, idx) => {
-				doc.text(line, marginX + 2.5, noteStartY + idx * 3.8);
+				doc.text(line, marginX + 2.5, noteStartY + idx * plenoLineH);
 			});
 		}
 
-		y += plenoBoxH + 4.5;
+		y += plenoBoxH + sectionGap;
 	}
 
 	// 5. Blok 3 Tanda Tangan Resmi (Kepala Sekolah selalu di bawah baris NIP Wali Kelas)
 	const remainingForSign = PAGE_HEIGHT_MM - 10 - y;
-	const signGapTop = remainingForSign < 48 ? 12 : 14.5;
+	const signGapTop = autoFit
+		? Math.min(step.signGapMm, remainingForSign < 48 ? 11 : step.signGapMm)
+		: remainingForSign < 48
+		? 12
+		: 14.5;
 
 	const leftSignX = 46;
 	const rightSignX = 164;
 	const centerSignX = PAGE_WIDTH_MM / 2;
 
-	doc.setFontSize(9.5);
+	doc.setFontSize(bodyFs);
 	doc.setFont('helvetica', 'bold');
 	doc.text('Mengetahui,', leftSignX, y, { align: 'center' });
 	doc.text('Orang Tua / Wali,', leftSignX, y + 4.3, { align: 'center' });
@@ -669,7 +845,12 @@ function drawClosingSections(doc, bundle, sekolah, startY, { semester, tempatRap
 	const waliNipY = y + 8.6 + signGapTop;
 	doc.text(`NIP. ${bundle?.kelas?.wali_nip || '-'}`, rightSignX, waliNipY, { align: 'center' });
 
-	const kepsekY = waliNipY + (remainingForSign < 58 ? 5.5 : 8);
+	const kepsekGap = autoFit
+		? Math.min(step.signSubGapMm, remainingForSign < 56 ? 5 : step.signSubGapMm)
+		: remainingForSign < 58
+		? 5.5
+		: 8;
+	const kepsekY = waliNipY + kepsekGap;
 	doc.setFont('helvetica', 'bold');
 	doc.text('Mengetahui,', centerSignX, kepsekY, { align: 'center' });
 	doc.text(`Kepala ${sekolah?.nama_sekolah || 'Sekolah'},`, centerSignX, kepsekY + 4.3, {
@@ -825,6 +1006,7 @@ function drawClosingSheet(doc, bundle, sekolah, { semester, semesterLabel, tahun
 		semester,
 		tempatRapor,
 		tanggalRapor,
+		autoFit: true,
 	});
 }
 

@@ -2,9 +2,12 @@ import {
 	buildERaporExportFilename,
 	buildRaporSimulationBundle,
 	computeBalancedRowHeightPx,
+	estimateClosingBlockHeightMm,
 	estimateFitStep,
 	estimateSubjectRowHeightMm,
+	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
+	selectClosingFitStep,
 	formatBirthPlaceDate,
 	formatGenderIndo,
 	formatStudentNameTitleCase,
@@ -147,6 +150,41 @@ describe('eraporPrintUtils', () => {
 
 			const sixHeavy = Array.from({ length: 6 }, (_, i) => makeMapel(i + 1, 260));
 			expect(computeBalancedRowHeightPx(sixHeavy)).toBeNull();
+		});
+
+		it('memilih tahap auto-fit Lembar Penutup sesuai kepadatan ekskul, catatan, dan pleno', () => {
+			const light = selectClosingFitStep(
+				{
+					ekskuls: [{ nama_kegiatan: 'Pramuka', predikat: 'Baik', keterangan: 'Aktif latihan mingguan.' }],
+					catatan: 'Belajar dengan baik.',
+					semester: 1,
+				},
+				242
+			);
+			expect(light.stepIndex).toBe(0);
+			expect(light.step.fs).toBe(9.5);
+			expect(light.fits).toBe(true);
+
+			const heavy = selectClosingFitStep(
+				{
+					ekskuls: [
+						{ nama_kegiatan: 'Pramuka', predikat: 'Sangat Baik', keterangan: 'Sangat aktif mengikuti kegiatan kepramukaan mingguan dan perkemahan regu.' },
+						{ nama_kegiatan: 'Aswaja', predikat: 'Baik', keterangan: 'Aktif dan tertib mengikuti kegiatan keaswajaan dan amaliah keagamaan warga Nahdliyin.' },
+						{ nama_kegiatan: 'Khot', predikat: 'Sangat Baik', keterangan: 'Mampu menulis kaidah kaligrafi khat naskhi dan tulisan Arab dengan sangat rapi dan indah.' },
+						{ nama_kegiatan: 'Koding dan Kecerdasan Artifisial (KKA)', predikat: 'Sangat Baik', keterangan: 'Menunjukkan penguasaan sangat baik dalam berpikir komputasional, menyusun logika pemrograman dasar (koding), serta memahami prinsip dan etika pemanfaatan kecerdasan artifisial secara kreatif dan bertanggung jawab.' },
+						{ nama_kegiatan: "Tahfidz Al-Qur'an", predikat: 'Baik', keterangan: 'Disiplin menambah ziyadah dan memutqinkan hafalan Al-Qur\'an secara tartil bersama pembimbing.' },
+						{ nama_kegiatan: 'Hadrah & Seni Islami', predikat: 'Baik', keterangan: 'Terampil membawakan lantunan shalawat dan seni hadrah dengan kompak pada kegiatan pesantren.' },
+					],
+					catatan: 'Ananda menunjukkan perkembangan akademik serta akhlak yang sangat konsisten sepanjang tahun ajaran. Pertahankan semangat belajar, kedisiplinan ibadah berjamaah, serta keaktifan di berbagai kegiatan sekolah.',
+					semester: 2,
+					hasPleno: true,
+				},
+				242
+			);
+			expect(heavy.stepIndex).toBeGreaterThan(0);
+			expect(heavy.stepIndex).toBeLessThan(RAPOR_CLOSING_FIT_STEPS.length);
+			expect(heavy.step.fs).toBeLessThan(9.5);
+			expect(estimateClosingBlockHeightMm({ ekskuls: [], catatan: '-', semester: 1 })).toBeGreaterThan(100);
 		});
 	});
 

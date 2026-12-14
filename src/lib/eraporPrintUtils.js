@@ -266,6 +266,178 @@ export function estimateFitStep(subjects = [], budgetMm = 186) {
 }
 
 /**
+ * Tahapan auto-fit Lembar Penutup E-Rapor (Ekskul, Ketidakhadiran, Catatan, Pleno, 3 TTD)
+ * dari paling longgar (9.5pt) hingga paling padat (7.5pt) agar tetap muat 1 halaman A4.
+ */
+export const RAPOR_CLOSING_FIT_STEPS = [
+	{
+		fs: 9.5,
+		lh: 1.38,
+		py: 4,
+		pyMm: 1.6,
+		gapMm: 4.2,
+		gapPx: 12,
+		signGapMm: 14.5,
+		signGapRem: 3.25,
+		signSubGapMm: 7.5,
+		signMbPx: 12,
+		cplName: 26,
+		cplSummary: 54,
+		cplCatatan: 82,
+		lineMm: 4.2,
+	},
+	{
+		fs: 9,
+		lh: 1.32,
+		py: 3,
+		pyMm: 1.3,
+		gapMm: 3.4,
+		gapPx: 9,
+		signGapMm: 13.5,
+		signGapRem: 2.9,
+		signSubGapMm: 6.5,
+		signMbPx: 9,
+		cplName: 28,
+		cplSummary: 58,
+		cplCatatan: 88,
+		lineMm: 3.85,
+	},
+	{
+		fs: 8.5,
+		lh: 1.26,
+		py: 2,
+		pyMm: 1.0,
+		gapMm: 2.6,
+		gapPx: 7,
+		signGapMm: 12,
+		signGapRem: 2.55,
+		signSubGapMm: 5.5,
+		signMbPx: 7,
+		cplName: 30,
+		cplSummary: 63,
+		cplCatatan: 94,
+		lineMm: 3.5,
+	},
+	{
+		fs: 8,
+		lh: 1.22,
+		py: 2,
+		pyMm: 0.85,
+		gapMm: 2.0,
+		gapPx: 5,
+		signGapMm: 11,
+		signGapRem: 2.3,
+		signSubGapMm: 4.8,
+		signMbPx: 5,
+		cplName: 32,
+		cplSummary: 68,
+		cplCatatan: 100,
+		lineMm: 3.25,
+	},
+	{
+		fs: 7.5,
+		lh: 1.18,
+		py: 1,
+		pyMm: 0.7,
+		gapMm: 1.6,
+		gapPx: 4,
+		signGapMm: 10,
+		signGapRem: 2.05,
+		signSubGapMm: 4.2,
+		signMbPx: 4,
+		cplName: 35,
+		cplSummary: 74,
+		cplCatatan: 108,
+		lineMm: 2.95,
+	},
+];
+
+/**
+ * Mengestimasi tinggi blok penutup (mm) untuk tahap auto-fit tertentu.
+ */
+export function estimateClosingHeightForStep(
+	{
+		ekskuls = [],
+		catatan = '',
+		semester = 1,
+		hasPleno = false,
+	} = {},
+	stepIndex = 0
+) {
+	const step =
+		RAPOR_CLOSING_FIT_STEPS[
+			Math.min(Math.max(0, stepIndex), RAPOR_CLOSING_FIT_STEPS.length - 1)
+		];
+	const ekskulList =
+		Array.isArray(ekskuls) && ekskuls.length > 0
+			? ekskuls
+			: [{ nama_ekskul: '-', predikat: '-', keterangan: '-' }];
+
+	const ekskulRowsHeight = ekskulList.reduce((sum, ex) => {
+		const nama = String(ex?.nama_kegiatan || ex?.nama_ekskul || '-').trim();
+		const predText = ex?.predikat && ex.predikat !== '-' ? String(ex.predikat).trim() : '';
+		const ketText = ex?.keterangan && ex.keterangan !== '-' ? String(ex.keterangan).trim() : '';
+		const summary = predText
+			? `${predText}${ketText ? ` — ${ketText}` : ''}`
+			: ketText || '-';
+		const nameLines = Math.max(1, Math.ceil(Math.max(1, nama.length) / step.cplName));
+		const summaryLines = summary
+			.split(/\r?\n/)
+			.reduce((acc, p) => acc + Math.max(1, Math.ceil(Math.max(1, p.length) / step.cplSummary)), 0);
+		const lines = Math.max(nameLines, summaryLines);
+		return sum + step.pyMm * 2 + 1.2 + lines * step.lineMm;
+	}, 0);
+	const ekskulSectionMm = 11.5 + ekskulRowsHeight + step.gapMm;
+
+	const absensiSectionMm = 19 + step.pyMm * 4 + step.gapMm;
+
+	const cleanCatatan = String(catatan || '-').trim() || '-';
+	const catatanLines = Math.max(
+		1,
+		cleanCatatan
+			.split(/\r?\n/)
+			.reduce((acc, p) => acc + Math.max(1, Math.ceil(Math.max(1, p.length) / step.cplCatatan)), 0)
+	);
+	const catatanBoxMm = Math.max(
+		step.pyMm * 2 + 1.2 + step.lineMm,
+		catatanLines * step.lineMm + step.pyMm * 2 + 1.2
+	);
+	const catatanSectionMm = 5.5 + catatanBoxMm + step.gapMm;
+
+	const plenoSectionMm =
+		parseInt(semester, 10) === 2 || hasPleno ? 14 + step.lineMm * 2 + step.gapMm : 0;
+	const signatureSectionMm = 20 + step.signGapMm * 2 + step.signSubGapMm;
+
+	return Math.round(
+		ekskulSectionMm + absensiSectionMm + catatanSectionMm + plenoSectionMm + signatureSectionMm
+	);
+}
+
+/**
+ * Memilih tahap auto-fit Lembar Penutup terkecil (stepIndex 0..N-1) yang muat dalam budgetMm.
+ */
+export function selectClosingFitStep(closingContext = {}, budgetMm = 242) {
+	for (let i = 0; i < RAPOR_CLOSING_FIT_STEPS.length; i++) {
+		const est = estimateClosingHeightForStep(closingContext, i);
+		if (est <= budgetMm) {
+			return {
+				stepIndex: i,
+				step: RAPOR_CLOSING_FIT_STEPS[i],
+				estimatedHeightMm: est,
+				fits: true,
+			};
+		}
+	}
+	const lastIdx = RAPOR_CLOSING_FIT_STEPS.length - 1;
+	return {
+		stepIndex: lastIdx,
+		step: RAPOR_CLOSING_FIT_STEPS[lastIdx],
+		estimatedHeightMm: estimateClosingHeightForStep(closingContext, lastIdx),
+		fits: false,
+	};
+}
+
+/**
  * Mengestimasi tinggi blok penutup (Ekskul + Ketidakhadiran + Catatan + Pleno Sem 2 + 3 Tanda Tangan) dalam mm.
  */
 export function estimateClosingBlockHeightMm({
@@ -274,24 +446,7 @@ export function estimateClosingBlockHeightMm({
 	semester = 1,
 	hasPleno = false,
 } = {}) {
-	const ekskulList = Array.isArray(ekskuls) && ekskuls.length > 0 ? ekskuls : [{ keterangan: '-' }];
-	const ekskulRowsHeight = ekskulList.reduce((sum, ex) => {
-		const ket = String(ex?.keterangan || '-').trim();
-		const lines = Math.max(1, Math.ceil(Math.max(1, ket.length) / 46));
-		return sum + 5 + lines * 4;
-	}, 0);
-	const ekskulSectionMm = 12 + ekskulRowsHeight;
-
-	const absensiSectionMm = 22;
-
-	const catatanLen = Math.max(30, String(catatan || '-').trim().length);
-	const catatanLines = Math.max(1, Math.ceil(catatanLen / 82));
-	const catatanSectionMm = 11 + catatanLines * 4.1;
-
-	const plenoSectionMm = parseInt(semester, 10) === 2 || hasPleno ? 22 : 0;
-	const signatureSectionMm = 44;
-
-	return Math.round(ekskulSectionMm + absensiSectionMm + catatanSectionMm + plenoSectionMm + signatureSectionMm);
+	return estimateClosingHeightForStep({ ekskuls, catatan, semester, hasPleno }, 0);
 }
 
 /**

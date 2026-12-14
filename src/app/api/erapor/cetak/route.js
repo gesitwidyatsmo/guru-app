@@ -13,11 +13,15 @@ import {
 	verifyWaliKelasAccess,
 } from '@/lib/eraporAuth';
 import {
+	convertInformatikaScoreToKka,
 	convertMapelScoreToEkskul,
 	getDefaultNarasiEkskul,
 	getOfficialEkskulName,
 	isEkskulApplicableForTingkat,
+	isInformatikaMapel,
+	isKkaEkskul,
 	isMatchingEkskulMapel,
+	normalizeKkaConfig,
 } from '@/lib/eraporEkskulUtils';
 
 export const dynamic = 'force-dynamic';
@@ -102,14 +106,16 @@ export async function GET(request) {
 		}
 
 		// 1. Ambil Profil Sekolah (via server cache 5 menit) & pengaturan rapor
-		const [profil, raporPengaturanRow, extraSettingsRow] = await Promise.all([
+		const [profil, raporPengaturanRow, extraSettingsRow, kkaSettingsRow] = await Promise.all([
 			getCachedProfilSekolah(supabase),
 			supabase.from('rapor_pengaturan').select('*').limit(1).maybeSingle(),
 			supabase.from('app_settings').select('value').eq('key', 'rapor_settings').maybeSingle(),
+			supabase.from('app_settings').select('value').eq('key', 'rapor_kka_config').maybeSingle(),
 		]);
 
 		const setRapor = raporPengaturanRow.data || {};
 		const extraSet = extraSettingsRow.data?.value || {};
+		const kkaConfig = normalizeKkaConfig(kkaSettingsRow.data?.value);
 
 		const namaSekolah = profil.nama_sekolah || 'SMP IT TEBUIRENG 4 AL-ISHLAH';
 		const alamatSekolah =
@@ -220,6 +226,10 @@ export async function GET(request) {
 				.select('id, mapel, nama_resmi, kelompok, tingkat')
 				.or('kelompok.eq.Ekskul,id.in.("MP-ASW","MP-KHOT")'),
 		]);
+
+		const informatikaMapelIds = (mapelList || [])
+			.filter((m) => isInformatikaMapel(m.id, m))
+			.map((m) => m.id);
 
 		const siswaIds = siswaList.map((s) => s.id);
 		const kelasIds = (kelasList || []).map((k) => k.id).filter(Boolean);
@@ -465,6 +475,7 @@ export async function GET(request) {
 					const tingkatSiswa = extractTingkat(effectiveKelasNama);
 					const userEkskuls = [...(ekskulMap[siswa.id] || [])].filter((e) => {
 						const eName = e.nama_ekskul || e.nama_kegiatan || '';
+						if (isKkaEkskul(eName, kkaConfig)) return false;
 						return isEkskulApplicableForTingkat(eName, tingkatSiswa);
 					});
 
@@ -525,6 +536,22 @@ export async function GET(request) {
 							userEkskuls.push(syncedItem);
 						}
 					});
+
+					// Sinkronkan otomatis Ekskul KKA (Koding & Kecerdasan Artifisial) dari nilai mapel Informatika
+					if (
+						kkaConfig.enabled &&
+						isEkskulApplicableForTingkat(kkaConfig.nama_ekskul, tingkatSiswa, kkaConfig.tingkat)
+					) {
+						let infScore = null;
+						for (const infId of informatikaMapelIds) {
+							const rawVal = sNilaiKuantitatif[infId];
+							if (rawVal !== undefined && rawVal !== null && rawVal !== '' && !Number.isNaN(parseFloat(rawVal))) {
+								infScore = rawVal;
+								break;
+							}
+						}
+						userEkskuls.push(convertInformatikaScoreToKka(infScore, kkaConfig));
+					}
 
 					const hasPramuka = userEkskuls.some((e) =>
 						(e.nama_ekskul || e.nama_kegiatan || '').toLowerCase().includes('pramuka')

@@ -239,4 +239,45 @@ describe('buildERaporMonitoringData', () => {
 		expect(res.kelas_list[0].below_kktp_count).toBe(2);
 		expect(res.grade_audit.mapel_stats).toHaveLength(2);
 	});
+
+	it('menampilkan baris monitoring Ekskul KKA otomatis dari nilai mapel Informatika untuk kelas 7, 8, dan 9', () => {
+		const mapelsWithInf = [
+			...baseMapels,
+			{ id: '8jv4ubj8f', mapel: 'Informatika', nama_resmi: 'Informatika', kelompok: 'B', urutan: 10 },
+		];
+		const res = buildERaporMonitoringData({
+			kelasList: baseKelas,
+			siswaList: baseSiswa,
+			mapelList: mapelsWithInf,
+			kbmRows: [
+				...baseKbm,
+				{ id_user: 'U-GURU2', kelas: 'VII.A', mapel: 'Informatika' },
+			],
+			usersList: baseUsers,
+			nkRows: [
+				{ kelas_id: 'KLS-7A', mapel_id: '8jv4ubj8f', siswa_id: 'S-1', nilai_akhir: 90, updated_at: '2026-12-10T10:00:00Z' },
+				{ kelas_id: 'KLS-7A', mapel_id: '8jv4ubj8f', siswa_id: 'S-2', nilai_akhir: 84, updated_at: '2026-12-10T10:05:00Z' },
+				{ kelas_id: 'KLS-9A', mapel_id: '8jv4ubj8f', siswa_id: 'S-4', nilai_akhir: 88, updated_at: '2026-12-10T10:10:00Z' },
+			],
+			semester: 1,
+			tahunAjaran: '2026/2027',
+		});
+
+		const kkaRow = res.matrix.wali_rows.find((r) => r.id === '__EKSKUL_KKA__');
+		expect(kkaRow).toBeDefined();
+		expect(kkaRow.label).toBe('Koding dan Kecerdasan Artifisial (KKA)');
+		expect(res.matrix.wali_cells['KLS-7A____EKSKUL_KKA__']).toMatchObject({
+			count: 2,
+			status: 'selesai',
+			guru_nama: 'Bu IPA',
+		});
+		expect(res.matrix.wali_cells['KLS-8A____EKSKUL_KKA__']).toMatchObject({
+			count: 0,
+			status: 'belum',
+		});
+		expect(res.matrix.wali_cells['KLS-9A____EKSKUL_KKA__']).toMatchObject({
+			count: 1,
+			status: 'selesai',
+		});
+	});
 });

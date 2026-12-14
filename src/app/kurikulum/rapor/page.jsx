@@ -33,7 +33,12 @@ import {
 import Loader from '@/app/components/loading';
 import AcademicPeriodChip, { ArchiveBanner } from '@/app/components/AcademicPeriodChip';
 import { useAcademic } from '@/context/AcademicContext';
-import { normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
+import {
+	DEFAULT_KKA_CONFIG,
+	convertInformatikaScoreToKka,
+	normalizeKkaConfig,
+	normalizeTingkatArray,
+} from '@/lib/eraporEkskulUtils';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { getJenjangConfig, parseTingkatNumber } from '@/lib/jenjangUtils';
@@ -119,6 +124,9 @@ export default function KurikulumRaporManagementPage() {
 	const [newTemplate, setNewTemplate] = useState({ kategori: 'Motivasi & Pendampingan', judul: '', isi_catatan: '' });
 	const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 	const [subTabEkskulCatatan, setSubTabEkskulCatatan] = useState('ekskul');
+	const [kkaConfig, setKkaConfig] = useState(() => normalizeKkaConfig(DEFAULT_KKA_CONFIG));
+	const [savingKka, setSavingKka] = useState(false);
+	const [kkaPreviewScore, setKkaPreviewScore] = useState('88');
 
 	// 4. Data Pleno Kenaikan Kelas
 	const [selectedPlenoKelasId, setSelectedPlenoKelasId] = useState('');
@@ -441,10 +449,11 @@ export default function KurikulumRaporManagementPage() {
 	const fetchInitialData = useCallback(async () => {
 		try {
 			setLoading(true);
-			const [resKelas, resEkskul, resTemplate, resAuth, pProfile] = await Promise.all([
+			const [resKelas, resEkskul, resTemplate, resKka, resAuth, pProfile] = await Promise.all([
 				fetch('/api/kelas'),
 				fetch('/api/erapor/master-ekskul'),
 				fetch('/api/erapor/template-catatan'),
+				fetch('/api/erapor/kka-config').catch(() => null),
 				fetch('/api/auth/me').catch(() => null),
 				fetchSchoolProfile().catch(() => DEFAULT_PROFIL_SEKOLAH),
 			]);
@@ -474,6 +483,11 @@ export default function KurikulumRaporManagementPage() {
 
 			if (resTemplate.ok) {
 				setTemplateList(await resTemplate.json());
+			}
+
+			if (resKka && resKka.ok) {
+				const kkaJson = await resKka.json().catch(() => null);
+				if (kkaJson) setKkaConfig(normalizeKkaConfig(kkaJson));
 			}
 		} catch (err) {
 			console.error('Error fetching kurikulum rapor data:', err);
@@ -841,6 +855,63 @@ export default function KurikulumRaporManagementPage() {
 		}
 	};
 
+	// Pengaturan Ekskul KKA (Otomatis dari Nilai Informatika)
+	const handleSaveKkaConfig = async () => {
+		if (isReadOnlyKepsek || savingKka) return;
+		try {
+			setSavingKka(true);
+			const res = await fetch('/api/erapor/kka-config', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(kkaConfig),
+			});
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				showToast(json.error || 'Gagal menyimpan konfigurasi KKA', 'error');
+				return;
+			}
+			if (json.config) setKkaConfig(normalizeKkaConfig(json.config));
+			showToast('Konfigurasi Ekskul KKA berhasil disimpan!');
+		} catch (err) {
+			showToast('Gagal menyimpan konfigurasi KKA: ' + err.message, 'error');
+		} finally {
+			setSavingKka(false);
+		}
+	};
+
+	const handleResetKkaDefault = () => {
+		if (isReadOnlyKepsek) return;
+		setKkaConfig(normalizeKkaConfig(DEFAULT_KKA_CONFIG));
+		showToast('Template & skala KKA dikembalikan ke default SMP. Klik Simpan untuk menerapkan.');
+	};
+
+	const handleToggleKkaTingkat = (targetTingkat) => {
+		if (isReadOnlyKepsek) return;
+		const num = parseInt(targetTingkat, 10);
+		setKkaConfig((prev) => {
+			const cur = Array.isArray(prev.tingkat) ? prev.tingkat : [];
+			const next = cur.includes(num)
+				? cur.filter((x) => x !== num)
+				: [...cur, num].sort((a, b) => a - b);
+			return { ...prev, tingkat: next };
+		});
+	};
+
+	const handleUpdateKkaRule = (ruleKey, field, value) => {
+		if (isReadOnlyKepsek) return;
+		setKkaConfig((prev) => ({
+			...prev,
+			rules: (prev.rules || []).map((r) => {
+				if (r.key !== ruleKey) return r;
+				if (field === 'min_score') {
+					const parsed = value === '' ? 0 : Math.max(0, Math.min(100, parseInt(value, 10) || 0));
+					return { ...r, min_score: parsed };
+				}
+				return { ...r, [field]: value };
+			}),
+		}));
+	};
+
 	// Fetch Data Pleno Kenaikan Kelas
 	const fetchPlenoData = useCallback(async () => {
 		if (!selectedPlenoKelasId) return;
@@ -1200,7 +1271,7 @@ export default function KurikulumRaporManagementPage() {
 			{/* ========================================================================= */}
 			{activeTab === 'ekskul_catatan' && (
 				<div className='space-y-6'>
-					<div className='flex gap-2 border-b-2 border-black pb-2'>
+					<div className='flex flex-wrap gap-2 border-b-2 border-black pb-2'>
 						<button
 							onClick={() => setSubTabEkskulCatatan('ekskul')}
 							className={`px-4 py-2 rounded-xl text-xs font-black border-2 border-black cursor-pointer transition-all ${
@@ -1209,6 +1280,15 @@ export default function KurikulumRaporManagementPage() {
 									: 'bg-gray-100 hover:bg-white'
 							}`}>
 							🏆 Master Ekstrakurikuler ({ekskulList.length})
+						</button>
+						<button
+							onClick={() => setSubTabEkskulCatatan('kka')}
+							className={`px-4 py-2 rounded-xl text-xs font-black border-2 border-black cursor-pointer transition-all ${
+								subTabEkskulCatatan === 'kka'
+									? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
+									: 'bg-gray-100 hover:bg-white'
+							}`}>
+							🤖 Ekskul KKA (Informatika)
 						</button>
 						<button
 							onClick={() => setSubTabEkskulCatatan('catatan')}
@@ -1518,6 +1598,220 @@ export default function KurikulumRaporManagementPage() {
 										<p className='text-xs text-gray-700 leading-relaxed italic'>&ldquo;{t.isi_catatan}&rdquo;</p>
 									</div>
 								))}
+							</div>
+						</div>
+					)}
+
+					{/* SUBTAB C: PENGATURAN EKSKUL KKA (DARI NILAI INFORMATIKA) */}
+					{subTabEkskulCatatan === 'kka' && (
+						<div className='bg-white p-6 sm:p-8 border-3 border-black rounded-3xl shadow-[4px_4px_0px_0px_#000] space-y-6'>
+							<div className='flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-2 border-black pb-4'>
+								<div className='space-y-1'>
+									<div className='flex items-center gap-2 flex-wrap'>
+										<h3 className='text-lg font-black text-black'>
+											Koding dan Kecerdasan Artifisial (KKA) — Otomatis dari Informatika
+										</h3>
+										<span
+											className={`px-2.5 py-0.5 border border-black rounded-lg text-[11px] font-black ${
+												kkaConfig.enabled ? 'bg-emerald-200 text-emerald-950' : 'bg-gray-200 text-gray-700'
+											}`}>
+											{kkaConfig.enabled ? 'Aktif di E-Rapor' : 'Nonaktif'}
+										</span>
+									</div>
+									<p className='text-xs text-gray-600'>
+										Atur skala konversi nilai angka mapel <strong>Informatika</strong> menjadi predikat dan deskripsi capaian ekstrakurikuler KKA SMP (Kelas 7, 8, dan 9).
+									</p>
+								</div>
+
+								<div className='flex items-center gap-2 flex-wrap'>
+									<button
+										type='button'
+										onClick={handleResetKkaDefault}
+										disabled={isReadOnlyKepsek || savingKka}
+										className='px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-black border-2 border-black rounded-xl text-xs font-black cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										Reset Default SMP
+									</button>
+									<button
+										type='button'
+										onClick={handleSaveKkaConfig}
+										disabled={isReadOnlyKepsek || savingKka}
+										className='px-4 py-2 bg-yellow-300 hover:bg-yellow-400 text-black border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										<Save className='w-4 h-4' />
+										<span>{savingKka ? 'Menyimpan...' : 'Simpan Pengaturan KKA'}</span>
+									</button>
+								</div>
+							</div>
+
+							{/* Pengaturan Umum KKA */}
+							<div className='grid grid-cols-1 md:grid-cols-12 gap-4 p-4 bg-gray-50 border-2 border-black rounded-2xl'>
+								<div className='md:col-span-5'>
+									<label className='block text-[10px] font-black uppercase text-gray-600 mb-1'>
+										Nama Ekstrakurikuler di Rapor
+									</label>
+									<input
+										type='text'
+										disabled={isReadOnlyKepsek}
+										value={kkaConfig.nama_ekskul}
+										onChange={(e) => setKkaConfig((prev) => ({ ...prev, nama_ekskul: e.target.value }))}
+										placeholder='Koding dan Kecerdasan Artifisial (KKA)'
+										className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-bold disabled:opacity-60'
+									/>
+								</div>
+
+								<div className='md:col-span-4'>
+									<label className='block text-[10px] font-black uppercase text-gray-600 mb-1.5'>
+										Berlaku untuk Jenjang Kelas
+									</label>
+									<div className='flex items-center gap-2 flex-wrap'>
+										{[7, 8, 9].map((t) => {
+											const isChecked = (kkaConfig.tingkat || []).includes(t);
+											return (
+												<label
+													key={t}
+													className={`px-3 py-1.5 rounded-xl border-2 border-black text-xs font-black cursor-pointer flex items-center gap-1.5 select-none transition-all ${
+														isChecked
+															? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
+															: 'bg-white text-gray-400 hover:bg-gray-100'
+													}`}>
+													<input
+														type='checkbox'
+														disabled={isReadOnlyKepsek}
+														checked={isChecked}
+														onChange={() => handleToggleKkaTingkat(t)}
+														className='w-3.5 h-3.5 accent-black rounded cursor-pointer'
+													/>
+													<span>Kelas {t}</span>
+												</label>
+											);
+										})}
+									</div>
+								</div>
+
+								<div className='md:col-span-3 flex flex-col justify-between'>
+									<label className='block text-[10px] font-black uppercase text-gray-600 mb-1.5'>
+										Status Sinkronisasi
+									</label>
+									<button
+										type='button'
+										disabled={isReadOnlyKepsek}
+										onClick={() => setKkaConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
+										className={`px-3 py-2 rounded-xl border-2 border-black text-xs font-black cursor-pointer transition-all shadow-[2px_2px_0px_#000] disabled:opacity-50 disabled:cursor-not-allowed ${
+											kkaConfig.enabled ? 'bg-emerald-300 text-black' : 'bg-gray-200 text-gray-700'
+										}`}>
+										{kkaConfig.enabled ? '✓ Aktif (Sinkron Otomatis)' : '✗ Nonaktif'}
+									</button>
+								</div>
+							</div>
+
+							{/* Tabel Skala Konversi & Deskripsi Rapor */}
+							<div className='space-y-3'>
+								<div className='flex items-center justify-between'>
+									<h4 className='text-sm font-black text-black'>
+										Skala Konversi Nilai Informatika &amp; Deskripsi Capaian Rapor
+									</h4>
+									<span className='text-[11px] font-bold text-gray-500'>
+										Dievaluasi berurutan dari batas tertinggi ke terendah
+									</span>
+								</div>
+
+								<div className='space-y-3'>
+									{(kkaConfig.rules || []).map((rule, rIdx) => {
+										const isLowest = rule.key === 'kurang';
+										const prevRule = rIdx > 0 ? kkaConfig.rules[rIdx - 1] : null;
+										const upperBound = prevRule ? Math.max(0, Number(prevRule.min_score) - 1) : 100;
+										const rangeText = isLowest
+											? `< ${kkaConfig.rules[rIdx - 1]?.min_score ?? 60}`
+											: `${rule.min_score} – ${upperBound}`;
+
+										return (
+											<div
+												key={rule.key}
+												className='p-4 bg-gray-50 border-2 border-black rounded-2xl grid grid-cols-1 md:grid-cols-12 gap-3 items-start'>
+												<div className='md:col-span-2 space-y-1'>
+													<label className='block text-[10px] font-black uppercase text-gray-600'>
+														Batas Min (≥)
+													</label>
+													<input
+														type='number'
+														min='0'
+														max='100'
+														disabled={isReadOnlyKepsek || isLowest}
+														value={rule.min_score}
+														onChange={(e) => handleUpdateKkaRule(rule.key, 'min_score', e.target.value)}
+														className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-black disabled:bg-gray-100 disabled:text-gray-500'
+													/>
+													<span className='inline-block text-[10px] font-bold text-indigo-700'>
+														Rentang: {rangeText}
+													</span>
+												</div>
+
+												<div className='md:col-span-3 space-y-1'>
+													<label className='block text-[10px] font-black uppercase text-gray-600'>
+														Predikat Rapor
+													</label>
+													<input
+														type='text'
+														disabled={isReadOnlyKepsek}
+														value={rule.predikat}
+														onChange={(e) => handleUpdateKkaRule(rule.key, 'predikat', e.target.value)}
+														placeholder='Sangat Baik / A'
+														className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-black disabled:opacity-60'
+													/>
+												</div>
+
+												<div className='md:col-span-7 space-y-1'>
+													<label className='block text-[10px] font-black uppercase text-gray-600'>
+														Deskripsi Capaian KKA (Tercetak di E-Rapor)
+													</label>
+													<textarea
+														rows='2'
+														disabled={isReadOnlyKepsek}
+														value={rule.deskripsi}
+														onChange={(e) => handleUpdateKkaRule(rule.key, 'deskripsi', e.target.value)}
+														className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-medium leading-relaxed disabled:opacity-60'
+													/>
+												</div>
+											</div>
+										);
+									})}
+								</div>
+							</div>
+
+							{/* Simulasi Live */}
+							<div className='p-4 bg-purple-50 border-2 border-black rounded-2xl flex flex-col sm:flex-row sm:items-center gap-4'>
+								<div className='sm:w-48 shrink-0 space-y-1'>
+									<label className='block text-[10px] font-black uppercase text-purple-900'>
+										Uji Nilai Informatika
+									</label>
+									<input
+										type='number'
+										min='0'
+										max='100'
+										value={kkaPreviewScore}
+										onChange={(e) => setKkaPreviewScore(e.target.value)}
+										placeholder='0 - 100'
+										className='w-full px-3 py-2 bg-white border-2 border-black rounded-xl text-xs font-black'
+									/>
+								</div>
+								<div className='flex-1 text-xs space-y-1'>
+									{(() => {
+										const preview = convertInformatikaScoreToKka(kkaPreviewScore, kkaConfig);
+										return (
+											<>
+												<div className='flex items-center gap-2 flex-wrap'>
+													<span className='font-black text-purple-950'>Hasil di E-Rapor:</span>
+													<span className='px-2.5 py-0.5 bg-yellow-300 border border-black rounded-lg font-black text-[11px]'>
+														{preview.nama_ekskul}
+													</span>
+													<span className='px-2.5 py-0.5 bg-emerald-200 border border-black rounded-lg font-black text-[11px]'>
+														Predikat: {preview.predikat}
+													</span>
+												</div>
+												<p className='text-gray-800 italic leading-relaxed'>&ldquo;{preview.keterangan}&rdquo;</p>
+											</>
+										);
+									})()}
+								</div>
 							</div>
 						</div>
 					)}

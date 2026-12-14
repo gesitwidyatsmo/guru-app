@@ -33,6 +33,7 @@ import {
 	formatStudentWali,
 	getTingkatKelas,
 	paginateRaporSubjects,
+	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
 	resolveRaporCoverMinistry,
 } from '@/lib/eraporPrintUtils';
@@ -45,6 +46,16 @@ function applyFitStep(sheet, stepIndex) {
 	sheet.style.setProperty('--cap-lh', String(s.lh));
 	sheet.style.setProperty('--cap-py', `${s.py}px`);
 	sheet.style.setProperty('--mapel-fs', `${s.mapelFs}pt`);
+}
+
+function applyClosingFitStep(sheet, stepIndex) {
+	const s = RAPOR_CLOSING_FIT_STEPS[stepIndex];
+	sheet.style.setProperty('--cls-fs', `${s.fs}pt`);
+	sheet.style.setProperty('--cls-lh', String(s.lh));
+	sheet.style.setProperty('--cls-py', `${s.py}px`);
+	sheet.style.setProperty('--cls-gap', `${s.gapPx}px`);
+	sheet.style.setProperty('--cls-sign-gap', `${s.signGapRem}rem`);
+	sheet.style.setProperty('--cls-sign-mb', `${s.signMbPx}px`);
 }
 
 // Regangan baris saat deskripsi sedikit: sisakan ~4mm cadangan, maks. tambahan ~12mm per baris.
@@ -153,6 +164,160 @@ function FitGradeSheet({ fitKey, header, table, footer }) {
 				{table}
 			</div>
 			<div className='rapor-fixed-foot'>{footer}</div>
+			<div ref={spacerRef} className='rapor-fixed-spacer' aria-hidden='true' />
+		</div>
+	);
+}
+
+/**
+ * Lembar Penutup berukuran tetap A4 dengan auto-fit bertahap (9.5pt -> 7.5pt) bila daftar
+ * ekstrakurikuler + catatan wali kelas + keputusan pleno + 3 TTD padat, sehingga tetap muat 1 lembar.
+ */
+function FitClosingSheet({ fitKey, header, content }) {
+	const sheetRef = useRef(null);
+	const areaRef = useRef(null);
+	const spacerRef = useRef(null);
+	const [fitState, setFitState] = useState({ step: 0, overflow: false });
+
+	const runFit = useCallback(() => {
+		const sheet = sheetRef.current;
+		const area = areaRef.current;
+		const spacer = spacerRef.current;
+		if (!sheet || !area) return;
+
+		const ekskulRows = Array.from(area.querySelectorAll('.rapor-closing-ekskul-table tbody > tr'));
+		const absensiRows = Array.from(area.querySelectorAll('.rapor-closing-absensi-table tbody > tr'));
+		const catatanBox = area.querySelector('.rapor-closing-catatan-box');
+
+		const resetStretch = () => {
+			ekskulRows.forEach((r) => {
+				r.style.height = '';
+			});
+			absensiRows.forEach((r) => {
+				r.style.height = '';
+			});
+			if (catatanBox) catatanBox.style.minHeight = '';
+		};
+
+		resetStretch();
+		sheet.classList.remove('rapor-fit-overflow');
+
+		let chosen = RAPOR_CLOSING_FIT_STEPS.length - 1;
+		let fits = false;
+		for (let i = 0; i < RAPOR_CLOSING_FIT_STEPS.length; i++) {
+			applyClosingFitStep(sheet, i);
+			if (area.scrollHeight <= area.clientHeight + 1) {
+				chosen = i;
+				fits = true;
+				break;
+			}
+		}
+		if (!fits) sheet.classList.add('rapor-fit-overflow');
+
+		// Bila pada font 9.5pt masih ada ruang kosong lega, lebarkan baris tabel & kotak catatan secara proporsional
+		if (fits && chosen === 0 && spacer) {
+			const freePx = spacer.offsetHeight - FILL_RESERVE_PX;
+			if (freePx >= 12) {
+				const baseEkskulHeights = ekskulRows.map((r) => r.offsetHeight);
+				const baseAbsensiHeights = absensiRows.map((r) => r.offsetHeight);
+				const baseCatatanHeight = catatanBox ? catatanBox.offsetHeight : 0;
+
+				const unitCount = ekskulRows.length + (catatanBox ? 1 : 0);
+				const extraPerUnit =
+					unitCount > 0 ? Math.min(45, Math.floor((freePx * 0.75) / unitCount)) : 0;
+
+				const extraEkskulPerRow = ekskulRows.length > 0 ? extraPerUnit : 0;
+				if (extraEkskulPerRow >= 2) {
+					ekskulRows.forEach((r, idx) => {
+						r.style.height = `${baseEkskulHeights[idx] + extraEkskulPerRow}px`;
+					});
+				}
+
+				const extraCatatan = catatanBox ? extraPerUnit : 0;
+				if (catatanBox && extraCatatan >= 2) {
+					catatanBox.style.minHeight = `${baseCatatanHeight + extraCatatan}px`;
+				}
+
+				const extraAbsPerRow =
+					absensiRows.length > 0
+						? Math.min(16, Math.floor((freePx * 0.1) / absensiRows.length))
+						: 0;
+				if (extraAbsPerRow >= 2) {
+					absensiRows.forEach((r, idx) => {
+						r.style.height = `${baseAbsensiHeights[idx] + extraAbsPerRow}px`;
+					});
+				}
+
+				const usedPx =
+					(extraEkskulPerRow >= 2 ? extraEkskulPerRow * ekskulRows.length : 0) +
+					(extraCatatan >= 2 ? extraCatatan : 0) +
+					(extraAbsPerRow >= 2 ? extraAbsPerRow * absensiRows.length : 0);
+				const remainingForGaps = Math.max(0, freePx - usedPx);
+				const extraGap = Math.min(14, Math.floor(remainingForGaps / 4));
+				if (extraGap >= 2) {
+					sheet.style.setProperty(
+						'--cls-gap',
+						`${RAPOR_CLOSING_FIT_STEPS[0].gapPx + extraGap}px`
+					);
+				}
+
+				// Pengaman bila pembulatan sub-pixel membuat area melebihi batas halaman
+				if (area.scrollHeight > area.clientHeight + 1) {
+					resetStretch();
+					applyClosingFitStep(sheet, 0);
+				}
+			}
+		}
+
+		setFitState((prev) =>
+			prev.step === chosen && prev.overflow === !fits ? prev : { step: chosen, overflow: !fits }
+		);
+	}, []);
+
+	useIsoLayoutEffect(() => {
+		runFit();
+	}, [runFit, fitKey]);
+
+	useEffect(() => {
+		let cancelled = false;
+		if (typeof document !== 'undefined' && document.fonts?.ready) {
+			document.fonts.ready.then(() => {
+				if (!cancelled) runFit();
+			});
+		}
+		const onBeforePrint = () => {
+			if (typeof window !== 'undefined' && window.matchMedia?.('print')?.matches) return;
+			runFit();
+		};
+		window.addEventListener('beforeprint', onBeforePrint);
+		return () => {
+			cancelled = true;
+			window.removeEventListener('beforeprint', onBeforePrint);
+		};
+	}, [runFit, fitKey]);
+
+	const activeStep = RAPOR_CLOSING_FIT_STEPS[fitState.step];
+
+	return (
+		<div
+			ref={sheetRef}
+			className='rapor-sheet rapor-sheet-fixed bg-white mx-auto outline outline-4 outline-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a]'>
+			{(fitState.overflow || fitState.step > 0) && (
+				<div
+					className={`print:hidden absolute top-1.5 right-3 z-10 px-2 py-0.5 rounded-md border text-[9px] font-black font-sans ${
+						fitState.overflow
+							? 'bg-rose-100 text-rose-900 border-rose-500'
+							: 'bg-sky-50 text-sky-900 border-sky-300'
+					}`}>
+					{fitState.overflow
+						? '⚠ Lembar penutup sangat padat: tidak muat 1 lembar walau font 7.5pt — ringkas catatan/ekskul'
+						: `Auto-fit penutup: font ${activeStep.fs}pt`}
+				</div>
+			)}
+			<div className='rapor-fixed-head'>{header}</div>
+			<div ref={areaRef} className='rapor-closing-area'>
+				{content}
+			</div>
 			<div ref={spacerRef} className='rapor-fixed-spacer' aria-hidden='true' />
 		</div>
 	);
@@ -905,23 +1070,28 @@ export default function RaporPrintWorkspace({
 		const isSem2 = Number(semester) === 2;
 		const plenoDecision = bundle.pleno_keputusan?.keputusan || '';
 		const plenoNote = bundle.pleno_keputusan?.catatan || '';
-		const denseCatatanClass = catatanWali.length > 220 ? 'text-[8.5pt] leading-snug' : 'text-[9.5pt] leading-relaxed';
 
 		return (
-			<div className='rapor-closing-section space-y-3 text-[9.5pt]'>
+			<div
+				className='rapor-closing-section flex flex-col'
+				style={{
+					gap: 'var(--cls-gap, 12px)',
+					fontSize: 'var(--cls-fs, 9.5pt)',
+					lineHeight: 'var(--cls-lh, 1.38)',
+				}}>
 				{/* Ekstrakurikuler */}
 				<div className='rapor-no-break'>
-					<h4 className='font-bold mb-1 uppercase text-[9.5pt]'>Kegiatan Ekstrakurikuler</h4>
-					<table className='w-full border-collapse border border-black text-[9.5pt]' style={{ tableLayout: 'fixed' }}>
+					<h4 className='font-bold mb-1 uppercase text-[1em]'>Kegiatan Ekstrakurikuler</h4>
+					<table className='rapor-closing-ekskul-table w-full border-collapse border border-black text-[1em]' style={{ tableLayout: 'fixed' }}>
 						<thead>
 							<tr className='bg-gray-100 font-bold text-center text-black'>
-								<th className='border border-black p-1 text-center' style={{ width: '36px' }}>
+								<th className='border border-black rapor-closing-cell text-center' style={{ width: '36px' }}>
 									No
 								</th>
-								<th className='border border-black p-1 px-1.5 text-center' style={{ width: '205px' }}>
+								<th className='border border-black rapor-closing-cell text-center' style={{ width: '205px' }}>
 									Nama Kegiatan Ekstrakurikuler
 								</th>
-								<th className='border border-black p-1 px-1.5 text-center'>
+								<th className='border border-black rapor-closing-cell text-center'>
 									Predikat & Keterangan
 								</th>
 							</tr>
@@ -929,9 +1099,9 @@ export default function RaporPrintWorkspace({
 						<tbody>
 							{ekskulList.length === 0 ? (
 								<tr>
-									<td className='border border-black p-1 text-center'>1.</td>
-									<td className='border border-black p-1 px-1.5'>-</td>
-									<td className='border border-black p-1 px-1.5'>-</td>
+									<td className='border border-black rapor-closing-cell text-center'>1.</td>
+									<td className='border border-black rapor-closing-cell'>-</td>
+									<td className='border border-black rapor-closing-cell'>-</td>
 								</tr>
 							) : (
 								ekskulList.map((ex, i) => {
@@ -942,11 +1112,13 @@ export default function RaporPrintWorkspace({
 										: ketText || '-';
 									return (
 										<tr key={i} className='rapor-no-break'>
-											<td className='border border-black p-1 text-center'>{i + 1}.</td>
-											<td className='border border-black p-1 px-1.5 font-semibold'>
+											<td className='border border-black rapor-closing-cell text-center'>{i + 1}.</td>
+											<td className='border border-black rapor-closing-cell font-semibold'>
 												{ex.nama_kegiatan || ex.nama_ekskul}
 											</td>
-											<td className={`border border-black p-1 px-1.5 leading-snug break-words ${summary.length > 140 ? 'text-[8.5pt]' : ''}`}>
+											<td
+												className='border border-black rapor-closing-cell break-words'
+												style={summary.length > 140 ? { fontSize: '0.92em' } : undefined}>
 												{summary}
 											</td>
 										</tr>
@@ -959,39 +1131,39 @@ export default function RaporPrintWorkspace({
 
 				{/* Ketidakhadiran */}
 				<div className='rapor-no-break'>
-					<table className='border-collapse border border-black text-[9.5pt]' style={{ width: '260px' }}>
+					<table className='rapor-closing-absensi-table border-collapse border border-black text-[1em]' style={{ width: '260px' }}>
 						<thead>
 							<tr className='bg-gray-100 font-bold text-center text-black'>
-								<th colSpan='3' className='border border-black p-1 text-center font-bold'>
+								<th colSpan='3' className='border border-black rapor-closing-cell text-center font-bold'>
 									Ketidakhadiran
 								</th>
 							</tr>
 						</thead>
 						<tbody>
 							<tr>
-								<td className='border border-black p-1 font-semibold' style={{ width: '145px' }}>
+								<td className='border border-black rapor-closing-cell font-semibold' style={{ width: '145px' }}>
 									Sakit
 								</td>
-								<td className='border border-black p-1 text-center font-bold' style={{ width: '55px' }}>
+								<td className='border border-black rapor-closing-cell text-center font-bold' style={{ width: '55px' }}>
 									{bundle.ketidakhadiran?.sakit || 0}
 								</td>
-								<td className='border border-black p-1 text-center' style={{ width: '60px' }}>
+								<td className='border border-black rapor-closing-cell text-center' style={{ width: '60px' }}>
 									Hari
 								</td>
 							</tr>
 							<tr>
-								<td className='border border-black p-1 font-semibold'>Izin</td>
-								<td className='border border-black p-1 text-center font-bold'>
+								<td className='border border-black rapor-closing-cell font-semibold'>Izin</td>
+								<td className='border border-black rapor-closing-cell text-center font-bold'>
 									{bundle.ketidakhadiran?.izin || 0}
 								</td>
-								<td className='border border-black p-1 text-center'>Hari</td>
+								<td className='border border-black rapor-closing-cell text-center'>Hari</td>
 							</tr>
 							<tr>
-								<td className='border border-black p-1 font-semibold'>Tanpa Keterangan</td>
-								<td className='border border-black p-1 text-center font-bold'>
+								<td className='border border-black rapor-closing-cell font-semibold'>Tanpa Keterangan</td>
+								<td className='border border-black rapor-closing-cell text-center font-bold'>
 									{bundle.ketidakhadiran?.tanpa_keterangan ?? bundle.ketidakhadiran?.alpa ?? 0}
 								</td>
-								<td className='border border-black p-1 text-center'>Hari</td>
+								<td className='border border-black rapor-closing-cell text-center'>Hari</td>
 							</tr>
 						</tbody>
 					</table>
@@ -999,33 +1171,47 @@ export default function RaporPrintWorkspace({
 
 				{/* Catatan Wali Kelas */}
 				<div className='rapor-no-break'>
-					<h4 className='font-bold mb-1 uppercase text-[9.5pt]'>Catatan Wali Kelas</h4>
-					<div className={`p-2 border border-black rounded min-h-[42px] break-words whitespace-pre-line ${denseCatatanClass}`}>
-						{catatanWali || '-'}
+					<h4 className='font-bold mb-1 uppercase text-[1em]'>Catatan Wali Kelas</h4>
+					<div
+						className='rapor-closing-catatan-box border border-black rounded flex items-center text-left'
+						style={{
+							padding: 'var(--cls-py, 4px) 8px',
+							fontSize: catatanWali.length > 220 ? '0.9em' : '1em',
+							lineHeight: 'var(--cls-lh, 1.38)',
+						}}>
+						<div className='w-full break-words whitespace-pre-line'>{catatanWali || '-'}</div>
 					</div>
 				</div>
 
 				{/* Keputusan Pleno Kenaikan Kelas / Kelulusan (Khusus Semester 2) */}
 				{isSem2 && (
-					<div className='border border-black p-2 rounded text-[9pt] leading-snug rapor-no-break'>
-						<h4 className='font-bold uppercase text-[9.5pt] mb-0.5'>Keputusan :</h4>
+					<div
+						className='border border-black rounded rapor-no-break'
+						style={{
+							padding: 'calc(var(--cls-py, 4px) + 2px) 8px',
+							fontSize: '0.95em',
+							lineHeight: 'var(--cls-lh, 1.35)',
+						}}>
+						<h4 className='font-bold uppercase text-[1em] mb-0.5'>Keputusan :</h4>
 						<p>Berdasarkan pencapaian kompetensi pada semester ke-1 dan ke-2, peserta didik ditetapkan :</p>
 						<p className='font-bold mt-1'>
 							{plenoDecision || '(Keputusan kenaikan kelas / kelulusan belum ditetapkan di Pleno)'}
 						</p>
 						{plenoNote && (
-							<p className='text-[8.5pt] italic mt-0.5'>Catatan Pleno: {plenoNote}</p>
+							<p className='text-[0.92em] italic mt-0.5'>Catatan Pleno: {plenoNote}</p>
 						)}
 					</div>
 				)}
 
 				{/* Blok 3 Tanda Tangan Resmi */}
-				<div className='pt-1 text-[9.5pt] leading-snug rapor-signature-block rapor-no-break'>
-					<div className='flex justify-between items-start px-2 mb-3'>
+				<div className='pt-1 text-[1em] leading-snug rapor-signature-block rapor-no-break'>
+					<div
+						className='flex justify-between items-start px-2'
+						style={{ marginBottom: 'var(--cls-sign-mb, 12px)' }}>
 						<div className='text-center' style={{ width: '250px' }}>
 							<p className='font-semibold'>Mengetahui,</p>
 							<p className='font-semibold mb-0.5'>Orang Tua / Wali,</p>
-							<div style={{ height: '3.25rem' }} />
+							<div style={{ height: 'var(--cls-sign-gap, 3.25rem)' }} />
 							<p className='border-b border-black w-44 mx-auto' />
 						</div>
 						<div className='text-center' style={{ width: '250px' }}>
@@ -1033,7 +1219,7 @@ export default function RaporPrintWorkspace({
 								{tempatRaporDisplay}, {tanggalRaporDisplay}
 							</p>
 							<p className='font-semibold mb-0.5'>Wali Kelas,</p>
-							<div style={{ height: '3.25rem' }} />
+							<div style={{ height: 'var(--cls-sign-gap, 3.25rem)' }} />
 							<p className='font-bold underline'>{bundle.kelas.wali_nama}</p>
 							<p>NIP. {bundle.kelas.wali_nip || '-'}</p>
 						</div>
@@ -1043,7 +1229,7 @@ export default function RaporPrintWorkspace({
 						<div className='text-center' style={{ width: '320px' }}>
 							<p className='font-semibold'>Mengetahui,</p>
 							<p className='font-semibold mb-0.5'>Kepala {sekolah.nama_sekolah || 'Sekolah'},</p>
-							<div style={{ height: '3.25rem' }} />
+							<div style={{ height: 'var(--cls-sign-gap, 3.25rem)' }} />
 							<p className='font-bold underline'>{sekolah.nama_kepsek || '-'}</p>
 							<p>NIP. {sekolah.nip_kepsek || '-'}</p>
 						</div>
@@ -1149,6 +1335,19 @@ export default function RaporPrintWorkspace({
 					});
 				});
 
+				const closingFitKey = [
+					bundle.siswa.id,
+					semester,
+					tempatRaporDisplay,
+					tanggalRaporDisplay,
+					bundle.kelas.wali_nama,
+					String(bundle.ketidakhadiran?.catatan_wali_kelas || bundle.ketidakhadiran?.catatan || '').length,
+					String(bundle.pleno_keputusan?.keputusan || '').length,
+					...(bundle.ekstrakurikuler || []).map(
+						(ex) => `${ex.nama_kegiatan || ex.nama_ekskul}:${ex.predikat}:${String(ex.keterangan || '').length}`
+					),
+				].join('|');
+
 				if (includeClosing && splitClosingToNewPage) {
 					list.push({
 						key: `${bundle.siswa.id}-penutup`,
@@ -1157,18 +1356,31 @@ export default function RaporPrintWorkspace({
 						bundleIndex: bIdx,
 						kind: 'penutup',
 						node: (
-							<div className='rapor-sheet bg-white mx-auto border-4 border-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a] flex flex-col justify-between'>
-								<div>
-									{renderStudentHeader(bundle, false)}
-									{renderClosingSections(bundle)}
-								</div>
-							</div>
+							<FitClosingSheet
+								fitKey={closingFitKey}
+								header={renderStudentHeader(bundle, false)}
+								content={renderClosingSections(bundle)}
+							/>
 						),
 					});
 				}
 			}
 
 			if (showEkskulOnly) {
+				const closingFitKey = [
+					bundle.siswa.id,
+					'ekskul-only',
+					semester,
+					tempatRaporDisplay,
+					tanggalRaporDisplay,
+					bundle.kelas.wali_nama,
+					String(bundle.ketidakhadiran?.catatan_wali_kelas || bundle.ketidakhadiran?.catatan || '').length,
+					String(bundle.pleno_keputusan?.keputusan || '').length,
+					...(bundle.ekstrakurikuler || []).map(
+						(ex) => `${ex.nama_kegiatan || ex.nama_ekskul}:${ex.predikat}:${String(ex.keterangan || '').length}`
+					),
+				].join('|');
+
 				list.push({
 					key: `${bundle.siswa.id}-ekskul-only`,
 					studentName: bundle.siswa.nama_lengkap,
@@ -1176,12 +1388,11 @@ export default function RaporPrintWorkspace({
 					bundleIndex: bIdx,
 					kind: 'penutup',
 					node: (
-						<div className='rapor-sheet bg-white mx-auto border-4 border-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a] flex flex-col justify-between'>
-							<div>
-								{renderStudentHeader(bundle, false)}
-								{renderClosingSections(bundle)}
-							</div>
-						</div>
+						<FitClosingSheet
+							fitKey={closingFitKey}
+							header={renderStudentHeader(bundle, false)}
+							content={renderClosingSections(bundle)}
+						/>
 					),
 				});
 			}
@@ -1222,11 +1433,16 @@ export default function RaporPrintWorkspace({
 						.rapor-fixed-foot {
 							flex: 0 0 auto;
 						}
-						.rapor-grade-area {
-							/* Tinggi = isi tabel (TTD langsung menempel di bawah tabel); hanya menyusut bila meluap */
+						.rapor-grade-area,
+						.rapor-closing-area {
+							/* Tinggi = isi (TTD langsung menempel); hanya menyusut bila meluap */
 							flex: 0 1 auto;
 							min-height: 0;
 							overflow: hidden;
+						}
+						.rapor-closing-cell {
+							padding: var(--cls-py, 4px) 6px;
+							line-height: var(--cls-lh, 1.38);
 						}
 						.rapor-fixed-spacer {
 							/* Sisa ruang halaman dikumpulkan di bawah TTD */
@@ -1237,7 +1453,8 @@ export default function RaporPrintWorkspace({
 							height: auto;
 							overflow: visible;
 						}
-						.rapor-fit-overflow .rapor-grade-area {
+						.rapor-fit-overflow .rapor-grade-area,
+						.rapor-fit-overflow .rapor-closing-area {
 							flex: 0 0 auto;
 							overflow: visible;
 						}
@@ -1326,7 +1543,8 @@ export default function RaporPrintWorkspace({
 								overflow: visible !important;
 								outline: none !important;
 							}
-							.rapor-grade-area {
+							.rapor-grade-area,
+							.rapor-closing-area {
 								overflow: visible !important;
 							}
 							.rapor-fixed-spacer {

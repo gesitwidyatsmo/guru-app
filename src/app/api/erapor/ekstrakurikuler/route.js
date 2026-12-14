@@ -3,12 +3,16 @@ import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { checkClassLock, extractTingkat, fetchSiswaSafe } from '@/utils/erapor';
 import {
+	convertInformatikaScoreToKka,
 	getDefaultNarasiEkskul,
 	getOfficialEkskulName,
 	getPredikatFromNilai,
 	isEkskulApplicableForTingkat,
 	isEkskulMapel,
+	isInformatikaMapel,
+	isKkaEkskul,
 	isMatchingEkskulMapel,
+	normalizeKkaConfig,
 } from '@/lib/eraporEkskulUtils';
 import {
 	EDIT_PRIVILEGED_ROLES,
@@ -67,14 +71,22 @@ export async function GET(request) {
 
 		const siswaIds = (siswaList || []).map((s) => s.id);
 
-		// Ambil seluruh mapel berkategori Ekskul / Ciri Khas (Opsi A)
-		const { data: ekskulMapels } = await supabase
-			.from('mapel')
-			.select('id, mapel, nama_resmi, kelompok, tingkat')
-			.or('kelompok.eq.Ekskul,id.in.("MP-ASW","MP-KHOT")');
+		// Ambil seluruh mapel untuk mendeteksi Mapel Ekskul (Aswaja/Khot) & Mapel Informatika (sumber KKA), plus config KKA
+		const [{ data: allMapels }, { data: kkaSettingRow }] = await Promise.all([
+			supabase.from('mapel').select('id, mapel, nama_resmi, kelompok, tingkat'),
+			supabase.from('app_settings').select('value').eq('key', 'rapor_kka_config').maybeSingle(),
+		]);
 
-		const ekskulMapelIds = (ekskulMapels || []).map((m) => m.id);
-		const targetMapelIds = ekskulMapelIds.length > 0 ? ekskulMapelIds : ['MP-ASW', 'MP-KHOT'];
+		const kkaConfig = normalizeKkaConfig(kkaSettingRow?.value);
+		const ekskulMapels = (allMapels || []).filter(
+			(m) => m.kelompok === 'Ekskul' || m.id === 'MP-ASW' || m.id === 'MP-KHOT'
+		);
+		const informatikaMapels = (allMapels || []).filter((m) => isInformatikaMapel(m.id, m));
+		const informatikaMapelIds = informatikaMapels.map((m) => m.id);
+
+		const ekskulMapelIds = ekskulMapels.map((m) => m.id);
+		const baseEkskulIds = ekskulMapelIds.length > 0 ? ekskulMapelIds : ['MP-ASW', 'MP-KHOT'];
+		const targetMapelIds = [...new Set([...baseEkskulIds, ...informatikaMapelIds])];
 
 		let existingEkskul = [];
 		let kuantitatifScores = [];
@@ -133,6 +145,7 @@ export async function GET(request) {
 				.filter((e) => e.siswa_id === s.id)
 				.filter((e) => {
 					const eName = e.nama_ekskul || e.nama_kegiatan || '';
+					if (isKkaEkskul(eName, kkaConfig)) return false;
 					return isEkskulApplicableForTingkat(eName, tingkatKelas);
 				})
 				.forEach((e) => {
@@ -198,6 +211,38 @@ export async function GET(request) {
 					studentEkskuls.push(mapelItem);
 				}
 			});
+
+			// 1b. Sinkronisasi otomatis Ekskul KKA dari nilai mapel Informatika
+			if (
+				kkaConfig.enabled &&
+				isEkskulApplicableForTingkat(kkaConfig.nama_ekskul, tingkatKelas, kkaConfig.tingkat)
+			) {
+				let infScore = null;
+				for (const infId of informatikaMapelIds) {
+					const scoreObj = mapelScoreMap[s.id]?.[infId];
+					if (
+						scoreObj &&
+						scoreObj.nilai_akhir !== undefined &&
+						scoreObj.nilai_akhir !== null &&
+						scoreObj.nilai_akhir !== ''
+					) {
+						infScore = scoreObj.nilai_akhir;
+						break;
+					}
+				}
+				const kkaConverted = convertInformatikaScoreToKka(infScore, kkaConfig);
+				studentEkskuls.push({
+					nama_ekskul: kkaConverted.nama_ekskul,
+					nama_kegiatan: kkaConverted.nama_kegiatan,
+					predikat: kkaConverted.is_graded ? kkaConverted.predikat : '',
+					keterangan: kkaConverted.is_graded ? kkaConverted.keterangan : '',
+					nilai_angka: kkaConverted.nilai_angka,
+					is_auto_synced: true,
+					is_mapel_ekskul: true,
+					is_kka_auto: true,
+					is_graded_by_guru: kkaConverted.is_graded,
+				});
+			}
 
 			// 2. Tambahkan Pramuka sebagai ekskul wajib jika belum ada
 			const hasPramuka = studentEkskuls.some((e) =>
@@ -319,8 +364,8 @@ export async function POST(request) {
 			);
 		}
 
-		// Ambil data mapel ekskul dan nilai guru mapel untuk memproteksi nilai & deskripsi asli
-		const [{ data: ekskulMapels }, { data: appSettingsRow }] = await Promise.all([
+		// Ambil data mapel ekskul, master ekskul, dan konfigurasi KKA
+		const [{ data: ekskulMapels }, { data: appSettingsRow }, { data: kkaSettingRow }] = await Promise.all([
 			supabase
 				.from('mapel')
 				.select('id, mapel, nama_resmi, kelompok, tingkat')
@@ -330,7 +375,13 @@ export async function POST(request) {
 				.select('value')
 				.eq('key', 'master_ekstrakurikuler')
 				.maybeSingle(),
+			supabase
+				.from('app_settings')
+				.select('value')
+				.eq('key', 'rapor_kka_config')
+				.maybeSingle(),
 		]);
+		const kkaConfig = normalizeKkaConfig(kkaSettingRow?.value);
 
 		const targetMapelIds = (ekskulMapels || []).map((m) => m.id);
 		const mapelScoreMap = {};
@@ -381,6 +432,8 @@ export async function POST(request) {
 			list.forEach((k) => {
 				const nama = (k.nama_kegiatan || k.nama_ekskul || '').trim();
 				if (!nama) return;
+				// KKA dikelola otomatis dari nilai Informatika & pengaturan Kurikulum, tidak disimpan manual oleh Wali Kelas
+				if (isKkaEkskul(nama, kkaConfig)) return;
 
 				let predikat = (k.predikat || '').trim();
 				let keterangan = (k.keterangan || '').trim();

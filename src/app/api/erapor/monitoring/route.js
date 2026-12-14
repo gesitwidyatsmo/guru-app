@@ -147,6 +147,7 @@ export async function GET(request) {
 				.select('key, value')
 				.in('key', [
 					'rapor_settings',
+					'rapor_kka_config',
 					'master_ekstrakurikuler',
 					`rapor_locks_${tahunAjaran}_${semester}`,
 					`rapor_print_status_${tahunAjaran}_${semester}`,
@@ -286,6 +287,7 @@ export async function GET(request) {
 			absenRows,
 			ekskulRows,
 			masterEkskulList,
+			kkaConfig: appSettingsMap.get('rapor_kka_config') || null,
 			kktpList: kktpRes && !kktpRes.error && Array.isArray(kktpRes.data) ? kktpRes.data : [],
 			plenoRows,
 			lockStatusMap,

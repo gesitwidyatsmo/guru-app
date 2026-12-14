@@ -1,9 +1,15 @@
 import {
+	DEFAULT_KKA_CONFIG,
+	KKA_DEFAULT_NAME,
+	convertInformatikaScoreToKka,
 	getOfficialEkskulName,
 	getPredikatFromNilai,
 	isEkskulApplicableForTingkat,
 	isEkskulMapel,
+	isInformatikaMapel,
+	isKkaEkskul,
 	isMatchingEkskulMapel,
+	normalizeKkaConfig,
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
 
@@ -64,6 +70,55 @@ describe('eraporEkskulUtils', () => {
 			expect(isEkskulApplicableForTingkat('Aswaja (Ke-NU-an)', 7)).toBe(false);
 			expect(isEkskulApplicableForTingkat('Aswaja (Ke-NU-an)', 9)).toBe(true);
 			expect(isEkskulApplicableForTingkat('Khot (Kaligrafi)', 7)).toBe(true);
+			expect(isEkskulApplicableForTingkat(KKA_DEFAULT_NAME, 7)).toBe(true);
+			expect(isEkskulApplicableForTingkat(KKA_DEFAULT_NAME, 8)).toBe(true);
+			expect(isEkskulApplicableForTingkat(KKA_DEFAULT_NAME, 9)).toBe(true);
+			expect(isEkskulApplicableForTingkat(KKA_DEFAULT_NAME, 10)).toBe(false);
+		});
+	});
+
+	describe('KKA (Informatika -> Ekstrakurikuler Koding dan Kecerdasan Artifisial)', () => {
+		it('mengenali mapel Informatika dan aktivitas KKA tanpa menganggap Informatika sebagai mapel ekskul-only', () => {
+			expect(isInformatikaMapel('8jv4ubj8f', { id: '8jv4ubj8f', mapel: 'Informatika', kelompok: 'B' })).toBe(true);
+			expect(isInformatikaMapel('MP-MTK', { id: 'MP-MTK', mapel: 'Matematika', kelompok: 'A' })).toBe(false);
+			expect(isEkskulMapel('8jv4ubj8f', { id: '8jv4ubj8f', mapel: 'Informatika', kelompok: 'B' })).toBe(false);
+
+			expect(isKkaEkskul(KKA_DEFAULT_NAME)).toBe(true);
+			expect(isKkaEkskul('KKA')).toBe(true);
+			expect(isKkaEkskul('Pramuka')).toBe(false);
+		});
+
+		it('mengonversi nilai Informatika ke predikat dan deskripsi KKA sesuai skala default dan kustom Kurikulum', () => {
+			const ungraded = convertInformatikaScoreToKka('', DEFAULT_KKA_CONFIG);
+			expect(ungraded.is_graded).toBe(false);
+			expect(ungraded.predikat).toBe('-');
+			expect(ungraded.keterangan).toBe('-');
+
+			const high = convertInformatikaScoreToKka(90, DEFAULT_KKA_CONFIG);
+			expect(high.nama_ekskul).toBe(KKA_DEFAULT_NAME);
+			expect(high.predikat).toBe('Sangat Baik');
+			expect(high.keterangan).toMatch(/berpikir komputasional/i);
+
+			const mid = convertInformatikaScoreToKka(78, DEFAULT_KKA_CONFIG);
+			expect(mid.predikat).toBe('Baik');
+
+			const low = convertInformatikaScoreToKka(55, DEFAULT_KKA_CONFIG);
+			expect(low.predikat).toBe('Kurang');
+
+			const customCfg = normalizeKkaConfig({
+				nama_ekskul: 'KKA SMP',
+				tingkat: [7, 8, 9],
+				rules: [
+					{ key: 'sangat_baik', min_score: 90, predikat: 'A (Sangat Baik)', deskripsi: 'Deskripsi A kustom' },
+					{ key: 'baik', min_score: 80, predikat: 'B (Baik)', deskripsi: 'Deskripsi B kustom' },
+					{ key: 'cukup', min_score: 65, predikat: 'C (Cukup)', deskripsi: 'Deskripsi C kustom' },
+					{ key: 'kurang', min_score: 0, predikat: 'D (Kurang)', deskripsi: 'Deskripsi D kustom' },
+				],
+			});
+			const customRes = convertInformatikaScoreToKka(85, customCfg);
+			expect(customRes.nama_ekskul).toBe('KKA SMP');
+			expect(customRes.predikat).toBe('B (Baik)');
+			expect(customRes.keterangan).toBe('Deskripsi B kustom');
 		});
 	});
 });

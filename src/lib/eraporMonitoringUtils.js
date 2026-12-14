@@ -2,7 +2,10 @@ import {
 	getOfficialEkskulName,
 	isEkskulApplicableForTingkat,
 	isEkskulMapel,
+	isInformatikaMapel,
+	isKkaEkskul,
 	isMatchingEkskulMapel,
+	normalizeKkaConfig,
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
 import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
@@ -59,6 +62,7 @@ export function buildERaporMonitoringData({
 	absenRows = [],
 	ekskulRows = [],
 	masterEkskulList = [],
+	kkaConfig: rawKkaConfig = null,
 	kktpList = [],
 	plenoRows = [],
 	lockStatusMap = {},
@@ -98,6 +102,9 @@ export function buildERaporMonitoringData({
 		.filter((m) => m?.id && isMapelEkskulFlag(m))
 		.slice()
 		.sort(sortMapel);
+
+	const informatikaMapels = intraMapels.filter((m) => isInformatikaMapel(m.id, m));
+	const kkaConfig = normalizeKkaConfig(rawKkaConfig);
 
 	// Mapel lookup by name/resmi (case-insensitive)
 	const mapelByName = new Map();
@@ -348,6 +355,19 @@ export function buildERaporMonitoringData({
 		});
 	});
 
+	// 2b. Ekstrakurikuler KKA otomatis dari nilai mapel Informatika
+	if (kkaConfig.enabled && informatikaMapels.length > 0 && !matchesExistingEkskulDef(kkaConfig.nama_ekskul)) {
+		ekskulDefs.push({
+			id: '__EKSKUL_KKA__',
+			label: kkaConfig.nama_ekskul,
+			sublabel: 'Otomatis dari Informatika',
+			mapelObj: informatikaMapels[0],
+			sourceMapelIds: informatikaMapels.map((m) => String(m.id)),
+			isKka: true,
+			tingkat: kkaConfig.tingkat,
+		});
+	}
+
 	// 3. Ekskul pilihan tambahan yang sudah memiliki isian di rapor_ekstrakurikuler
 	(ekskulRows || []).forEach((r) => {
 		const kId = String(r.kelas_id || '');
@@ -355,7 +375,7 @@ export function buildERaporMonitoringData({
 		if (!kId || !sId || !activeSiswaIdsByKelasId.get(kId)?.has(sId)) return;
 		const filled = Boolean(String(r.predikat || '').trim() || String(r.keterangan || '').trim());
 		const nama = String(r.nama_ekskul || '').trim();
-		if (!filled || !nama || matchesExistingEkskulDef(nama)) return;
+		if (!filled || !nama || isKkaEkskul(nama, kkaConfig) || matchesExistingEkskulDef(nama)) return;
 		ekskulDefs.push({
 			id: `__WALI_EKSKUL_PILIHAN_${nama.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}__`,
 			label: nama,
@@ -675,7 +695,22 @@ export function buildERaporMonitoringData({
 			});
 
 			let teacherName = waliNama;
-			if (ekDef.mapelObj) {
+			if (ekDef.isKka) {
+				filledIds.clear();
+				latestEkskulTs = null;
+				const srcIds = ekDef.sourceMapelIds || (ekDef.mapelObj ? [String(ekDef.mapelObj.id)] : []);
+				for (const mId of srcIds) {
+					const pairKey = `${kId}__${mId}`;
+					const nkSet = nkSetByPair.get(pairKey);
+					if (nkSet) {
+						nkSet.forEach((sid) => filledIds.add(sid));
+					}
+					const nkTs = nkUpdatedByPair.get(pairKey);
+					if (nkTs) latestEkskulTs = getMaxIsoDate(latestEkskulTs, nkTs);
+					const assignedTeacher = teacherByKelasMapel.get(pairKey)?.guru_nama;
+					if (assignedTeacher && teacherName === waliNama) teacherName = assignedTeacher;
+				}
+			} else if (ekDef.mapelObj) {
 				const pairKey = `${kId}__${String(ekDef.mapelObj.id)}`;
 				const nkSet = nkSetByPair.get(pairKey);
 				if (nkSet) {

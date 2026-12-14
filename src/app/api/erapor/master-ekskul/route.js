@@ -5,6 +5,7 @@ import {
 	getOfficialEkskulName,
 	isEkskulApplicableForTingkat,
 	isEkskulMapel,
+	isKkaEkskul,
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess } from '@/lib/eraporAuth';
@@ -77,7 +78,7 @@ export async function GET(request) {
 		}
 
 		const normalized = (rawList || [])
-			.filter((e) => !isEkskulMapel(e.nama_ekskul))
+			.filter((e) => !isEkskulMapel(e.nama_ekskul) && !isKkaEkskul(e.nama_ekskul))
 			.map((e) => ({
 				...e,
 				nama_ekskul: getOfficialEkskulName(e.nama_ekskul),

@@ -20,7 +20,7 @@ import { extractTingkat } from '@/utils/erapor';
 import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import { useAcademic } from '@/context/AcademicContext';
-import { isEkskulMapel, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
+import { isEkskulMapel, isKkaEkskul, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
 
 const EKSKUL_PRESETS = [
 	{ nama_ekskul: 'Pramuka', keterangan: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan' },
@@ -217,13 +217,13 @@ export default function EkstrakurikulerPage() {
 		setEkskulData((prev) => {
 			const list = prev[siswaId] || [];
 			const target = list[index];
-			// Cegah penghapusan jika ini mapel ekstrakurikuler wajib
-			if (target && (target.is_mapel_ekskul || isEkskulMapel(target.nama_ekskul))) {
+			// Cegah penghapusan jika ini mapel ekstrakurikuler wajib atau KKA otomatis
+			if (target && (target.is_mapel_ekskul || target.is_kka_auto || isEkskulMapel(target.nama_ekskul) || isKkaEkskul(target.nama_ekskul))) {
 				Swal.fire({
 					icon: 'warning',
 					title: 'Tidak Dapat Dihapus',
-					text: 'Mata pelajaran ekstrakurikuler wajib (seperti Aswaja/Khot) terintegrasi dengan KBM dan tidak dapat dihapus.',
-					timer: 2000,
+					text: 'Kegiatan ekstrakurikuler terintegrasi (Aswaja, Khot, dan KKA Informatika) disinkronkan otomatis dari nilai mapel dan tidak dapat dihapus.',
+					timer: 2200,
 					showConfirmButton: false,
 				});
 				return prev;
@@ -240,7 +240,7 @@ export default function EkstrakurikulerPage() {
 		setEkskulData((prev) => {
 			const list = [...(prev[siswaId] || [])];
 			const target = list[index];
-			const isMapel = target && (target.is_mapel_ekskul || target.is_auto_synced || isEkskulMapel(target.nama_ekskul));
+			const isMapel = target && (target.is_mapel_ekskul || target.is_auto_synced || target.is_kka_auto || isEkskulMapel(target.nama_ekskul) || isKkaEkskul(target.nama_ekskul));
 
 			// Proteksi: Nilai & deskripsi Mapel Ekskul (Aswaja/Khot) dikunci khusus pantauan nilai guru mapel
 			if (isMapel && (field === 'predikat' || field === 'keterangan')) {
@@ -455,7 +455,7 @@ export default function EkstrakurikulerPage() {
 							</p>
 							<ul className='list-disc pl-4 space-y-1 text-gray-700 text-[11px]'>
 								<li>
-									<strong>Aswaja &amp; Khot (Mapel Ciri Khas Pesantren):</strong> Diajar dan dinilai langsung oleh <strong>Guru Mata Pelajaran</strong> di menu Penilaian Kuantitatif &amp; Kualitatif. Kolom ini <strong>hanya sebagai pantauan Wali Kelas</strong> (untuk melihat apakah sudah dinilai atau belum) dan tidak dapat diubah oleh Wali Kelas.
+									<strong>Aswaja, Khot &amp; Koding/KA (KKA):</strong> Untuk <strong>Aswaja &amp; Khot</strong> diambil dari nilai Guru Mapel terkait, sedangkan <strong>Koding dan Kecerdasan Artifisial (KKA)</strong> kelas 7–9 otomatis diambil dari nilai mapel <strong>Informatika</strong> menggunakan skala &amp; deskripsi yang diatur Kurikulum. Kolom ini <strong>hanya sebagai pantauan Wali Kelas</strong> dan tidak dapat diubah manual.
 								</li>
 								<li>
 									<strong>Pramuka &amp; Ekskul Pilihan (Futsal, Hadrah, Tahfidz, dll.):</strong> Dikelola dan <strong>dinilai langsung oleh Wali Kelas</strong>. Wali Kelas dapat menentukan predikat (Sangat Baik, Baik, Cukup) serta mengisi catatan capaian siswa.
@@ -512,7 +512,8 @@ export default function EkstrakurikulerPage() {
 										) : (
 											<div className='space-y-2'>
 												{list.map((item, eIdx) => {
-													const isMapel = item.is_mapel_ekskul || item.is_auto_synced || isEkskulMapel(item.nama_ekskul);
+													const isKka = Boolean(item.is_kka_auto || isKkaEkskul(item.nama_ekskul));
+													const isMapel = item.is_mapel_ekskul || item.is_auto_synced || isKka || isEkskulMapel(item.nama_ekskul);
 													const isGraded = item.is_graded_by_guru || (item.nilai_angka !== undefined && item.nilai_angka !== null && item.nilai_angka !== '');
 													const isRowLocked = isMapel || isWriteLocked;
 
@@ -549,13 +550,13 @@ export default function EkstrakurikulerPage() {
 																			{isGraded ? (
 																				<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-400 rounded-md shadow-[1px_1px_0px_#000]'>
 																					<CheckCircle2 className='w-3 h-3 text-emerald-700' />
-																					<span>Sudah Dinilai Guru Mapel</span>
+																					<span>{isKka ? 'Otomatis dari Informatika' : 'Sudah Dinilai Guru Mapel'}</span>
 																					<span className='font-mono font-black'>({item.nilai_angka})</span>
 																				</span>
 																			) : (
 																				<span className='inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-400 rounded-md shadow-[1px_1px_0px_#000]'>
 																					<AlertCircle className='w-3 h-3 text-amber-700' />
-																					<span>⏳ Belum Dinilai Guru Mapel</span>
+																					<span>{isKka ? '⏳ Menunggu Nilai Informatika' : '⏳ Belum Dinilai Guru Mapel'}</span>
 																				</span>
 																			)}
 																			<span className='text-[9px] font-bold text-gray-500 flex items-center gap-0.5'>

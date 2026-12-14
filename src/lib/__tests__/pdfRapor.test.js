@@ -10,6 +10,7 @@ jest.mock('jspdf-autotable', () => jest.fn((doc, opts) => {
 import {
 	renderRaporPdfDoc,
 	resolveRaporFilename,
+	selectPdfClosingFitStep,
 	selectPdfGradeFitStep,
 } from '@/lib/pdfRapor';
 
@@ -276,6 +277,106 @@ describe('pdfRapor helpers', () => {
 			const texts = doc.textCalls.map((c) => c.text);
 			expect(texts).toContain('AHMAD FAUZAN BIN SALIM');
 			expect(texts).toContain('Ahmad Fauzan bin Salim');
+		});
+
+		it('mengecilkan font Lembar Penutup PDF secara bertahap ketika ekskul (termasuk KKA) + catatan + pleno padat', () => {
+			const doc = createMockJsPdfDoc();
+			const lightFit = selectPdfClosingFitStep(doc, makeStudentBundle(), 42, {
+				semester: 1,
+				autoFit: true,
+			});
+			expect(lightFit.stepIndex).toBe(0);
+			expect(lightFit.step.fs).toBe(9.5);
+			expect(lightFit.extraEkskulPadY).toBeGreaterThan(0);
+			expect(lightFit.extraCatatanH).toBeGreaterThan(0);
+			expect(lightFit.extraGapMm).toBeGreaterThan(0);
+
+			const heavyBundle = makeStudentBundle({
+				ekstrakurikuler: [
+					{ nama_kegiatan: 'Pramuka', predikat: 'Sangat Baik', keterangan: 'Sangat aktif berpartisipasi dalam seluruh agenda latihan kepramukaan mingguan, penjelajahan alam, tali-temali, serta memimpin regu dengan disiplin tinggi.' },
+					{ nama_kegiatan: 'Aswaja', predikat: 'Baik', keterangan: 'Aktif dan tertib mengikuti kegiatan keaswajaan, kajian kitab kuning dasar, serta pembiasaan amaliah keagamaan warga Nahdliyin secara istiqomah.' },
+					{ nama_kegiatan: 'Khot', predikat: 'Sangat Baik', keterangan: 'Mampu menulis kaidah kaligrafi khat naskhi dan tulisan Arab dengan sangat rapi, proporsional, bersih, serta penuh ketekunan pada setiap tugas praktik.' },
+					{ nama_kegiatan: 'Koding dan Kecerdasan Artifisial (KKA)', predikat: 'Sangat Baik', keterangan: 'Menunjukkan penguasaan sangat baik dalam berpikir komputasional, menyusun logika pemrograman dasar (koding), serta memahami prinsip dan etika pemanfaatan kecerdasan artifisial secara kreatif dan bertanggung jawab.' },
+					{ nama_kegiatan: "Tahfidz Al-Qur'an", predikat: 'Baik', keterangan: 'Disiplin menambah ziyadah hafalan harian dan memutqinkan hafalan Al-Qur\'an secara tartil sesuai kaidah tajwid bersama pembimbing halaqah.' },
+					{ nama_kegiatan: 'Hadrah & Seni Islami', predikat: 'Baik', keterangan: 'Terampil membawakan lantunan shalawat dan memainkan alat musik hadrah dengan kompak pada berbagai kegiatan hari besar Islam di pesantren.' },
+					{ nama_kegiatan: 'Palang Merah Remaja (PMR)', predikat: 'Baik', keterangan: 'Cekatan, berempati tinggi, dan aktif dalam pelatihan pertolongan pertama dasar serta menjaga kebersihan lingkungan sekolah bersama tim UKS.' },
+					{ nama_kegiatan: 'Futsal & Olahraga', predikat: 'Sangat Baik', keterangan: 'Memiliki sportivitas tinggi, fisik tangguh, disiplin latihan rutin sore hari, dan mampu membangun kerjasama tim yang solid saat pertandingan.' },
+				],
+				ketidakhadiran: {
+					sakit: 1,
+					izin: 1,
+					tanpa_keterangan: 0,
+					catatan_wali_kelas:
+						'Ananda menunjukkan perkembangan akademik dan akhlak yang sangat konsisten sepanjang semester genap. Terus pertahankan semangat belajar, kedisiplinan dalam melaksanakan ibadah berjamaah, ketekunan mengikuti kegiatan ekstrakurikuler pesantren, serta kemampuan bekerja sama dengan teman di kelas maupun di asrama agar prestasi di jenjang berikutnya semakin meningkat.',
+				},
+				pleno_keputusan: {
+					keputusan: 'Naik ke kelas VIII',
+					catatan: 'Pertahankan prestasi akademik, kedisiplinan ibadah, dan keaktifan di kegiatan pesantren.',
+				},
+			});
+
+			const heavyFit = selectPdfClosingFitStep(doc, heavyBundle, 42, {
+				semester: 2,
+				autoFit: true,
+			});
+			expect(heavyFit.stepIndex).toBeGreaterThan(0);
+			expect(heavyFit.step.fs).toBeLessThan(9.5);
+			expect(heavyFit.step.fs).toBeGreaterThanOrEqual(7.5);
+
+			const pageCount = renderRaporPdfDoc(doc, {
+				bundles: [heavyBundle],
+				sekolah,
+				semester: 2,
+				activeSheet: 'ekskul',
+			});
+			expect(pageCount).toBe(1);
+			expect(heavyFit.extraEkskulPadY).toBe(0);
+			expect(heavyFit.extraCatatanH).toBe(0);
+
+			// Kasus seperti screenshot: 4 ekskul (Pramuka kosong, Aswaja, Khot, KKA) + Catatan kosong Sem 1
+			const screenshotCase = makeStudentBundle({
+				ekstrakurikuler: [
+					{ nama_kegiatan: 'Pramuka', predikat: '-', keterangan: '-' },
+					{ nama_kegiatan: 'Aswaja', predikat: 'Sangat Baik', keterangan: 'Menunjukkan keaktifan dan pemahaman yang lebih dalam memahami Mabadi Khaira Ummah, Khittah NU, dan Amaliyah Shalat NU.' },
+					{ nama_kegiatan: 'Khot', predikat: 'Baik', keterangan: 'Mampu menulis kaidah khot kaligrafi dengan baik, rapi, dan tekun.' },
+					{ nama_kegiatan: 'Koding dan Kecerdasan Artifisial (KKA)', predikat: 'Baik', keterangan: 'Mampu menerapkan konsep berpikir komputasional, menulis langkah algoritmik dan koding sederhana dengan baik, serta memanfaatkan perangkat kecerdasan artifisial secara bijak dan efektif.' },
+				],
+				ketidakhadiran: { sakit: 3, izin: 3, tanpa_keterangan: 2, catatan_wali_kelas: '' },
+			});
+			const screenshotFit = selectPdfClosingFitStep(doc, screenshotCase, 42, {
+				semester: 1,
+				autoFit: true,
+			});
+			expect(screenshotFit.stepIndex).toBe(0);
+			expect(screenshotFit.step.fs).toBe(9.5);
+			expect(screenshotFit.extraEkskulPadY).toBeGreaterThan(1);
+			expect(screenshotFit.extraCatatanH).toBeCloseTo(screenshotFit.extraEkskulPadY * 2, 1);
+
+			// Kasus mepet (borderline): pas di 9.5pt dengan sisa ruang tipis — tidak boleh over-stretch
+			const borderlineCase = makeStudentBundle({
+				ekstrakurikuler: [
+					{ nama_kegiatan: 'Pramuka', predikat: 'Sangat Baik', keterangan: 'Sangat aktif mengikuti kegiatan kepramukaan mingguan dan perkemahan regu dengan penuh tanggung jawab.' },
+					{ nama_kegiatan: 'Aswaja', predikat: 'Baik', keterangan: 'Aktif mengikuti kegiatan keaswajaan dan amaliah keagamaan warga Nahdliyin secara tertib dan istiqomah.' },
+					{ nama_kegiatan: 'Khot', predikat: 'Baik', keterangan: 'Mampu menulis kaidah khat kaligrafi naskhi dengan baik, rapi, bersih, dan tekun pada latihan rutin.' },
+					{ nama_kegiatan: 'Koding dan Kecerdasan Artifisial (KKA)', predikat: 'Sangat Baik', keterangan: 'Menunjukkan penguasaan sangat baik dalam berpikir komputasional, menyusun logika pemrograman dasar (koding), serta memahami prinsip dan etika pemanfaatan kecerdasan artifisial secara kreatif dan bertanggung jawab.' },
+					{ nama_kegiatan: "Tahfidz Al-Qur'an", predikat: 'Baik', keterangan: 'Disiplin menambah ziyadah hafalan harian dan memutqinkan hafalan secara tartil bersama pembimbing.' },
+					{ nama_kegiatan: 'Hadrah & Seni Islami', predikat: 'Baik', keterangan: 'Terampil membawakan lantunan shalawat dan memainkan alat musik hadrah dengan kompak bersama tim.' },
+				],
+				ketidakhadiran: {
+					sakit: 1,
+					izin: 0,
+					tanpa_keterangan: 0,
+					catatan_wali_kelas: 'Ananda menunjukkan perkembangan akademik serta kedisiplinan yang baik di kelas dan asrama.',
+				},
+				pleno_keputusan: { keputusan: 'Naik ke kelas VIII', catatan: '' },
+			});
+			const borderFit = selectPdfClosingFitStep(doc, borderlineCase, 42, {
+				semester: 2,
+				autoFit: true,
+			});
+			expect(borderFit.fits).toBe(true);
+			expect(borderFit.extraEkskulPadY).toBeLessThanOrEqual(5.9);
+			expect(borderFit.extraCatatanH).toBeLessThanOrEqual(20);
 		});
 	});
 });
