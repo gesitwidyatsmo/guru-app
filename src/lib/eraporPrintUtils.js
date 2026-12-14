@@ -534,7 +534,7 @@ export function buildRaporSimulationBundle({
 		),
 		ekstrakurikuler: [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: 'Baik',
 				keterangan: 'Aktif mengikuti kegiatan kepramukaan mingguan dengan disiplin.',
 			},
@@ -561,7 +561,7 @@ export function buildRaporSimulationBundle({
 		),
 		ekstrakurikuler: [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: 'Sangat Baik',
 				keterangan: 'Menunjukkan kepemimpinan yang baik saat latihan regu dan kegiatan perkemahan.',
 			},
@@ -593,7 +593,7 @@ export function buildRaporSimulationBundle({
 		),
 		ekstrakurikuler: [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: 'Sangat Baik',
 				keterangan:
 					'Sangat aktif berpartisipasi dalam seluruh agenda latihan rutin, penjelajahan, tali-temali, serta mampu membimbing rekan satu regu dengan tanggung jawab tinggi.',
@@ -644,7 +644,7 @@ export function buildRaporSimulationBundle({
 		],
 		ekstrakurikuler: [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: 'Baik',
 				keterangan: 'Mengikuti kegiatan pramuka dengan tertib dan antusias.',
 			},
@@ -665,7 +665,7 @@ export function buildRaporSimulationBundle({
 		mapel_scores: Array.from({ length: 12 }, (_, idx) => makeSimSubject(idx, '-', '-')),
 		ekstrakurikuler: [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: '-',
 				keterangan: '-',
 			},

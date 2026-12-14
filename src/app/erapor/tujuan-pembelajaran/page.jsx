@@ -52,7 +52,7 @@ export default function TujuanPembelajaranPage() {
 
 	const ekskulDisplayName = useMemo(() => {
 		if (!isEkskulSelected) return '';
-		return selectedMapelObj?.nama_resmi || selectedMapelObj?.mapel || getOfficialEkskulName(filterMapel, selectedMapelObj);
+		return getOfficialEkskulName(filterMapel, selectedMapelObj);
 	}, [isEkskulSelected, selectedMapelObj, filterMapel]);
 
 	// Modal

@@ -1,4 +1,5 @@
 import {
+	getOfficialEkskulName,
 	getPredikatFromNilai,
 	isEkskulApplicableForTingkat,
 	isEkskulMapel,
@@ -39,6 +40,18 @@ describe('eraporEkskulUtils', () => {
 			const customHadrah = { id: 'MP-HD', mapel: 'Hadrah', nama_resmi: 'Seni Hadrah Al-Banjari' };
 			expect(isMatchingEkskulMapel('Seni Hadrah Al-Banjari', customHadrah)).toBe(true);
 			expect(isMatchingEkskulMapel('Hadrah', customHadrah)).toBe(true);
+		});
+	});
+
+	describe('getOfficialEkskulName', () => {
+		it('menyingkat nama resmi ekskul Pramuka, Aswaja, dan Khot untuk E-Rapor namun tetap mempertahankan ekskul lain', () => {
+			expect(getOfficialEkskulName('Praja Muda Karana (Pramuka)')).toBe('Pramuka');
+			expect(getOfficialEkskulName('Pramuka')).toBe('Pramuka');
+			expect(getOfficialEkskulName('MP-ASW', { id: 'MP-ASW', mapel: 'Aswaja', nama_resmi: 'Aswaja / Ke-NU-an' })).toBe('Aswaja');
+			expect(getOfficialEkskulName('Aswaja (Ke-NU-an)')).toBe('Aswaja');
+			expect(getOfficialEkskulName('MP-KHOT', { id: 'MP-KHOT', mapel: 'Khot', nama_resmi: 'Khat / Kaligrafi' })).toBe('Khot');
+			expect(getOfficialEkskulName('Khot (Kaligrafi)')).toBe('Khot');
+			expect(getOfficialEkskulName('MP-HD', { id: 'MP-HD', mapel: 'Hadrah', nama_resmi: 'Seni Hadrah Al-Banjari' })).toBe('Seni Hadrah Al-Banjari');
 		});
 	});
 

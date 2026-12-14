@@ -128,26 +128,39 @@ export async function GET(request) {
 		// Map ekskul per siswa (bisa lebih dari satu per siswa)
 		const ekskulMap = {};
 		(siswaList || []).forEach((s) => {
-			const studentEkskuls = existingEkskul
+			const studentEkskuls = [];
+			existingEkskul
 				.filter((e) => e.siswa_id === s.id)
 				.filter((e) => {
 					const eName = e.nama_ekskul || e.nama_kegiatan || '';
 					return isEkskulApplicableForTingkat(eName, tingkatKelas);
 				})
-				.map((e) => ({
-					id: e.id,
-					nama_ekskul: e.nama_ekskul || e.nama_kegiatan,
-					nama_kegiatan: e.nama_ekskul || e.nama_kegiatan,
-					predikat: e.predikat || '',
-					keterangan: e.keterangan || '',
-					is_auto_synced: false,
-					is_mapel_ekskul: isEkskulMapel(e.nama_kegiatan || e.nama_ekskul),
-				}));
+				.forEach((e) => {
+					const rawName = (e.nama_ekskul || e.nama_kegiatan || '').trim();
+					const officialName = rawName ? getOfficialEkskulName(rawName) : '';
+					const mapped = {
+						id: e.id,
+						nama_ekskul: officialName,
+						nama_kegiatan: officialName,
+						predikat: e.predikat || '',
+						keterangan: e.keterangan || '',
+						is_auto_synced: false,
+						is_mapel_ekskul: isEkskulMapel(rawName),
+					};
+					const dupIdx = studentEkskuls.findIndex(
+						(x) => (x.nama_ekskul || '').toLowerCase() === officialName.toLowerCase()
+					);
+					if (dupIdx === -1) {
+						studentEkskuls.push(mapped);
+					} else if (rawName === officialName || (mapped.predikat && !studentEkskuls[dupIdx].predikat)) {
+						studentEkskuls[dupIdx] = mapped;
+					}
+				});
 
 			// 1. Sinkronisasi otomatis dari seluruh mapel berkategori Ekskul / Ciri Khas (Opsi A)
 			(ekskulMapels || []).forEach((em) => {
 				if (!isEkskulApplicableForTingkat(em, tingkatKelas)) return;
-				const emName = em.nama_resmi || getOfficialEkskulName(em.id, em);
+				const emName = getOfficialEkskulName(em.id, em);
 
 				const existingIdx = studentEkskuls.findIndex((e) => {
 					const name = e.nama_ekskul || e.nama_kegiatan || '';
@@ -192,8 +205,8 @@ export async function GET(request) {
 			);
 			if (!hasPramuka) {
 				studentEkskuls.unshift({
-					nama_ekskul: 'Praja Muda Karana (Pramuka)',
-					nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+					nama_ekskul: 'Pramuka',
+					nama_kegiatan: 'Pramuka',
 					predikat: '',
 					keterangan: '',
 					is_auto_synced: false,
@@ -392,7 +405,9 @@ export async function POST(request) {
 					if (predikat && predikat !== '-') {
 						if (!keterangan || keterangan === '-') {
 							const preset = masterPresets.find(
-								(p) => (p.nama_ekskul || '').toLowerCase() === nama.toLowerCase()
+								(p) =>
+									(p.nama_ekskul || '').toLowerCase() === nama.toLowerCase() ||
+									isMatchingEkskulMapel(p.nama_ekskul, nama)
 							);
 							if (preset && preset.deskripsi_standar) {
 								keterangan = preset.deskripsi_standar;
@@ -413,7 +428,9 @@ export async function POST(request) {
 					return;
 				}
 
-				const finalNamaEkskul = matchedMapel?.nama_resmi || nama;
+				const finalNamaEkskul = matchedMapel
+					? getOfficialEkskulName(matchedMapel.id, matchedMapel)
+					: getOfficialEkskulName(nama);
 				const dedupeKey = `${siswa_id}::${finalNamaEkskul.toLowerCase()}`;
 				dedupedRowsMap.set(dedupeKey, {
 					siswa_id,

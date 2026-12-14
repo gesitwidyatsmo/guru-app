@@ -68,7 +68,7 @@ export default function NilaiKualitatifPage() {
 
 	const ekskulDisplayName = useMemo(() => {
 		if (!isEkskulMode) return '';
-		return selectedMapelObj?.nama_resmi || selectedMapelObj?.mapel || getOfficialEkskulName(selectedMapelId, selectedMapelObj);
+		return getOfficialEkskulName(selectedMapelId, selectedMapelObj);
 	}, [isEkskulMode, selectedMapelObj, selectedMapelId]);
 
 	const [students, setStudents] = useState([]);

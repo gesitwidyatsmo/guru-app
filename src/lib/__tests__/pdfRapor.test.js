@@ -99,7 +99,7 @@ function makeStudentBundle(overrides = {}) {
 			})),
 		ekstrakurikuler: overrides.ekstrakurikuler || [
 			{
-				nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+				nama_kegiatan: 'Pramuka',
 				predikat: 'Baik',
 				keterangan: 'Aktif mengikuti latihan mingguan.',
 			},

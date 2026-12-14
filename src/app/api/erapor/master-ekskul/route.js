@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
-import { isEkskulMapel, isEkskulApplicableForTingkat, normalizeTingkatArray } from '@/lib/eraporEkskulUtils';
+import {
+	getOfficialEkskulName,
+	isEkskulApplicableForTingkat,
+	isEkskulMapel,
+	normalizeTingkatArray,
+} from '@/lib/eraporEkskulUtils';
 import { EDIT_PRIVILEGED_ROLES, getERaporAuth, requireERaporRole, requireERaporWriteAccess } from '@/lib/eraporAuth';
 import { fetchSchoolJenjangFromDb, isMissingColumnError, isMissingRelationError, isValidSerialId } from '@/lib/eraporServerUtils';
 
 const DEFAULT_EKSKUL = [
-	{ id: 1, nama_ekskul: 'Praja Muda Karana (Pramuka)', kategori: 'Wajib', deskripsi_standar: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan.', urutan: 1, is_aktif: true, tingkat: [7, 8, 9] },
+	{ id: 1, nama_ekskul: 'Pramuka', kategori: 'Wajib', deskripsi_standar: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan.', urutan: 1, is_aktif: true, tingkat: [7, 8, 9] },
 	{ id: 2, nama_ekskul: 'Tahfidz Al-Qur\'an', kategori: 'Pilihan', deskripsi_standar: 'Disiplin menambah ziyadah dan memutqinkan hafalan Al-Qur\'an.', urutan: 2, is_aktif: true, tingkat: [7, 8, 9] },
 	{ id: 3, nama_ekskul: 'Futsal & Olahraga', kategori: 'Pilihan', deskripsi_standar: 'Memiliki sportivitas tinggi, fisik tangguh, dan kerjasama tim yang baik.', urutan: 3, is_aktif: true, tingkat: [7, 8, 9] },
 	{ id: 4, nama_ekskul: 'Hadrah & Seni Islami', kategori: 'Pilihan', deskripsi_standar: 'Terampil membawakan lantunan shalawat dan seni hadrah dengan kompak.', urutan: 4, is_aktif: true, tingkat: [7, 8, 9] },
@@ -75,6 +80,7 @@ export async function GET(request) {
 			.filter((e) => !isEkskulMapel(e.nama_ekskul))
 			.map((e) => ({
 				...e,
+				nama_ekskul: getOfficialEkskulName(e.nama_ekskul),
 				tingkat: normalizeTingkatArray(e.tingkat, e.nama_ekskul, schoolJenjang),
 			}));
 

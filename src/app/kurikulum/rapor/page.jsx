@@ -1239,7 +1239,7 @@ export default function KurikulumRaporManagementPage() {
 							<div className='p-3.5 bg-purple-50 border-2 border-purple-300 rounded-2xl flex items-start sm:items-center gap-3 text-xs text-purple-950'>
 								<span className='text-xl shrink-0'>💡</span>
 								<div className='leading-relaxed'>
-									<strong>Pemisahan Manajemen:</strong> Halaman ini khusus mengelola <strong>Praja Muda Karana (Pramuka Wajib)</strong> dan <strong>Ekstrakurikuler Pilihan</strong> (Futsal, Hadrah, PMR, Seni, dll). Adapun mata pelajaran muatan pesantren (<strong>Aswaja &amp; Khot</strong>) kini dikelola terpusat langsung di menu <strong>Kurikulum &gt; Master Mapel</strong> lengkap dengan tombol urutan dan checkbox jenjang kelasnya.
+									<strong>Pemisahan Manajemen:</strong> Halaman ini khusus mengelola <strong>Pramuka (Wajib)</strong> dan <strong>Ekstrakurikuler Pilihan</strong> (Futsal, Hadrah, PMR, Seni, dll). Adapun mata pelajaran muatan pesantren (<strong>Aswaja &amp; Khot</strong>) kini dikelola terpusat langsung di menu <strong>Kurikulum &gt; Master Mapel</strong> lengkap dengan tombol urutan dan checkbox jenjang kelasnya.
 								</div>
 							</div>
 

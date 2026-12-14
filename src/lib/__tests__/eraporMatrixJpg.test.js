@@ -146,7 +146,7 @@ describe('eraporMatrixJpg', () => {
 				'K-9A__MP-MTK': { kuan_count: 0, kuan_status: 'belum', kual_count: 0, kual_status: 'belum', total_siswa: 30 },
 			},
 			wali_rows: [
-				{ id: '__EKSKUL_MAPEL_MP-ASW__', label: 'Aswaja / Ke-NU-an', sublabel: 'Ekstrakurikuler (Mapel)' },
+				{ id: '__EKSKUL_MAPEL_MP-ASW__', label: 'Aswaja', sublabel: 'Ekstrakurikuler (Mapel)' },
 			],
 			wali_cells: {
 				'K-9A____EKSKUL_MAPEL_MP-ASW__': { count: 0, status: 'belum', total_siswa: 30 },

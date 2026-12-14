@@ -23,9 +23,9 @@ import { useAcademic } from '@/context/AcademicContext';
 import { isEkskulMapel, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
 
 const EKSKUL_PRESETS = [
-	{ nama_ekskul: 'Praja Muda Karana (Pramuka)', keterangan: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan' },
-	{ nama_ekskul: 'Aswaja (Ke-NU-an)', keterangan: 'Aktif mengikuti kegiatan keaswajaan dan amaliah keagamaan' },
-	{ nama_ekskul: 'Khot (Kaligrafi)', keterangan: 'Mampu menulis kaligrafi khat dengan baik, rapi, dan tekun' },
+	{ nama_ekskul: 'Pramuka', keterangan: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan' },
+	{ nama_ekskul: 'Aswaja', keterangan: 'Aktif mengikuti kegiatan keaswajaan dan amaliah keagamaan' },
+	{ nama_ekskul: 'Khot', keterangan: 'Mampu menulis kaligrafi khat dengan baik, rapi, dan tekun' },
 	{ nama_ekskul: "Tahfidz Al-Qur'an", keterangan: "Menghafal Al-Qur'an dengan tartil dan menjaga muraja'ah" },
 	{ nama_ekskul: 'Hadrah & Seni Islami', keterangan: 'Terampil memainkan alat musik hadrah dan bersholawat' },
 	{ nama_ekskul: 'Futsal & Olahraga', keterangan: 'Menunjukkan sportivitas tinggi, fisik tangguh, dan kerjasama tim yang baik' },
@@ -161,7 +161,7 @@ export default function EkstrakurikulerPage() {
 							  }))
 							: [
 									{
-										nama_ekskul: 'Praja Muda Karana (Pramuka)',
+										nama_ekskul: 'Pramuka',
 										predikat: '',
 										keterangan: '',
 										is_mapel_ekskul: false,
@@ -169,7 +169,7 @@ export default function EkstrakurikulerPage() {
 									...(currentTingkat === 9
 										? [
 												{
-													nama_ekskul: 'Aswaja (Ke-NU-an)',
+													nama_ekskul: 'Aswaja',
 													predikat: '',
 													keterangan: '',
 													is_mapel_ekskul: true,
@@ -177,7 +177,7 @@ export default function EkstrakurikulerPage() {
 										  ]
 										: []),
 									{
-										nama_ekskul: 'Khot (Kaligrafi)',
+										nama_ekskul: 'Khot',
 										predikat: '',
 										keterangan: '',
 										is_mapel_ekskul: true,

@@ -201,15 +201,32 @@ export const isMatchingEkskulMapel = (activityNameOrId = '', mapelObjOrId = '') 
 // 4. Nama Resmi Ekskul untuk Rapor
 export const getOfficialEkskulName = (mapelIdOrName = '', mapelObj = null) => {
 	const obj = mapelObj || (typeof mapelIdOrName === 'object' && mapelIdOrName !== null ? mapelIdOrName : null);
+	const candidates = extractCandidates(obj || mapelIdOrName);
+	if (typeof mapelIdOrName === 'string' && mapelIdOrName.trim()) {
+		const rawUpper = mapelIdOrName.trim().toUpperCase();
+		if (!candidates.includes(rawUpper)) candidates.push(rawUpper);
+	}
+	const joined = candidates.join(' | ');
+
+	if (candidates.includes('MP-ASW') || joined.includes('ASWAJA') || joined.includes('KE-NU-AN')) {
+		return 'Aswaja';
+	}
+	if (
+		candidates.includes('MP-KHOT') ||
+		joined.includes('KHOT') ||
+		joined.includes('KHAT') ||
+		joined.includes('KALIGRAFI')
+	) {
+		return 'Khot';
+	}
+	if (joined.includes('PRAMUKA')) {
+		return 'Pramuka';
+	}
+
 	if (obj && obj.nama_resmi) {
 		return obj.nama_resmi;
 	}
-
-	const str = String((obj ? obj.id || obj.mapel : mapelIdOrName) || '').toUpperCase();
-	if (str === 'MP-ASW' || str.includes('ASWAJA')) return 'Aswaja (Ke-NU-an)';
-	if (str === 'MP-KHOT' || str.includes('KHOT') || str.includes('KALIGRAFI')) return 'Khot (Kaligrafi)';
-	if (str.includes('PRAMUKA')) return 'Praja Muda Karana (Pramuka)';
-	return obj ? obj.mapel || obj.nama_resmi || '' : String(mapelIdOrName || '');
+	return obj ? obj.mapel || obj.nama_resmi || '' : String(mapelIdOrName || '').trim();
 };
 
 // 5. Konversi Komprehensif Skor Angka Mapel ke Obyek Data Ekskul

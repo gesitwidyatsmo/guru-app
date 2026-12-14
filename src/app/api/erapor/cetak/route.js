@@ -332,13 +332,27 @@ export async function GET(request) {
 		const ekskulMap = {};
 		eksData.forEach((row) => {
 			if (!ekskulMap[row.siswa_id]) ekskulMap[row.siswa_id] = [];
-			const eName = row.nama_ekskul || row.nama_kegiatan || '-';
-			ekskulMap[row.siswa_id].push({
+			const rawName = (row.nama_ekskul || row.nama_kegiatan || '').trim();
+			const eName = rawName ? getOfficialEkskulName(rawName) : '-';
+			const item = {
 				nama_ekskul: eName,
 				nama_kegiatan: eName,
 				predikat: row.predikat || '-',
 				keterangan: row.keterangan || '-',
-			});
+			};
+			const dupIdx = ekskulMap[row.siswa_id].findIndex(
+				(x) => (x.nama_ekskul || '').toLowerCase() === eName.toLowerCase()
+			);
+			if (dupIdx === -1) {
+				ekskulMap[row.siswa_id].push(item);
+			} else {
+				const prev = ekskulMap[row.siswa_id][dupIdx];
+				const itemHasVal = item.predikat !== '-' || item.keterangan !== '-';
+				const prevHasVal = prev.predikat !== '-' || prev.keterangan !== '-';
+				if (rawName === eName || (itemHasVal && !prevHasVal)) {
+					ekskulMap[row.siswa_id][dupIdx] = item;
+				}
+			}
 		});
 
 		// Map Presensi: { [siswa_id]: { sakit, izin, tanpa_keterangan, alpa, catatan_wali_kelas, catatan } }
@@ -457,7 +471,7 @@ export async function GET(request) {
 					// Sinkronkan otomatis dari seluruh mapel berkategori Ekskul (Opsi A)
 					(ekskulMapels || []).forEach((em) => {
 						if (!isEkskulApplicableForTingkat(em, tingkatSiswa)) return;
-						const emName = em.nama_resmi || getOfficialEkskulName(em.id, em);
+						const emName = getOfficialEkskulName(em.id, em);
 
 						const existingIdx = userEkskuls.findIndex((e) => {
 							const name = e.nama_ekskul || e.nama_kegiatan || '';
@@ -484,7 +498,11 @@ export async function GET(request) {
 								: '';
 						const descText = kualDesc || usableExistingKet;
 						const syncedItem = hasScore
-							? convertMapelScoreToEkskul(em.id, numScore, descText)
+							? {
+									...convertMapelScoreToEkskul(em.id, numScore, descText),
+									nama_ekskul: emName,
+									nama_kegiatan: emName,
+							  }
 							: {
 									nama_ekskul: emName,
 									nama_kegiatan: emName,
@@ -513,8 +531,8 @@ export async function GET(request) {
 					);
 					if (!hasPramuka) {
 						userEkskuls.unshift({
-							nama_ekskul: 'Praja Muda Karana (Pramuka)',
-							nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+							nama_ekskul: 'Pramuka',
+							nama_kegiatan: 'Pramuka',
 							predikat: '-',
 							keterangan: '-',
 						});

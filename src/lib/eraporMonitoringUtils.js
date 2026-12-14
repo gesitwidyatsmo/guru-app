@@ -311,7 +311,7 @@ export function buildERaporMonitoringData({
 		if (kat !== 'wajib' && kat !== 'wajib pondok') return;
 		if (ekskulMapels.some((em) => isMatchingEkskulMapel(item.nama_ekskul, em))) return;
 		if (matchesExistingEkskulDef(item.nama_ekskul)) return;
-		const cleanName = String(item.nama_ekskul).trim();
+		const cleanName = getOfficialEkskulName(String(item.nama_ekskul).trim());
 		ekskulDefs.push({
 			id: `__WALI_EKSKUL_${cleanName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}__`,
 			label: cleanName,
@@ -325,10 +325,10 @@ export function buildERaporMonitoringData({
 	const defaultJenjangTingkat = schoolJenjang === 'SMA' ? [10, 11, 12] : [7, 8, 9];
 
 	// Pastikan Pramuka selalu ada di daftar baris ekskul
-	if (!matchesExistingEkskulDef('Praja Muda Karana (Pramuka)')) {
+	if (!matchesExistingEkskulDef('Pramuka')) {
 		ekskulDefs.unshift({
 			id: '__WALI_EKSKUL_PRAMUKA__',
-			label: 'Praja Muda Karana (Pramuka)',
+			label: 'Pramuka',
 			sublabel: 'Ekstrakurikuler Wajib',
 			mapelObj: null,
 			tingkat: defaultJenjangTingkat,

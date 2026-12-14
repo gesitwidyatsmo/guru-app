@@ -307,7 +307,7 @@ export async function syncEkskulFromKuantitatif(
 	}
 
 	const semNum = parseInt(semester, 10) || 1;
-	const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapelId, mapelInfo);
+	const ekskulName = getOfficialEkskulName(mapelId, mapelInfo);
 	const allSiswaIds = [...new Set(grades.map((g) => g?.siswa_id).filter(Boolean))];
 	if (allSiswaIds.length === 0) return;
 
@@ -330,20 +330,33 @@ export async function syncEkskulFromKuantitatif(
 
 	// Hapus baris rapor_ekstrakurikuler untuk siswa yang nilai ekskul mapel-nya dikosongkan
 	const emptySet = new Set(emptySiswaIds);
-	const idsToDelete = matchingRows.filter((row) => emptySet.has(row.siswa_id)).map((row) => row.id);
+	const duplicateIdsToDelete = [];
+	const existingByStudent = new Map();
+	matchingRows.forEach((row) => {
+		if (!validSiswaSet.has(row.siswa_id)) return;
+		const prev = existingByStudent.get(row.siswa_id);
+		if (!prev) {
+			existingByStudent.set(row.siswa_id, row);
+			return;
+		}
+		// Bila ada duplikasi nama lama & nama singkat baru pada DB, pertahankan baris yang sudah bernama kanonik
+		if (row.nama_ekskul === ekskulName && prev.nama_ekskul !== ekskulName) {
+			if (prev.id) duplicateIdsToDelete.push(prev.id);
+			existingByStudent.set(row.siswa_id, row);
+		} else if (row.id) {
+			duplicateIdsToDelete.push(row.id);
+		}
+	});
+
+	const idsToDelete = [
+		...matchingRows.filter((row) => emptySet.has(row.siswa_id)).map((row) => row.id),
+		...duplicateIdsToDelete,
+	].filter(Boolean);
 	if (idsToDelete.length > 0) {
 		await supabase.from('rapor_ekstrakurikuler').delete().in('id', idsToDelete);
 	}
 
 	if (validGrades.length === 0) return;
-
-	const existingByStudent = new Map();
-	matchingRows.forEach((row) => {
-		if (!validSiswaSet.has(row.siswa_id)) return;
-		if (!existingByStudent.has(row.siswa_id)) {
-			existingByStudent.set(row.siswa_id, row);
-		}
-	});
 
 	const nowIso = new Date().toISOString();
 	const toInsert = [];
@@ -419,7 +432,7 @@ export async function syncEkskulFromKualitatif(
 	if (validItems.length === 0) return;
 
 	const semNum = parseInt(semester, 10) || 1;
-	const ekskulName = mapelInfo?.nama_resmi || getOfficialEkskulName(mapelId, mapelInfo);
+	const ekskulName = getOfficialEkskulName(mapelId, mapelInfo);
 	const siswaIds = validItems.map((i) => i.siswa_id);
 
 	const { data: existingRows } = await supabase
@@ -430,11 +443,24 @@ export async function syncEkskulFromKualitatif(
 		.eq('tahun_ajaran', tahunAjaran);
 
 	const existingByStudent = new Map();
+	const duplicateIdsToDelete = [];
 	(existingRows || []).forEach((row) => {
-		if (isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId) && !existingByStudent.has(row.siswa_id)) {
+		if (!isMatchingEkskulMapel(row.nama_ekskul, mapelInfo || mapelId)) return;
+		const prev = existingByStudent.get(row.siswa_id);
+		if (!prev) {
 			existingByStudent.set(row.siswa_id, row);
+			return;
+		}
+		if (row.nama_ekskul === ekskulName && prev.nama_ekskul !== ekskulName) {
+			if (prev.id) duplicateIdsToDelete.push(prev.id);
+			existingByStudent.set(row.siswa_id, row);
+		} else if (row.id) {
+			duplicateIdsToDelete.push(row.id);
 		}
 	});
+	if (duplicateIdsToDelete.length > 0) {
+		await supabase.from('rapor_ekstrakurikuler').delete().in('id', duplicateIdsToDelete);
+	}
 
 	const nowIso = new Date().toISOString();
 	const updates = [];

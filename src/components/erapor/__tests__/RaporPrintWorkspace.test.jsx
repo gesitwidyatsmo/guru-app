@@ -76,7 +76,7 @@ describe('RaporPrintWorkspace', () => {
 								})),
 								ekstrakurikuler: [
 									{
-										nama_kegiatan: 'Praja Muda Karana (Pramuka)',
+										nama_kegiatan: 'Pramuka',
 										predikat: '-',
 										keterangan: '-',
 									},

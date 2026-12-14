@@ -662,7 +662,7 @@ export default function NilaiKuantitatifPage() {
 									<Sparkles className='w-5 h-5 text-amber-600 shrink-0' />
 									<div>
 										<h3 className='text-xs sm:text-sm font-black text-black flex items-center gap-1.5'>
-											<span>Pengaturan Template Narasi Rapor — {selectedMapelObj?.nama_resmi || selectedMapelObj?.mapel || getOfficialEkskulName(selectedMapelId, selectedMapelObj)}</span>
+											<span>Pengaturan Template Narasi Rapor — {getOfficialEkskulName(selectedMapelId, selectedMapelObj)}</span>
 										</h3>
 										<p className='text-[11px] text-gray-600 font-medium'>
 											Contoh kalimat di bawah ini adalah placeholder panduan. Anda dapat mengisi narasi template sendiri atau membiarkannya kosong:

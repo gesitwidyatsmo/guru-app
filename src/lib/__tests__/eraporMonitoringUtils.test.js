@@ -123,9 +123,9 @@ describe('buildERaporMonitoringData', () => {
 
 		// Matrix wali_rows & wali_cells (masing-masing Ekskul dipisah + Absensi + Catatan Wali)
 		expect(res.matrix.wali_rows.map((r) => r.label)).toEqual([
-			'Praja Muda Karana (Pramuka)',
-			'Aswaja / Ke-NU-an',
-			'Khat / Kaligrafi',
+			'Pramuka',
+			'Aswaja',
+			'Khot',
 			'Ketidakhadiran (Absensi)',
 			'Catatan Wali Kelas',
 		]);
