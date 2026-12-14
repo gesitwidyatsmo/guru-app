@@ -13,6 +13,7 @@ import {
 	isKkaEkskul,
 	isMatchingEkskulMapel,
 	normalizeKkaConfig,
+	sortEkskulList,
 } from '@/lib/eraporEkskulUtils';
 import {
 	EDIT_PRIVILEGED_ROLES,
@@ -259,7 +260,7 @@ export async function GET(request) {
 				});
 			}
 
-			ekskulMap[s.id] = studentEkskuls;
+			ekskulMap[s.id] = sortEkskulList(studentEkskuls);
 		});
 
 		const result = (siswaList || []).map((s) => ({
@@ -364,17 +365,12 @@ export async function POST(request) {
 			);
 		}
 
-		// Ambil data mapel ekskul, master ekskul, dan konfigurasi KKA
-		const [{ data: ekskulMapels }, { data: appSettingsRow }, { data: kkaSettingRow }] = await Promise.all([
+		// Ambil data mapel ekskul dan konfigurasi KKA
+		const [{ data: ekskulMapels }, { data: kkaSettingRow }] = await Promise.all([
 			supabase
 				.from('mapel')
 				.select('id, mapel, nama_resmi, kelompok, tingkat')
 				.or('kelompok.eq.Ekskul,id.in.("MP-ASW","MP-KHOT")'),
-			supabase
-				.from('app_settings')
-				.select('value')
-				.eq('key', 'master_ekstrakurikuler')
-				.maybeSingle(),
 			supabase
 				.from('app_settings')
 				.select('value')
@@ -414,15 +410,6 @@ export async function POST(request) {
 			});
 		}
 
-		let masterPresets = [];
-		try {
-			if (appSettingsRow?.value) {
-				masterPresets = Array.isArray(appSettingsRow.value) ? appSettingsRow.value : JSON.parse(appSettingsRow.value);
-			}
-		} catch (e) {
-			masterPresets = [];
-		}
-
 		// Kumpulkan & deduplikasi baris baru SEBELUM menyentuh database (mencegah kehilangan data bila insert/upsert gagal)
 		const dedupedRowsMap = new Map();
 		payload.forEach((item) => {
@@ -454,19 +441,10 @@ export async function POST(request) {
 						keterangan = '';
 					}
 				} else {
-					// Untuk Ekskul Pilihan / Pramuka, Wali Kelas yang menentukan nilai & catatan capaian
+					// Untuk Ekskul Pilihan / Pramuka, Wali Kelas mengisi sendiri predikat & deskripsi capaian tanpa template otomatis
 					if (predikat && predikat !== '-') {
-						if (!keterangan || keterangan === '-') {
-							const preset = masterPresets.find(
-								(p) =>
-									(p.nama_ekskul || '').toLowerCase() === nama.toLowerCase() ||
-									isMatchingEkskulMapel(p.nama_ekskul, nama)
-							);
-							if (preset && preset.deskripsi_standar) {
-								keterangan = preset.deskripsi_standar;
-							} else {
-								keterangan = getDefaultNarasiEkskul(nama, predikat) || '-';
-							}
+						if (keterangan === '-') {
+							keterangan = '';
 						}
 					} else {
 						// Belum dinilai oleh Wali Kelas

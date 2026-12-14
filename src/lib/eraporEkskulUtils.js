@@ -470,3 +470,35 @@ export const convertInformatikaScoreToKka = (scoreAngka, kkaConfig = null) => {
 		is_graded: true,
 	};
 };
+
+// 10. Urutan Resmi Ekstrakurikuler Rapor: 1. Pramuka, 2. Aswaja, 3. Khot, 4. KKA, 5. Pilihan Lain
+export const getEkskulSortPriority = (itemOrName = '') => {
+	const raw =
+		typeof itemOrName === 'object' && itemOrName !== null
+			? itemOrName.nama_ekskul ||
+			  itemOrName.nama_kegiatan ||
+			  itemOrName.label ||
+			  itemOrName.mapel ||
+			  itemOrName.id ||
+			  ''
+			: itemOrName;
+	const str = String(raw || '').trim().toUpperCase();
+	if (!str) return 999;
+	if (str.includes('PRAMUKA')) return 1;
+	if (str === 'MP-ASW' || str.includes('ASWAJA') || str.includes('KE-NU-AN')) return 2;
+	if (str === 'MP-KHOT' || str.includes('KHOT') || str.includes('KHAT') || str.includes('KALIGRAFI')) return 3;
+	if (isKkaEkskul(raw)) return 4;
+	return 5;
+};
+
+export const sortEkskulList = (list = []) => {
+	return (Array.isArray(list) ? list : [])
+		.map((item, idx) => ({ item, idx }))
+		.sort((a, b) => {
+			const pa = getEkskulSortPriority(a.item);
+			const pb = getEkskulSortPriority(b.item);
+			if (pa !== pb) return pa - pb;
+			return a.idx - b.idx;
+		})
+		.map((entry) => entry.item);
+};

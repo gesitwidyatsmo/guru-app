@@ -11,6 +11,7 @@ import {
 	isMatchingEkskulMapel,
 	normalizeKkaConfig,
 	normalizeTingkatArray,
+	sortEkskulList,
 } from '@/lib/eraporEkskulUtils';
 
 describe('eraporEkskulUtils', () => {
@@ -119,6 +120,25 @@ describe('eraporEkskulUtils', () => {
 			expect(customRes.nama_ekskul).toBe('KKA SMP');
 			expect(customRes.predikat).toBe('B (Baik)');
 			expect(customRes.keterangan).toBe('Deskripsi B kustom');
+		});
+
+		it('mengurutkan daftar ekskul selalu 1. Pramuka, 2. Aswaja, 3. Khot, 4. KKA, lalu pilihan lain', () => {
+			const shuffled = [
+				{ nama_ekskul: "Tahfidz Al-Qur'an" },
+				{ nama_ekskul: KKA_DEFAULT_NAME },
+				{ nama_ekskul: 'Khot' },
+				{ nama_ekskul: 'Aswaja' },
+				{ nama_ekskul: 'Pramuka' },
+				{ nama_ekskul: 'Futsal & Olahraga' },
+			];
+			expect(sortEkskulList(shuffled).map((e) => e.nama_ekskul)).toEqual([
+				'Pramuka',
+				'Aswaja',
+				'Khot',
+				KKA_DEFAULT_NAME,
+				"Tahfidz Al-Qur'an",
+				'Futsal & Olahraga',
+			]);
 		});
 	});
 });

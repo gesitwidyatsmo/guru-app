@@ -12,11 +12,16 @@ describe('siswaDiterimaUtils', () => {
 			expect(normalizeDateInput('-')).toBeNull();
 		});
 
-		it('menormalkan format YYYY-MM-DD, ISO timestamp, DD/MM/YYYY, dan serial Excel', () => {
+		it('menormalkan format YYYY-MM-DD, ISO timestamp, DD/MM/YYYY, DD-MMM-YY (ID/EN), dan serial Excel', () => {
 			expect(normalizeDateInput('2026-07-13')).toBe('2026-07-13');
 			expect(normalizeDateInput('2026-01-05T00:00:00.000Z')).toBe('2026-01-05');
 			expect(normalizeDateInput('13/07/2026')).toBe('2026-07-13');
+			expect(normalizeDateInput('13/07/26')).toBe('2026-07-13');
 			expect(normalizeDateInput('05-01-2026')).toBe('2026-01-05');
+			expect(normalizeDateInput('13-Jul-26')).toBe('2026-07-13');
+			expect(normalizeDateInput('13-Agu-26')).toBe('2026-08-13');
+			expect(normalizeDateInput('05-Mei-2026')).toBe('2026-05-05');
+			expect(normalizeDateInput('17 Agustus 2026')).toBe('2026-08-17');
 			// Serial Excel untuk 2026-07-13 adalah 46216
 			expect(normalizeDateInput(46216)).toBe('2026-07-13');
 		});

@@ -7,6 +7,7 @@ import {
 	isMatchingEkskulMapel,
 	normalizeKkaConfig,
 	normalizeTingkatArray,
+	sortEkskulList,
 } from '@/lib/eraporEkskulUtils';
 import { buildKktpLookup, resolveTaskKkm } from '@/lib/penilaianUtils';
 import { resolveSchoolJenjang } from '@/lib/jenjangUtils';
@@ -384,6 +385,9 @@ export function buildERaporMonitoringData({
 			tingkat: defaultJenjangTingkat,
 		});
 	});
+
+	const sortedEkskulDefs = sortEkskulList(ekskulDefs);
+	ekskulDefs.splice(0, ekskulDefs.length, ...sortedEkskulDefs);
 
 	const plenoSiswaByKelas = new Map();
 	if (semNum === 2) {

@@ -22,6 +22,7 @@ import {
 	isKkaEkskul,
 	isMatchingEkskulMapel,
 	normalizeKkaConfig,
+	sortEkskulList,
 } from '@/lib/eraporEkskulUtils';
 
 export const dynamic = 'force-dynamic';
@@ -564,7 +565,7 @@ export async function GET(request) {
 							keterangan: '-',
 						});
 					}
-					return userEkskuls;
+					return sortEkskulList(userEkskuls);
 				})(),
 				ketidakhadiran: absensiMap[siswa.id] || {
 					sakit: 0,

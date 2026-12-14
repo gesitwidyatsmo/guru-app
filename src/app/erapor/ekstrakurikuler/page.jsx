@@ -20,7 +20,7 @@ import { extractTingkat } from '@/utils/erapor';
 import { getFaseForTingkat } from '@/lib/jenjangUtils';
 import { useERaporAuth } from '@/app/erapor/ERaporLayoutClient';
 import { useAcademic } from '@/context/AcademicContext';
-import { isEkskulMapel, isKkaEkskul, getDefaultNarasiEkskul } from '@/lib/eraporEkskulUtils';
+import { isEkskulMapel, isKkaEkskul } from '@/lib/eraporEkskulUtils';
 
 const EKSKUL_PRESETS = [
 	{ nama_ekskul: 'Pramuka', keterangan: 'Aktif dan tertib mengikuti kegiatan kepramukaan mingguan' },
@@ -248,24 +248,6 @@ export default function EkstrakurikulerPage() {
 			}
 
 			const currentItem = { ...list[index], [field]: value };
-			if (field === 'nama_ekskul') {
-				const matchedPreset = availablePresets.find(
-					(p) => p.nama_ekskul.toLowerCase() === value.toLowerCase()
-				);
-				if (matchedPreset && (!currentItem.keterangan || currentItem.keterangan.trim() === '') && currentItem.predikat) {
-					currentItem.keterangan = matchedPreset.keterangan || '';
-				}
-			}
-			if (field === 'predikat' && value) {
-				// Jika predikat dipilih dan keterangan masih kosong, otomatis berikan template deskripsi
-				if (!currentItem.keterangan || currentItem.keterangan.trim() === '') {
-					const matchedPreset = availablePresets.find(
-						(p) => p.nama_ekskul.toLowerCase() === (currentItem.nama_ekskul || '').toLowerCase()
-					);
-					currentItem.keterangan =
-						matchedPreset?.keterangan || getDefaultNarasiEkskul(currentItem.nama_ekskul, value) || '';
-				}
-			}
 			list[index] = currentItem;
 			return { ...prev, [siswaId]: list };
 		});

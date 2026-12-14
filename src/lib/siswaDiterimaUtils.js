@@ -7,8 +7,27 @@ function pad2(num) {
 	return String(num).padStart(2, '0');
 }
 
+const MONTH_NAME_TO_NUM = {
+	jan: 1, januari: 1, january: 1,
+	feb: 2, februari: 2, february: 2, peb: 2, pebruari: 2,
+	mar: 3, maret: 3, march: 3,
+	apr: 4, april: 4,
+	mei: 5, may: 5,
+	jun: 6, juni: 6, june: 6,
+	jul: 7, juli: 7, july: 7,
+	agu: 8, agt: 8, agustus: 8, aug: 8, august: 8,
+	sep: 9, sept: 9, september: 9,
+	okt: 10, oktober: 10, oct: 10, october: 10,
+	nov: 11, nop: 11, november: 11, nopember: 11,
+	des: 12, desember: 12, dec: 12, december: 12,
+};
+
+function expandTwoDigitYear(yy) {
+	return yy <= 49 ? 2000 + yy : 1900 + yy;
+}
+
 /**
- * Menormalkan berbagai format tanggal (ISO YYYY-MM-DD, serial Excel, DD/MM/YYYY, DD-MM-YYYY)
+ * Menormalkan berbagai format tanggal (ISO YYYY-MM-DD, serial Excel, DD/MM/YYYY, DD-MM-YYYY, DD-MMM-YY)
  * menjadi string 'YYYY-MM-DD' yang aman untuk kolom PostgreSQL DATE.
  * @param {string|number|Date|null|undefined} raw
  * @returns {string|null}
@@ -52,13 +71,26 @@ export function normalizeDateInput(raw) {
 		}
 	}
 
-	// DD/MM/YYYY or DD-MM-YYYY
-	const dmyMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(str);
+	// DD/MM/YYYY or DD-MM-YYYY (juga mendukung tahun 2 digit seperti DD/MM/YY atau DD-MM-YY)
+	const dmyMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2}|\d{4})$/.exec(str);
 	if (dmyMatch) {
 		const day = Number(dmyMatch[1]);
 		const month = Number(dmyMatch[2]);
-		const year = Number(dmyMatch[3]);
+		const rawYear = Number(dmyMatch[3]);
+		const year = dmyMatch[3].length === 2 ? expandTwoDigitYear(rawYear) : rawYear;
 		if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+			return `${year}-${pad2(month)}-${pad2(day)}`;
+		}
+	}
+
+	// DD-MMM-YY / DD-MMM-YYYY / DD MMM YYYY (bahasa Indonesia maupun Inggris, mis. 13-Jul-26, 13-Agu-26, 13 Juli 2026)
+	const dMonYMatch = /^(\d{1,2})[\s\-\/]([a-zA-Z]+)[\s\-\/,]+(\d{2}|\d{4})$/.exec(str);
+	if (dMonYMatch) {
+		const day = Number(dMonYMatch[1]);
+		const month = MONTH_NAME_TO_NUM[dMonYMatch[2].toLowerCase()];
+		const rawYear = Number(dMonYMatch[3]);
+		const year = dMonYMatch[3].length === 2 ? expandTwoDigitYear(rawYear) : rawYear;
+		if (month && day >= 1 && day <= 31) {
 			return `${year}-${pad2(month)}-${pad2(day)}`;
 		}
 	}
