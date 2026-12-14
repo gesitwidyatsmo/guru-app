@@ -1236,9 +1236,7 @@ export default function RaporPrintWorkspace({
 											<td className='border border-black rapor-closing-cell font-semibold'>
 												{ex.nama_kegiatan || ex.nama_ekskul}
 											</td>
-											<td
-												className='border border-black rapor-closing-cell break-words'
-												style={summary.length > 140 ? { fontSize: '0.92em' } : undefined}>
+											<td className='border border-black rapor-closing-cell break-words'>
 												{summary}
 											</td>
 										</tr>

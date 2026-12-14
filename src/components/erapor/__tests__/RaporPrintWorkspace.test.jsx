@@ -599,4 +599,63 @@ describe('RaporPrintWorkspace', () => {
 
 		printSpy.mockRestore();
 	});
+
+	it('merender seluruh baris deskripsi ekstrakurikuler dengan ukuran font seragam tanpa mengecilkan baris > 140 karakter', async () => {
+		global.fetch = jest.fn(async (url) => {
+			if (String(url).startsWith('/api/kelas')) {
+				return {
+					ok: true,
+					json: async () => [{ id: 'KLS-VII-A', nama_kelas: 'VII.A' }],
+				};
+			}
+			if (String(url).startsWith('/api/erapor/cetak')) {
+				return {
+					ok: true,
+					json: async () => ({
+						total_siswa: 1,
+						semester_label: '1 (Ganjil)',
+						sekolah: { nama_sekolah: 'SMP IT TEBUIRENG 4 AL-ISHLAH' },
+						students: [
+							{
+								siswa: { id: 'SIS-1', nama_lengkap: 'Ahmad Siswa', nis: '1001', nisn: '001001', kelas: 'VII.A' },
+								kelas: { nama_kelas: 'VII.A', fase: 'D', wali_nama: 'Budi Wali', wali_nip: '-' },
+								mapel_scores: Array.from({ length: 12 }, (_, idx) => ({
+									id: `MP-${idx + 1}`,
+									nama_mapel: `Mapel ${idx + 1}`,
+									nilai: 85,
+									capaian: 'Baik',
+								})),
+								ekstrakurikuler: [
+									{
+										nama_kegiatan: 'Pramuka',
+										predikat: 'Baik',
+										keterangan: 'Aktif berlatih.',
+									},
+									{
+										nama_kegiatan: 'Koding dan Kecerdasan Artifisial (KKA)',
+										predikat: 'Sangat Baik',
+										keterangan: 'A '.repeat(90).trim(),
+									},
+								],
+								ketidakhadiran: { sakit: 0, izin: 0, tanpa_keterangan: 0, catatan_wali_kelas: '' },
+							},
+						],
+					}),
+				};
+			}
+			throw new Error(`Unexpected fetch URL: ${url}`);
+		});
+
+		const { container } = render(<RaporPrintWorkspace mode='kurikulum' />);
+
+		await waitFor(() => {
+			expect(screen.getByText('Koding dan Kecerdasan Artifisial (KKA)')).toBeInTheDocument();
+		});
+
+		const ekskulCells = container.querySelectorAll('.rapor-closing-ekskul-table tbody td');
+		expect(ekskulCells.length).toBe(6);
+		ekskulCells.forEach((cell) => {
+			expect(cell.style.fontSize).toBe('');
+		});
+	});
 });
