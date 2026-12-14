@@ -411,7 +411,20 @@ describe('RaporPrintWorkspace', () => {
 						sekolah: { nama_sekolah: 'SMP IT TEBUIRENG 4 AL-ISHLAH' },
 						students: [
 							{
-								siswa: { id: 'SIS-1', nama_lengkap: 'AHMAD FAUZAN BIN SALIM', nis: '1001', nisn: '001001', kelas: 'VII.A' },
+								siswa: {
+									id: 'SIS-1',
+									nama_lengkap: 'AHMAD FAUZAN BIN SALIM',
+									nis: '1001',
+									nisn: '001001',
+									kelas: 'VII.A',
+									tempat_lahir: 'INDRAGIRI HULU',
+									tanggal_lahir: '2013-05-14',
+									sekolah_asal: 'sdn 01 kuala gading',
+									diterima_di_kelas: 'vii.a',
+									nama_ayah: 'ABDULLAH, S.PD.',
+									pekerjaan_ayah: 'PNS',
+									pekerjaan_ibu: 'IBU RUMAH TANGGA',
+								},
 								kelas: { nama_kelas: 'VII.A', fase: 'D', wali_nama: 'Budi Wali', wali_nip: '-' },
 								mapel_scores: [
 									{ id: 'MP-1', nama_mapel: 'Matematika', nilai: 90, capaian: 'Baik' },
@@ -440,5 +453,11 @@ describe('RaporPrintWorkspace', () => {
 		titleCaseEls.forEach((el) => {
 			expect(el).not.toHaveClass('uppercase');
 		});
+
+		expect(screen.getByText('SDN 01 KUALA GADING')).toBeInTheDocument();
+		expect(screen.getByText('Indragiri Hulu, 14 Mei 2013')).toBeInTheDocument();
+		expect(screen.getByText('Abdullah, S.Pd.')).toBeInTheDocument();
+		expect(screen.getByText('PNS')).toBeInTheDocument();
+		expect(screen.getByText('Ibu Rumah Tangga')).toBeInTheDocument();
 	});
 });

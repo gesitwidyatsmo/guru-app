@@ -25,17 +25,14 @@ import { DEFAULT_LOGO_KIRI } from '@/lib/defaultLogos';
 import {
 	buildRaporDocumentTitle,
 	buildRaporSimulationBundle,
-	formatBirthPlaceDate,
-	formatDateIndo,
-	formatGenderIndo,
+	formatBiodataTextTitleCase,
 	formatStudentNameTitleCase,
-	formatStudentPhone,
-	formatStudentWali,
 	getTingkatKelas,
 	paginateRaporSubjects,
 	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
 	resolveRaporCoverMinistry,
+	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -743,8 +740,8 @@ export default function RaporPrintWorkspace({
 	);
 
 	const renderStudentBiodataPage = (bundle) => {
-		const s = bundle.siswa || {};
-		const ttlDisplay = formatBirthPlaceDate(s.tempat_lahir, formatDateIndo(s.tanggal_lahir));
+		const bio = resolveStudentBiodataDisplay(bundle.siswa);
+		const tempatBiodataDisplay = formatBiodataTextTitleCase(tempatRaporDisplay, 'Kuala Gading');
 
 		return (
 			<div className='rapor-sheet bg-white mx-auto border-4 border-[#0a0a0a] rounded-2xl shadow-[12px_12px_0px_0px_#0a0a0a] flex flex-col text-[9.5pt]'>
@@ -761,61 +758,61 @@ export default function RaporPrintWorkspace({
 								<td className='py-0.5 align-top font-bold' style={{ width: '24px' }}>1.</td>
 								<td className='py-0.5 align-top' style={{ width: '220px' }}>Nama Peserta Didik (Lengkap)</td>
 								<td className='py-0.5 text-center align-top' style={{ width: '15px' }}>:</td>
-								<td className='py-0.5 align-top font-bold'>{formatStudentNameTitleCase(s.nama_lengkap)}</td>
+								<td className='py-0.5 align-top font-bold'>{bio.namaLengkap}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>2.</td>
 								<td className='py-0.5 align-top'>Nomor Induk / NISN</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{s.nis || '-'} / {s.nisn || '-'}</td>
+								<td className='py-0.5 align-top'>{bio.nisNisn}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>3.</td>
 								<td className='py-0.5 align-top'>Tempat Tanggal Lahir</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{ttlDisplay}</td>
+								<td className='py-0.5 align-top'>{bio.ttl}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>4.</td>
 								<td className='py-0.5 align-top'>Jenis Kelamin</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{formatGenderIndo(s.jenis_kelamin)}</td>
+								<td className='py-0.5 align-top'>{bio.jenisKelamin}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>5.</td>
 								<td className='py-0.5 align-top'>Agama</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{s.agama || 'Islam'}</td>
+								<td className='py-0.5 align-top'>{bio.agama}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>6.</td>
 								<td className='py-0.5 align-top'>Status dalam Keluarga</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{s.status_dalam_keluarga || 'Anak Kandung'}</td>
+								<td className='py-0.5 align-top'>{bio.statusDalamKeluarga}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>7.</td>
 								<td className='py-0.5 align-top'>Anak ke</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{s.anak_ke || '-'}</td>
+								<td className='py-0.5 align-top'>{bio.anakKe}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>8.</td>
 								<td className='py-0.5 align-top'>Alamat Peserta Didik</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top leading-snug'>{s.alamat || '-'}</td>
+								<td className='py-0.5 align-top leading-snug'>{bio.alamat}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>9.</td>
 								<td className='py-0.5 align-top'>Nomor Telepon</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{formatStudentPhone(s)}</td>
+								<td className='py-0.5 align-top'>{bio.teleponSiswa}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>10.</td>
 								<td className='py-0.5 align-top'>Sekolah Asal</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top'>{s.sekolah_asal || '-'}</td>
+								<td className='py-0.5 align-top'>{bio.sekolahAsal}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>11.</td>
@@ -825,13 +822,13 @@ export default function RaporPrintWorkspace({
 								<td />
 								<td className='py-0.5 pl-4'>Di kelas</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5'>{s.diterima_di_kelas || '-'}</td>
+								<td className='py-0.5'>{bio.diterimaDiKelas}</td>
 							</tr>
 							<tr>
 								<td />
 								<td className='py-0.5 pl-4'>Pada tanggal</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5'>{formatDateIndo(s.diterima_pada_tanggal) || '-'}</td>
+								<td className='py-0.5'>{bio.diterimaPadaTanggal}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>12.</td>
@@ -841,25 +838,25 @@ export default function RaporPrintWorkspace({
 								<td />
 								<td className='py-0.5 pl-4'>a. Ayah</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5 font-bold'>{s.nama_ayah || '-'}</td>
+								<td className='py-0.5 font-bold'>{bio.namaAyah}</td>
 							</tr>
 							<tr>
 								<td />
 								<td className='py-0.5 pl-4'>b. Ibu</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5 font-bold'>{s.nama_ibu || '-'}</td>
+								<td className='py-0.5 font-bold'>{bio.namaIbu}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>13.</td>
 								<td className='py-0.5 align-top'>Alamat Orang Tua</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top leading-snug'>{s.alamat_orang_tua || s.alamat || '-'}</td>
+								<td className='py-0.5 align-top leading-snug'>{bio.alamatOrangTua}</td>
 							</tr>
 							<tr>
 								<td />
 								<td className='py-0.5 align-top'>Nomor Telepon Orang Tua</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5'>{s.telepon_orang_tua || '-'}</td>
+								<td className='py-0.5'>{bio.teleponOrangTua}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>14.</td>
@@ -869,37 +866,37 @@ export default function RaporPrintWorkspace({
 								<td />
 								<td className='py-0.5 pl-4'>a. Ayah</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5'>{s.pekerjaan_ayah || '-'}</td>
+								<td className='py-0.5'>{bio.pekerjaanAyah}</td>
 							</tr>
 							<tr>
 								<td />
 								<td className='py-0.5 pl-4'>b. Ibu</td>
 								<td className='py-0.5 text-center'>:</td>
-								<td className='py-0.5'>{s.pekerjaan_ibu || '-'}</td>
+								<td className='py-0.5'>{bio.pekerjaanIbu}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>15.</td>
 								<td className='py-0.5 align-top'>Nama Wali Peserta Didik</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5'>{formatStudentWali(s)}</td>
+								<td className='py-0.5'>{bio.namaWali}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>16.</td>
 								<td className='py-0.5 align-top'>Alamat Wali Peserta Didik</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5 align-top leading-snug'>{s.alamat_wali || '-'}</td>
+								<td className='py-0.5 align-top leading-snug'>{bio.alamatWali}</td>
 							</tr>
 							<tr>
 								<td />
 								<td className='py-0.5 align-top'>Nomor Telpon Wali</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5'>{s.telepon_wali || '-'}</td>
+								<td className='py-0.5'>{bio.teleponWali}</td>
 							</tr>
 							<tr>
 								<td className='py-0.5 align-top font-bold'>17.</td>
 								<td className='py-0.5 align-top'>Pekerjaan Wali Peserta Didik</td>
 								<td className='py-0.5 text-center align-top'>:</td>
-								<td className='py-0.5'>{s.pekerjaan_wali || '-'}</td>
+								<td className='py-0.5'>{bio.pekerjaanWali}</td>
 							</tr>
 						</tbody>
 					</table>
@@ -915,7 +912,7 @@ export default function RaporPrintWorkspace({
 
 					<div className='text-center leading-snug' style={{ width: '260px' }}>
 						<p className='text-[10pt] mb-1'>
-							{tempatRaporDisplay}, {formatDateIndo(s.diterima_pada_tanggal) || '-'}
+							{tempatBiodataDisplay}, {bio.diterimaPadaTanggal}
 						</p>
 						<p className='text-[10pt] font-semibold mb-12'>Kepala Sekolah,</p>
 						<p className='text-[10.5pt] font-bold underline'>{sekolah.nama_kepsek || '-'}</p>

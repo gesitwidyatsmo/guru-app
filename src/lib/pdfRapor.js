@@ -11,16 +11,13 @@ import {
 	buildRaporDocumentTitle,
 	buildRaporPdfFilename,
 	estimateClosingBlockHeightMm,
-	formatBirthPlaceDate,
-	formatDateIndo,
-	formatGenderIndo,
+	formatBiodataTextTitleCase,
 	formatStudentNameTitleCase,
-	formatStudentPhone,
-	formatStudentWali,
 	paginateRaporSubjects,
 	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
 	resolveRaporCoverMinistry,
+	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
 
 const PAGE_WIDTH_MM = 210;
@@ -381,10 +378,10 @@ function drawSchoolIdentitySheet(doc, sekolah) {
 }
 
 function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
-	const s = bundle?.siswa || {};
+	const bio = resolveStudentBiodataDisplay(bundle?.siswa);
 	const centerX = PAGE_WIDTH_MM / 2;
 	const marginX = 13;
-	const ttlDisplay = formatBirthPlaceDate(s.tempat_lahir, formatDateIndo(s.tanggal_lahir));
+	const tempatDisplay = formatBiodataTextTitleCase(tempatRapor || 'Kuala Gading', 'Kuala Gading');
 
 	doc.setTextColor(0, 0, 0);
 	doc.setFont('helvetica', 'bold');
@@ -394,31 +391,31 @@ function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
 	setSafeCharSpace(doc, 0);
 
 	const rows = [
-		{ no: '1.', label: 'Nama Peserta Didik (Lengkap)', value: formatStudentNameTitleCase(s.nama_lengkap), indent: 7, valueBold: true },
-		{ no: '2.', label: 'Nomor Induk / NISN', value: `${s.nis || '-'} / ${s.nisn || '-'}`, indent: 7 },
-		{ no: '3.', label: 'Tempat Tanggal Lahir', value: ttlDisplay, indent: 7 },
-		{ no: '4.', label: 'Jenis Kelamin', value: formatGenderIndo(s.jenis_kelamin), indent: 7 },
-		{ no: '5.', label: 'Agama', value: s.agama || 'Islam', indent: 7 },
-		{ no: '6.', label: 'Status dalam Keluarga', value: s.status_dalam_keluarga || 'Anak Kandung', indent: 7 },
-		{ no: '7.', label: 'Anak ke', value: s.anak_ke || '-', indent: 7 },
-		{ no: '8.', label: 'Alamat Peserta Didik', value: s.alamat || '-', indent: 7 },
-		{ no: '9.', label: 'Nomor Telepon', value: formatStudentPhone(s), indent: 7 },
-		{ no: '10.', label: 'Sekolah Asal', value: s.sekolah_asal || '-', indent: 7 },
+		{ no: '1.', label: 'Nama Peserta Didik (Lengkap)', value: bio.namaLengkap, indent: 7, valueBold: true },
+		{ no: '2.', label: 'Nomor Induk / NISN', value: bio.nisNisn, indent: 7 },
+		{ no: '3.', label: 'Tempat Tanggal Lahir', value: bio.ttl, indent: 7 },
+		{ no: '4.', label: 'Jenis Kelamin', value: bio.jenisKelamin, indent: 7 },
+		{ no: '5.', label: 'Agama', value: bio.agama, indent: 7 },
+		{ no: '6.', label: 'Status dalam Keluarga', value: bio.statusDalamKeluarga, indent: 7 },
+		{ no: '7.', label: 'Anak ke', value: bio.anakKe, indent: 7 },
+		{ no: '8.', label: 'Alamat Peserta Didik', value: bio.alamat, indent: 7 },
+		{ no: '9.', label: 'Nomor Telepon', value: bio.teleponSiswa, indent: 7 },
+		{ no: '10.', label: 'Sekolah Asal', value: bio.sekolahAsal, indent: 7 },
 		{ no: '11.', label: 'Diterima di sekolah ini', value: '', indent: 7, showColon: false },
-		{ label: 'Di kelas', value: s.diterima_di_kelas || '-', indent: 12 },
-		{ label: 'Pada tanggal', value: formatDateIndo(s.diterima_pada_tanggal) || '-', indent: 12 },
+		{ label: 'Di kelas', value: bio.diterimaDiKelas, indent: 12 },
+		{ label: 'Pada tanggal', value: bio.diterimaPadaTanggal, indent: 12 },
 		{ no: '12.', label: 'Nama Orang Tua', value: '', indent: 7, showColon: false },
-		{ label: 'a. Ayah', value: s.nama_ayah || '-', indent: 12, valueBold: true },
-		{ label: 'b. Ibu', value: s.nama_ibu || '-', indent: 12, valueBold: true },
-		{ no: '13.', label: 'Alamat Orang Tua', value: s.alamat_orang_tua || s.alamat || '-', indent: 7 },
-		{ label: 'Nomor Telepon Orang Tua', value: s.telepon_orang_tua || '-', indent: 7 },
+		{ label: 'a. Ayah', value: bio.namaAyah, indent: 12, valueBold: true },
+		{ label: 'b. Ibu', value: bio.namaIbu, indent: 12, valueBold: true },
+		{ no: '13.', label: 'Alamat Orang Tua', value: bio.alamatOrangTua, indent: 7 },
+		{ label: 'Nomor Telepon Orang Tua', value: bio.teleponOrangTua, indent: 7 },
 		{ no: '14.', label: 'Pekerjaan Orang Tua', value: '', indent: 7, showColon: false },
-		{ label: 'a. Ayah', value: s.pekerjaan_ayah || '-', indent: 12 },
-		{ label: 'b. Ibu', value: s.pekerjaan_ibu || '-', indent: 12 },
-		{ no: '15.', label: 'Nama Wali Peserta Didik', value: formatStudentWali(s), indent: 7 },
-		{ no: '16.', label: 'Alamat Wali Peserta Didik', value: s.alamat_wali || '-', indent: 7 },
-		{ label: 'Nomor Telpon Wali', value: s.telepon_wali || '-', indent: 7 },
-		{ no: '17.', label: 'Pekerjaan Wali Peserta Didik', value: s.pekerjaan_wali || '-', indent: 7 },
+		{ label: 'a. Ayah', value: bio.pekerjaanAyah, indent: 12 },
+		{ label: 'b. Ibu', value: bio.pekerjaanIbu, indent: 12 },
+		{ no: '15.', label: 'Nama Wali Peserta Didik', value: bio.namaWali, indent: 7 },
+		{ no: '16.', label: 'Alamat Wali Peserta Didik', value: bio.alamatWali, indent: 7 },
+		{ label: 'Nomor Telpon Wali', value: bio.teleponWali, indent: 7 },
+		{ no: '17.', label: 'Pekerjaan Wali Peserta Didik', value: bio.pekerjaanWali, indent: 7 },
 	];
 
 	const endRowsY = drawKeyValueRows(doc, rows, {
@@ -449,7 +446,7 @@ function drawStudentBiodataSheet(doc, bundle, sekolah, { tempatRapor }) {
 	const signCenterX = 152;
 	doc.setFont('helvetica', 'normal');
 	doc.setFontSize(10);
-	doc.text(`${tempatRapor || 'Kuala Gading'}, ${formatDateIndo(s.diterima_pada_tanggal) || '-'}`, signCenterX, footerY + 6, {
+	doc.text(`${tempatDisplay}, ${bio.diterimaPadaTanggal}`, signCenterX, footerY + 6, {
 		align: 'center',
 	});
 	doc.setFont('helvetica', 'bold');

@@ -58,11 +58,131 @@ export const formatStudentPhone = (siswa = {}) => {
 
 export const formatStudentWali = (siswa = {}) => {
 	const raw = siswa?.nama_wali || siswa?.wali_siswa || '';
-	const clean = String(raw || '').trim();
-	return clean || '-';
+	return formatPersonNameTitleCase(raw, '-');
 };
 
 const NAME_LOWERCASE_PARTICLES = new Set(['bin', 'binti']);
+const CONNECTOR_LOWERCASE_WORDS = new Set(['dan', 'di', 'ke', 'dari', 'yang', 'atau', 'pada']);
+
+const ADDRESS_UPPERCASE_TOKENS = new Set([
+	'RT', 'RW', 'DKI', 'DIY', 'NAD', 'NTB', 'NTT',
+	'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X',
+	'XI', 'XII', 'XIII', 'XIV', 'XV',
+]);
+
+const ADDRESS_PRESERVE_MAP = new Map([
+	['d/a', 'd/a'],
+]);
+
+const JOB_UPPERCASE_TOKENS = new Set([
+	'PNS', 'TNI', 'POLRI', 'ASN', 'BUMN', 'BUMD', 'PPPK', 'P3K', 'IRT', 'TKI', 'TKW', 'ABRI',
+]);
+
+const PERSON_DOTTED_DEGREES = new Map([
+	['s.pd', 'S.Pd'],
+	['s.pd.i', 'S.Pd.I'],
+	['s.pd.sd', 'S.Pd.SD'],
+	['s.ag', 'S.Ag'],
+	['s.kom', 'S.Kom'],
+	['s.sos', 'S.Sos'],
+	['s.hut', 'S.Hut'],
+	['s.kep', 'S.Kep'],
+	['s.psi', 'S.Psi'],
+	['s.farm', 'S.Farm'],
+	['s.gz', 'S.Gz'],
+	['s.tr', 'S.Tr'],
+	['s.e', 'S.E'],
+	['s.h', 'S.H'],
+	['s.t', 'S.T'],
+	['s.si', 'S.Si'],
+	['s.ip', 'S.IP'],
+	['s.sn', 'S.Sn'],
+	['m.pd', 'M.Pd'],
+	['m.pd.i', 'M.Pd.I'],
+	['m.si', 'M.Si'],
+	['m.ag', 'M.Ag'],
+	['m.kom', 'M.Kom'],
+	['m.kes', 'M.Kes'],
+	['m.sc', 'M.Sc'],
+	['m.hum', 'M.Hum'],
+	['m.psi', 'M.Psi'],
+	['m.ak', 'M.Ak'],
+	['m.m', 'M.M'],
+	['m.h', 'M.H'],
+	['m.t', 'M.T'],
+	['a.md', 'A.Md'],
+	['ph.d', 'Ph.D'],
+	['s.pd,i', 'S.Pd,I'],
+	['m.pd,i', 'M.Pd,I'],
+]);
+
+const POST_COMMA_UPPER_DEGREES = new Set([
+	'SE', 'SH', 'ST', 'MM', 'MH', 'MA', 'BA', 'SKM', 'MKM', 'SPD', 'MPD', 'SAG', 'SS', 'SIP',
+]);
+
+function capitalizeSegmentFirstLetter(seg) {
+	return seg.toLowerCase().replace(/[a-zA-Z\u00C0-\u024F]/, (ch) => ch.toUpperCase());
+}
+
+function formatTokenWithPunctuation(token, idx, options) {
+	const {
+		lowercaseParticles = NAME_LOWERCASE_PARTICLES,
+		uppercaseTokens = null,
+		preserveMap = null,
+		preserveAcronymPrefix = false,
+	} = options;
+
+	const lowerFull = token.toLowerCase();
+	if (preserveMap?.has(lowerFull)) {
+		return preserveMap.get(lowerFull);
+	}
+
+	const match = /^([^a-zA-Z0-9\u00C0-\u024F]*)(.*?)([^a-zA-Z0-9\u00C0-\u024F]*)$/.exec(token);
+	const lead = match ? match[1] : '';
+	const core = match ? match[2] : token;
+	const trail = match ? match[3] : '';
+	if (!core) return token;
+
+	if (core.includes('/') && !preserveMap?.has(core.toLowerCase())) {
+		const slashFormatted = core
+			.split('/')
+			.map((part, partIdx) =>
+				part
+					? formatTokenWithPunctuation(part, idx + partIdx, {
+							...options,
+							lowercaseParticles: partIdx === 0 ? lowercaseParticles : new Set(),
+					  })
+					: part
+			)
+			.join('/');
+		return `${lead}${slashFormatted}${trail}`;
+	}
+
+	const coreLower = core.toLowerCase();
+	const coreUpper = core.toUpperCase();
+
+	if (idx > 0 && lowercaseParticles.has(coreLower)) {
+		return `${lead}${coreLower}${trail}`;
+	}
+	if (uppercaseTokens?.has(coreUpper)) {
+		return `${lead}${coreUpper}${trail}`;
+	}
+	if (preserveAcronymPrefix && /^r[tw]\d+$/i.test(core)) {
+		return `${lead}${core.slice(0, 2).toUpperCase()}${core.slice(2)}${trail}`;
+	}
+
+	const formattedCore = core.split('-').map(capitalizeSegmentFirstLetter).join('-');
+	return `${lead}${formattedCore}${trail}`;
+}
+
+function formatTitleCaseTokens(val, fallback = '-', options = {}) {
+	const clean = String(val ?? '').trim().replace(/\s+/g, ' ');
+	if (!clean || clean === '-') return fallback;
+	return clean
+		.split(' ')
+		.map((token, idx) => formatTokenWithPunctuation(token, idx, options))
+		.join(' ');
+}
 
 /**
  * Memformat nama peserta didik ke kaidah huruf kapital di awal setiap kata (Title Case / EYD)
@@ -73,22 +193,133 @@ const NAME_LOWERCASE_PARTICLES = new Set(['bin', 'binti']);
  * @returns {string}
  */
 export const formatStudentNameTitleCase = (val, fallback = '-') => {
+	return formatTitleCaseTokens(val, fallback, {
+		lowercaseParticles: NAME_LOWERCASE_PARTICLES,
+	});
+};
+
+/**
+ * Memformat nama orang tua/wali ke Title Case dengan dukungan partikel bin/binti
+ * serta menjaga penulisan gelar akademik umum (mis. S.Pd., S.Pd.I, M.Pd., SE).
+ */
+export const formatPersonNameTitleCase = (val, fallback = '-') => {
 	const clean = String(val ?? '').trim().replace(/\s+/g, ' ');
-	if (!clean) return fallback;
-	if (clean === '-') return '-';
+	if (!clean || clean === '-') return fallback;
+
+	let afterComma = false;
 	return clean
 		.split(' ')
 		.map((token, idx) => {
-			const lower = token.toLowerCase();
-			if (idx > 0 && NAME_LOWERCASE_PARTICLES.has(lower)) {
-				return lower;
+			const match = /^([^a-zA-Z0-9\u00C0-\u024F]*)(.*?)([^a-zA-Z0-9\u00C0-\u024F]*)$/.exec(token);
+			const lead = match ? match[1] : '';
+			const core = match ? match[2] : token;
+			const trail = match ? match[3] : '';
+			const hasTrailingComma = token.includes(',');
+
+			let formatted = null;
+			const coreLower = core.toLowerCase();
+			const coreUpper = core.toUpperCase();
+
+			if (PERSON_DOTTED_DEGREES.has(coreLower)) {
+				formatted = `${lead}${PERSON_DOTTED_DEGREES.get(coreLower)}${trail}`;
+			} else if (afterComma && POST_COMMA_UPPER_DEGREES.has(coreUpper)) {
+				formatted = `${lead}${coreUpper}${trail}`;
+			} else {
+				formatted = formatTokenWithPunctuation(token, idx, {
+					lowercaseParticles: NAME_LOWERCASE_PARTICLES,
+				});
 			}
-			return token
-				.split('-')
-				.map((seg) => seg.toLowerCase().replace(/[a-zA-Z\u00C0-\u024F]/, (ch) => ch.toUpperCase()))
-				.join('-');
+
+			if (hasTrailingComma) {
+				afterComma = true;
+			}
+			return formatted;
 		})
 		.join(' ');
+};
+
+/**
+ * Memformat teks biodata umum (tempat lahir, tempat rapor, agama, status dalam keluarga) ke Title Case.
+ */
+export const formatBiodataTextTitleCase = (val, fallback = '-') => {
+	return formatTitleCaseTokens(val, fallback, {
+		lowercaseParticles: CONNECTOR_LOWERCASE_WORDS,
+		uppercaseTokens: new Set(['DKI', 'DIY', 'NAD', 'NTB', 'NTT']),
+	});
+};
+
+/**
+ * Memformat alamat biodata ke Title Case sambil mempertahankan RT, RW, angka Romawi, dan d/a.
+ */
+export const formatBiodataAddressTitleCase = (val, fallback = '-') => {
+	return formatTitleCaseTokens(val, fallback, {
+		lowercaseParticles: CONNECTOR_LOWERCASE_WORDS,
+		uppercaseTokens: ADDRESS_UPPERCASE_TOKENS,
+		preserveMap: ADDRESS_PRESERVE_MAP,
+		preserveAcronymPrefix: true,
+	});
+};
+
+/**
+ * Memformat pekerjaan orang tua/wali ke Title Case sambil menjaga akronim profesi (PNS, TNI, POLRI, dll.).
+ */
+export const formatBiodataJobTitleCase = (val, fallback = '-') => {
+	return formatTitleCaseTokens(val, fallback, {
+		lowercaseParticles: CONNECTOR_LOWERCASE_WORDS,
+		uppercaseTokens: JOB_UPPERCASE_TOKENS,
+	});
+};
+
+/**
+ * Memformat Sekolah Asal ke HURUF KAPITAL SEMUA sesuai master data Dapodik/Ijazah (Opsi B).
+ */
+export const formatSekolahAsalUppercase = (val, fallback = '-') => {
+	const clean = String(val ?? '').trim().replace(/\s+/g, ' ');
+	if (!clean || clean === '-') return fallback;
+	return clean.toUpperCase();
+};
+
+/**
+ * Memformat kode kelas diterima (mis. VII.A, VIII.B) ke HURUF KAPITAL SEMUA.
+ */
+export const formatKelasDiterimaUppercase = (val, fallback = '-') => {
+	const clean = String(val ?? '').trim().replace(/\s+/g, ' ');
+	if (!clean || clean === '-') return fallback;
+	return clean.toUpperCase();
+};
+
+/**
+ * Menyeragamkan seluruh 17 poin biodata siswa untuk pratinjau cetak dan ekspor PDF.
+ */
+export const resolveStudentBiodataDisplay = (siswa = {}) => {
+	const s = siswa || {};
+	const tempatLahir = formatBiodataTextTitleCase(s.tempat_lahir, '');
+	const tanggalLahir = formatDateIndo(s.tanggal_lahir);
+
+	return {
+		namaLengkap: formatStudentNameTitleCase(s.nama_lengkap),
+		nisNisn: `${s.nis || '-'} / ${s.nisn || '-'}`,
+		ttl: formatBirthPlaceDate(tempatLahir, tanggalLahir),
+		jenisKelamin: formatGenderIndo(s.jenis_kelamin),
+		agama: formatBiodataTextTitleCase(s.agama || 'Islam'),
+		statusDalamKeluarga: formatBiodataTextTitleCase(s.status_dalam_keluarga || 'Anak Kandung'),
+		anakKe: s.anak_ke || '-',
+		alamat: formatBiodataAddressTitleCase(s.alamat),
+		teleponSiswa: formatStudentPhone(s),
+		sekolahAsal: formatSekolahAsalUppercase(s.sekolah_asal),
+		diterimaDiKelas: formatKelasDiterimaUppercase(s.diterima_di_kelas),
+		diterimaPadaTanggal: formatDateIndo(s.diterima_pada_tanggal) || '-',
+		namaAyah: formatPersonNameTitleCase(s.nama_ayah),
+		namaIbu: formatPersonNameTitleCase(s.nama_ibu),
+		alamatOrangTua: formatBiodataAddressTitleCase(s.alamat_orang_tua || s.alamat),
+		teleponOrangTua: s.telepon_orang_tua || '-',
+		pekerjaanAyah: formatBiodataJobTitleCase(s.pekerjaan_ayah),
+		pekerjaanIbu: formatBiodataJobTitleCase(s.pekerjaan_ibu),
+		namaWali: formatStudentWali(s),
+		alamatWali: formatBiodataAddressTitleCase(s.alamat_wali),
+		teleponWali: s.telepon_wali || '-',
+		pekerjaanWali: formatBiodataJobTitleCase(s.pekerjaan_wali),
+	};
 };
 
 export const getTingkatKelas = (namaKelas = '') => {

@@ -8,8 +8,14 @@ import {
 	RAPOR_CLOSING_FIT_STEPS,
 	RAPOR_FIT_STEPS,
 	selectClosingFitStep,
+	formatBiodataAddressTitleCase,
+	formatBiodataJobTitleCase,
+	formatBiodataTextTitleCase,
 	formatBirthPlaceDate,
 	formatGenderIndo,
+	formatKelasDiterimaUppercase,
+	formatPersonNameTitleCase,
+	formatSekolahAsalUppercase,
 	formatStudentNameTitleCase,
 	formatStudentPhone,
 	formatStudentWali,
@@ -17,6 +23,7 @@ import {
 	getTingkatKelas,
 	paginateRaporSubjects,
 	resolveRaporCoverMinistry,
+	resolveStudentBiodataDisplay,
 } from '@/lib/eraporPrintUtils';
 
 describe('eraporPrintUtils', () => {
@@ -57,6 +64,76 @@ describe('eraporPrintUtils', () => {
 			expect(formatStudentNameTitleCase('M. RIZKY')).toBe('M. Rizky');
 			expect(formatStudentNameTitleCase('')).toBe('-');
 			expect(formatStudentNameTitleCase(null)).toBe('-');
+		});
+
+		it('memformat nama orang tua/wali, gelar akademik, tempat lahir, alamat, pekerjaan, dan Sekolah Asal Opsi B', () => {
+			expect(formatPersonNameTitleCase('H. ABDULLAH BIN HASAN')).toBe('H. Abdullah bin Hasan');
+			expect(formatPersonNameTitleCase('SITI AMINAH, S.PD.I')).toBe('Siti Aminah, S.Pd.I');
+			expect(formatPersonNameTitleCase('BUDI SANTOSO, M.PD.')).toBe('Budi Santoso, M.Pd.');
+			expect(formatPersonNameTitleCase('HENDRA WIJAYA, SE')).toBe('Hendra Wijaya, SE');
+
+			expect(formatBiodataTextTitleCase('INDRAGIRI HULU')).toBe('Indragiri Hulu');
+			expect(formatBiodataTextTitleCase('ANAK KANDUNG')).toBe('Anak Kandung');
+
+			expect(
+				formatBiodataAddressTitleCase('JL. PERINTIS RT 02/RW 01 DS. KUALA GADING KEC. BATANG CENAKU')
+			).toBe('Jl. Perintis RT 02/RW 01 Ds. Kuala Gading Kec. Batang Cenaku');
+			expect(formatBiodataAddressTitleCase('BLOK III D/A BAPAK AHMAD DAN IBU SITI')).toBe(
+				'Blok III d/a Bapak Ahmad dan Ibu Siti'
+			);
+
+			expect(formatBiodataJobTitleCase('PNS')).toBe('PNS');
+			expect(formatBiodataJobTitleCase('PENSIUNAN TNI / POLRI')).toBe('Pensiunan TNI / POLRI');
+			expect(formatBiodataJobTitleCase('IBU RUMAH TANGGA')).toBe('Ibu Rumah Tangga');
+			expect(formatBiodataJobTitleCase('PEDAGANG DAN PETANI')).toBe('Pedagang dan Petani');
+
+			expect(formatSekolahAsalUppercase('sd negeri 01 kuala gading')).toBe('SD NEGERI 01 KUALA GADING');
+			expect(formatSekolahAsalUppercase('MI Al-Ishlah')).toBe('MI AL-ISHLAH');
+			expect(formatKelasDiterimaUppercase('vii.a')).toBe('VII.A');
+
+			const resolved = resolveStudentBiodataDisplay({
+				nama_lengkap: 'AHMAD FAUZAN BIN SALIM',
+				nis: '1001',
+				nisn: '001001',
+				tempat_lahir: 'INDRAGIRI HULU',
+				tanggal_lahir: '2013-05-14',
+				jenis_kelamin: 'L',
+				agama: 'ISLAM',
+				status_dalam_keluarga: 'ANAK KANDUNG',
+				anak_ke: '1',
+				alamat: 'JL. PERINTIS RT 02 RW 01, KUALA GADING',
+				no_hp: '08123456',
+				sekolah_asal: 'sd negeri 01 kuala gading',
+				diterima_di_kelas: 'vii.a',
+				diterima_pada_tanggal: '2026-07-13',
+				nama_ayah: 'ABDULLAH, S.AG.',
+				nama_ibu: 'SITI AMINAH',
+				pekerjaan_ayah: 'PNS',
+				pekerjaan_ibu: 'IBU RUMAH TANGGA',
+				nama_wali: 'H. HASAN BIN ALI',
+				alamat_wali: 'GG. II RT 01 RW 03',
+				pekerjaan_wali: 'WIRASWASTA',
+			});
+
+			expect(resolved).toMatchObject({
+				namaLengkap: 'Ahmad Fauzan bin Salim',
+				ttl: 'Indragiri Hulu, 14 Mei 2013',
+				jenisKelamin: 'Laki-laki',
+				agama: 'Islam',
+				statusDalamKeluarga: 'Anak Kandung',
+				alamat: 'Jl. Perintis RT 02 RW 01, Kuala Gading',
+				sekolahAsal: 'SD NEGERI 01 KUALA GADING',
+				diterimaDiKelas: 'VII.A',
+				diterimaPadaTanggal: '13 Juli 2026',
+				namaAyah: 'Abdullah, S.Ag.',
+				namaIbu: 'Siti Aminah',
+				alamatOrangTua: 'Jl. Perintis RT 02 RW 01, Kuala Gading',
+				pekerjaanAyah: 'PNS',
+				pekerjaanIbu: 'Ibu Rumah Tangga',
+				namaWali: 'H. Hasan bin Ali',
+				alamatWali: 'Gg. II RT 01 RW 03',
+				pekerjaanWali: 'Wiraswasta',
+			});
 		});
 
 		it('mendeteksi tingkat kelas & default sheet dengan benar', () => {

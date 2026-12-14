@@ -279,6 +279,50 @@ describe('pdfRapor helpers', () => {
 			expect(texts).toContain('Ahmad Fauzan bin Salim');
 		});
 
+		it('memformat biodata PDF sesuai aturan: Sekolah Asal KAPITAL SEMUA dan field biodata lain Title Case', () => {
+			const doc = createMockJsPdfDoc();
+			renderRaporPdfDoc(doc, {
+				bundles: [
+					makeStudentBundle({
+						siswa: {
+							nama_lengkap: 'AHMAD FAUZAN BIN SALIM',
+							tempat_lahir: 'INDRAGIRI HULU',
+							tanggal_lahir: '2013-05-14',
+							agama: 'ISLAM',
+							status_dalam_keluarga: 'ANAK KANDUNG',
+							alamat: 'JL. PERINTIS RT 02 RW 01 DS. KUALA GADING',
+							sekolah_asal: 'sd negeri 01 kuala gading',
+							diterima_di_kelas: 'vii.a',
+							diterima_pada_tanggal: '2026-07-13',
+							nama_ayah: 'H. ABDULLAH, S.PD.I',
+							nama_ibu: 'SITI AMINAH',
+							pekerjaan_ayah: 'PNS',
+							pekerjaan_ibu: 'IBU RUMAH TANGGA',
+							nama_wali: 'HASAN BIN ALI',
+							pekerjaan_wali: 'WIRASWASTA',
+						},
+					}),
+				],
+				sekolah,
+				semester: 1,
+				tempatRapor: 'KUALA GADING',
+				activeSheet: 'biodata',
+			});
+
+			const texts = doc.textCalls.map((c) => c.text);
+			expect(texts).toContain('SD NEGERI 01 KUALA GADING');
+			expect(texts).toContain('VII.A');
+			expect(texts).toContain('Indragiri Hulu, 14 Mei 2013');
+			expect(texts).toContain('Jl. Perintis RT 02 RW 01 Ds. Kuala Gading');
+			expect(texts).toContain('H. Abdullah, S.Pd.I');
+			expect(texts).toContain('Siti Aminah');
+			expect(texts).toContain('PNS');
+			expect(texts).toContain('Ibu Rumah Tangga');
+			expect(texts).toContain('Hasan bin Ali');
+			expect(texts).toContain('Wiraswasta');
+			expect(texts).toContain('Kuala Gading, 13 Juli 2026');
+		});
+
 		it('mengecilkan font Lembar Penutup PDF secara bertahap ketika ekskul (termasuk KKA) + catatan + pleno padat', () => {
 			const doc = createMockJsPdfDoc();
 			const lightFit = selectPdfClosingFitStep(doc, makeStudentBundle(), 42, {
