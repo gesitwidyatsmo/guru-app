@@ -21,6 +21,7 @@ import {
 import { useERaporAuth } from '../ERaporLayoutClient';
 import { useAcademic } from '@/context/AcademicContext';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
+import { printSinglePiagamBrowser, printBatchPiagamBrowser } from '@/lib/printPiagamBrowser';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
 import { buildERaporExportFilename } from '@/lib/eraporPrintUtils';
@@ -166,14 +167,14 @@ export default function ERaporJuaraPage() {
 		return resolved.tanggalRapor;
 	}, [periodSettings, schoolProfile, semester, tahunAjaran]);
 
-	// 1. Cetak Piagam Single Siswa
-	const handleCetakPiagamSingle = (siswa, defaultLabel) => {
+	// 1. Cetak Piagam Single Siswa (PDF atau Print Browser Full-Bleed)
+	const handleCetakPiagamSingle = (siswa, defaultLabel, mode = 'pdf') => {
 		try {
 			const label = defaultLabel || siswa.juara_label || `PERINGKAT KE-${siswa.rank_kelas || 1} KELAS ${siswa.kelas}`;
-			generateSinglePiagamPDF({
+			const payload = {
 				siswa,
 				juaraLabel: label,
-				kategori: 'Hasil Belajar Akademik (E-Rapor)',
+				kategori: 'Hasil Belajar Akademik',
 				kelas: siswa.kelas,
 				tahunAjaran,
 				semester,
@@ -183,7 +184,12 @@ export default function ERaporJuaraPage() {
 				waliKelasNip: siswa.nip_wali,
 				rataRata: siswa.rata_rata,
 				totalNilai: siswa.total_nilai,
-			});
+			};
+			if (mode === 'browser') {
+				printSinglePiagamBrowser(payload);
+				return;
+			}
+			generateSinglePiagamPDF(payload);
 			Swal.fire({
 				title: 'Piagam Diunduh!',
 				text: `Piagam penghargaan untuk ${siswa.nama_lengkap} berhasil dibuat.`,
@@ -196,7 +202,7 @@ export default function ERaporJuaraPage() {
 	};
 
 	// 2. Cetak Piagam Juara 1, 2, 3 untuk Kelas yang Aktif (Batch 3 Siswa)
-	const handleCetakPiagamTop3Kelas = () => {
+	const handleCetakPiagamTop3Kelas = (mode = 'pdf') => {
 		if (!selectedKelas || selectedKelas === 'ALL') {
 			Swal.fire(
 				'Pilih Rombel Spesifik',
@@ -220,14 +226,20 @@ export default function ERaporJuaraPage() {
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
-
-			generateBatchPiagamPDF(items, {
+			const commonData = {
 				schoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: tanggalPiagamPeriode,
 				batchTitle: `Piagam_Top3_Kelas_${selectedKelas}`,
-			});
+			};
+
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(items, commonData);
+				return;
+			}
+
+			generateBatchPiagamPDF(items, commonData);
 
 			Swal.fire('Berhasil!', `Piagam Juara 1, 2, dan 3 Kelas ${selectedKelas} berhasil digenerate!`, 'success');
 		} catch (err) {
@@ -236,7 +248,7 @@ export default function ERaporJuaraPage() {
 	};
 
 	// 3. Cetak Piagam Semua Juara 1, 2, 3 Seluruh Rombel Sekolah
-	const handleCetakSemuaJuaraKelas = () => {
+	const handleCetakSemuaJuaraKelas = (mode = 'pdf') => {
 		const allTopItems = [];
 		kelasList.forEach((k) => {
 			const classTop = (juaraKelasMap[k.nama_kelas] || []).slice(0, 3);
@@ -259,13 +271,18 @@ export default function ERaporJuaraPage() {
 		}
 
 		try {
-			generateBatchPiagamPDF(allTopItems, {
+			const commonData = {
 				schoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: tanggalPiagamPeriode,
 				batchTitle: `Piagam_Semua_Juara_Kelas_${tahunAjaran.replace('/', '-')}`,
-			});
+			};
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(allTopItems, commonData);
+				return;
+			}
+			generateBatchPiagamPDF(allTopItems, commonData);
 
 			Swal.fire({
 				title: 'Cetak Massal Berhasil!',
@@ -278,35 +295,44 @@ export default function ERaporJuaraPage() {
 		}
 	};
 
-	// 4. Cetak Piagam Juara Umum
-	const handleCetakPiagamJuaraUmum = () => {
+	// 4. Cetak Piagam Juara Umum / Paralel Tingkat
+	const handleCetakPiagamJuaraUmum = (mode = 'pdf') => {
 		const listToPrint = top3Umum;
 		if (listToPrint.length === 0) {
-			Swal.fire('Perhatian', 'Belum ada data juara umum untuk kategori ini.', 'warning');
+			Swal.fire('Perhatian', 'Belum ada data juara untuk kategori ini.', 'warning');
 			return;
 		}
 
 		try {
-			const labelTingkat = selectedTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedTingkat}`;
+			const isSekolah = selectedTingkat === 'sekolah';
+			const labelTingkat = isSekolah ? 'SEKOLAH' : `TINGKAT ${selectedTingkat}`;
+			const prefixKategori = isSekolah ? 'JUARA UMUM' : 'JUARA PARALEL';
+			const titleKategori = isSekolah ? 'Juara Umum Sekolah' : `Juara Paralel Tingkat ${selectedTingkat}`;
 			const items = listToPrint.map((s) => ({
 				siswa: s,
-				juaraLabel: s.juara_label || `JUARA UMUM ${labelTingkat}`,
+				juaraLabel: s.juara_label || `${prefixKategori} ${labelTingkat}`,
 				kelas: s.kelas,
 				waliKelasName: s.wali_kelas,
 				waliKelasNip: s.nip_wali,
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
-
-			generateBatchPiagamPDF(items, {
+			const commonData = {
 				schoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: tanggalPiagamPeriode,
-				batchTitle: `Piagam_Juara_Umum_${labelTingkat.replace(/\s+/g, '_')}`,
-			});
+				batchTitle: `Piagam_${titleKategori.replace(/\s+/g, '_')}`,
+			};
 
-			Swal.fire('Berhasil!', `Piagam Juara Umum (${labelTingkat}) berhasil digenerate!`, 'success');
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(items, commonData);
+				return;
+			}
+
+			generateBatchPiagamPDF(items, commonData);
+
+			Swal.fire('Berhasil!', `Piagam ${titleKategori} berhasil digenerate!`, 'success');
 		} catch (err) {
 			Swal.fire('Gagal Cetak', err.message, 'error');
 		}
@@ -417,7 +443,7 @@ export default function ERaporJuaraPage() {
 								: 'text-gray-700 hover:bg-gray-100'
 						}`}>
 						<Crown className='w-4 h-4' />
-						<span>Juara Umum (Tingkat & Sekolah)</span>
+						<span>Juara Paralel & Umum</span>
 						<span className='px-2 py-0.5 bg-amber-500 text-white text-[10px] rounded-full font-black'>
 							Grand Top
 						</span>
@@ -425,39 +451,69 @@ export default function ERaporJuaraPage() {
 				</div>
 
 				{/* Quick Actions Cetak Piagam Massal */}
-				<div className='flex items-center gap-2 pr-1'>
+				<div className='flex items-center gap-2 pr-1 flex-wrap'>
 					{activeTab === 'kelas' ? (
 						<>
 							<button
-								onClick={handleCetakPiagamTop3Kelas}
+								onClick={() => handleCetakPiagamTop3Kelas('browser')}
 								disabled={!selectedKelas || selectedKelas === 'ALL' || top3Kelas.length === 0}
 								title={
 									selectedKelas === 'ALL'
-										? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)"'
-										: 'Cetak Piagam Top 3 untuk kelas terpilih'
+										? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Print Semua (Browser)"'
+										: 'Print Browser Full A4 Landscape (Margin 0mm) untuk Top 3 kelas terpilih'
 								}
-								className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+								className='px-3 py-1.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 								<Printer className='w-3.5 h-3.5' />
 								<span>
 									{selectedKelas === 'ALL' || !selectedKelas
-										? 'Cetak Top 3 (Pilih 1 Rombel)'
-										: `Cetak Piagam Juara 1-3 (${selectedKelas})`}
+										? 'Print Browser Top 3'
+										: `Print Full Juara 1-3 (${selectedKelas})`}
 								</span>
 							</button>
 							<button
-								onClick={handleCetakSemuaJuaraKelas}
+								onClick={() => handleCetakPiagamTop3Kelas('pdf')}
+								disabled={!selectedKelas || selectedKelas === 'ALL' || top3Kelas.length === 0}
+								title='Unduh PDF Top 3 kelas terpilih'
+								className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+								<Download className='w-3.5 h-3.5' />
+								<span>PDF Top 3</span>
+							</button>
+							<button
+								onClick={() => handleCetakSemuaJuaraKelas('browser')}
+								className='px-3 py-1.5 bg-cyan-300 hover:bg-cyan-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+								<Printer className='w-3.5 h-3.5' />
+								<span>Print Semua (Browser)</span>
+							</button>
+							<button
+								onClick={() => handleCetakSemuaJuaraKelas('pdf')}
 								className='px-3 py-1.5 bg-rose-300 hover:bg-rose-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
-								<Award className='w-3.5 h-3.5' />
-								<span>Cetak Semua Juara Kelas (Batch)</span>
+								<Download className='w-3.5 h-3.5' />
+								<span>PDF Semua</span>
 							</button>
 						</>
 					) : (
-						<button
-							onClick={handleCetakPiagamJuaraUmum}
-							className='px-3 py-1.5 bg-amber-400 hover:bg-amber-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
-							<Crown className='w-3.5 h-3.5' />
-							<span>Cetak Piagam Juara Umum Top 3</span>
-						</button>
+						<>
+							<button
+								onClick={() => handleCetakPiagamJuaraUmum('browser')}
+								className='px-3 py-1.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+								<Printer className='w-3.5 h-3.5' />
+								<span>
+									{selectedTingkat === 'sekolah'
+										? 'Print Juara Umum (Full)'
+										: `Print Paralel ${selectedTingkat} (Full)`}
+								</span>
+							</button>
+							<button
+								onClick={() => handleCetakPiagamJuaraUmum('pdf')}
+								className='px-3 py-1.5 bg-amber-400 hover:bg-amber-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+								<Crown className='w-3.5 h-3.5' />
+								<span>
+									{selectedTingkat === 'sekolah'
+										? 'PDF Juara Umum Top 3'
+										: `PDF Paralel ${selectedTingkat} Top 3`}
+								</span>
+							</button>
+						</>
 					)}
 				</div>
 			</div>
@@ -534,12 +590,20 @@ export default function ERaporJuaraPage() {
 									<p className='text-[10px] font-bold text-gray-500'>Total: {top3Kelas[1]?.total_nilai || 0}</p>
 								</div>
 								{top3Kelas[1] && (
-									<button
-										onClick={() => handleCetakPiagamSingle(top3Kelas[1], `JUARA II KELAS ${selectedKelas}`)}
-										className='w-full py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-										<Printer className='w-3.5 h-3.5' />
-										<span>Cetak Piagam Juara 2</span>
-									</button>
+									<div className='flex items-center gap-2'>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[1], `JUARA II KELAS ${selectedKelas}`, 'browser')}
+											className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+											<Printer className='w-3.5 h-3.5' />
+											<span>Print (Full)</span>
+										</button>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[1], `JUARA II KELAS ${selectedKelas}`, 'pdf')}
+											className='px-3 py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+											<Download className='w-3.5 h-3.5' />
+											<span>PDF</span>
+										</button>
+									</div>
 								)}
 							</div>
 
@@ -562,12 +626,20 @@ export default function ERaporJuaraPage() {
 									<p className='text-[11px] font-bold text-gray-600'>Total Nilai: {top3Kelas[0]?.total_nilai || 0}</p>
 								</div>
 								{top3Kelas[0] && (
-									<button
-										onClick={() => handleCetakPiagamSingle(top3Kelas[0], `JUARA I KELAS ${selectedKelas}`)}
-										className='w-full py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-										<Trophy className='w-4 h-4' />
-										<span>Cetak Piagam Juara 1</span>
-									</button>
+									<div className='flex items-center gap-2'>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[0], `JUARA I KELAS ${selectedKelas}`, 'browser')}
+											className='flex-1 py-2.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+											<Printer className='w-4 h-4' />
+											<span>Print (Full)</span>
+										</button>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[0], `JUARA I KELAS ${selectedKelas}`, 'pdf')}
+											className='px-3 py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+											<Download className='w-4 h-4' />
+											<span>PDF</span>
+										</button>
+									</div>
 								)}
 							</div>
 
@@ -590,12 +662,20 @@ export default function ERaporJuaraPage() {
 									<p className='text-[10px] font-bold text-gray-500'>Total: {top3Kelas[2]?.total_nilai || 0}</p>
 								</div>
 								{top3Kelas[2] && (
-									<button
-										onClick={() => handleCetakPiagamSingle(top3Kelas[2], `JUARA III KELAS ${selectedKelas}`)}
-										className='w-full py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-										<Printer className='w-3.5 h-3.5' />
-										<span>Cetak Piagam Juara 3</span>
-									</button>
+									<div className='flex items-center gap-2'>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[2], `JUARA III KELAS ${selectedKelas}`, 'browser')}
+											className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+											<Printer className='w-3.5 h-3.5' />
+											<span>Print (Full)</span>
+										</button>
+										<button
+											onClick={() => handleCetakPiagamSingle(top3Kelas[2], `JUARA III KELAS ${selectedKelas}`, 'pdf')}
+											className='px-3 py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+											<Download className='w-3.5 h-3.5' />
+											<span>PDF</span>
+										</button>
+									</div>
 								)}
 							</div>
 						</div>
@@ -698,12 +778,20 @@ export default function ERaporJuaraPage() {
 														</span>
 													</td>
 													<td className='py-3 px-4 text-right'>
-														<button
-															onClick={() => handleCetakPiagamSingle(item)}
-															className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
-															<Printer className='w-3 h-3' />
-															<span>Cetak Piagam</span>
-														</button>
+														<div className='inline-flex items-center gap-1.5'>
+															<button
+																onClick={() => handleCetakPiagamSingle(item, undefined, 'browser')}
+																className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																<Printer className='w-3 h-3' />
+																<span>Print</span>
+															</button>
+															<button
+																onClick={() => handleCetakPiagamSingle(item, undefined, 'pdf')}
+																className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																<Download className='w-3 h-3' />
+																<span>PDF</span>
+															</button>
+														</div>
 													</td>
 												</tr>
 											);
@@ -726,7 +814,7 @@ export default function ERaporJuaraPage() {
 						<div className='flex flex-wrap items-center gap-2.5'>
 							<span className='text-xs font-black uppercase text-gray-700 flex items-center gap-1.5'>
 								<Crown className='w-4 h-4 text-amber-600' />
-								<span>Kategori Juara Umum:</span>
+								<span>Kategori:</span>
 							</span>
 							<button
 								onClick={() => setSelectedTingkat('sekolah')}
@@ -735,7 +823,7 @@ export default function ERaporJuaraPage() {
 										? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 										: 'bg-white hover:bg-gray-100'
 								}`}>
-								★ Seluruh Sekolah (Grand Champions)
+								★ Juara Umum Sekolah
 							</button>
 							<button
 								onClick={() => setSelectedTingkat('VII')}
@@ -744,7 +832,7 @@ export default function ERaporJuaraPage() {
 										? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 										: 'bg-white hover:bg-gray-100'
 								}`}>
-								Tingkat VII (Fase D1)
+								Paralel VII (Fase D1)
 							</button>
 							<button
 								onClick={() => setSelectedTingkat('VIII')}
@@ -753,7 +841,7 @@ export default function ERaporJuaraPage() {
 										? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 										: 'bg-white hover:bg-gray-100'
 								}`}>
-								Tingkat VIII (Fase D2)
+								Paralel VIII (Fase D2)
 							</button>
 							<button
 								onClick={() => setSelectedTingkat('IX')}
@@ -762,7 +850,7 @@ export default function ERaporJuaraPage() {
 										? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 										: 'bg-white hover:bg-gray-100'
 								}`}>
-								Tingkat IX (Fase D3)
+								Paralel IX (Fase D3)
 							</button>
 						</div>
 
@@ -786,7 +874,7 @@ export default function ERaporJuaraPage() {
 								🥈
 							</div>
 							<span className='inline-block px-3 py-0.5 bg-slate-800 text-white rounded-full text-[10px] font-black uppercase tracking-wider'>
-								Juara Umum II
+								{selectedTingkat === 'sekolah' ? 'Juara Umum II' : 'Juara Paralel II'}
 							</span>
 							<div>
 								<h3 className='text-base font-black text-black line-clamp-1'>
@@ -799,17 +887,32 @@ export default function ERaporJuaraPage() {
 								<p className='text-[10px] font-bold text-gray-500'>Total: {top3Umum[1]?.total_nilai || 0}</p>
 							</div>
 							{top3Umum[1] && (
-								<button
-									onClick={() =>
-										handleCetakPiagamSingle(
-											top3Umum[1],
-											`JUARA UMUM II ${selectedTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedTingkat}`}`
-										)
-									}
-									className='w-full py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-									<Printer className='w-3.5 h-3.5' />
-									<span>Cetak Piagam Juara Umum 2</span>
-								</button>
+								<div className='flex items-center gap-2'>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[1],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM II SEKOLAH' : `JUARA PARALEL II TINGKAT ${selectedTingkat}`,
+												'browser'
+											)
+										}
+										className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+										<Printer className='w-3.5 h-3.5' />
+										<span>Print (Full)</span>
+									</button>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[1],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM II SEKOLAH' : `JUARA PARALEL II TINGKAT ${selectedTingkat}`,
+												'pdf'
+											)
+										}
+										className='px-3 py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+										<Download className='w-3.5 h-3.5' />
+										<span>PDF</span>
+									</button>
+								</div>
 							)}
 						</div>
 
@@ -819,7 +922,7 @@ export default function ERaporJuaraPage() {
 								👑
 							</div>
 							<span className='inline-block px-4 py-1 bg-amber-950 text-yellow-300 rounded-full text-xs font-black uppercase tracking-wider shadow-[2px_2px_0px_#000]'>
-								★ JUARA UMUM I ★
+								{selectedTingkat === 'sekolah' ? '★ JUARA UMUM I ★' : '★ JUARA PARALEL I ★'}
 							</span>
 							<div>
 								<h3 className='text-lg font-black text-black line-clamp-1'>
@@ -832,17 +935,32 @@ export default function ERaporJuaraPage() {
 								<p className='text-[11px] font-bold text-gray-600'>Total Nilai: {top3Umum[0]?.total_nilai || 0}</p>
 							</div>
 							{top3Umum[0] && (
-								<button
-									onClick={() =>
-										handleCetakPiagamSingle(
-											top3Umum[0],
-											`JUARA UMUM I ${selectedTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedTingkat}`}`
-										)
-									}
-									className='w-full py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-									<Crown className='w-4 h-4' />
-									<span>Cetak Piagam Juara Umum 1</span>
-								</button>
+								<div className='flex items-center gap-2'>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[0],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM I SEKOLAH' : `JUARA PARALEL I TINGKAT ${selectedTingkat}`,
+												'browser'
+											)
+										}
+										className='flex-1 py-2.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+										<Printer className='w-4 h-4' />
+										<span>Print (Full)</span>
+									</button>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[0],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM I SEKOLAH' : `JUARA PARALEL I TINGKAT ${selectedTingkat}`,
+												'pdf'
+											)
+										}
+										className='px-3 py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+										<Download className='w-4 h-4' />
+										<span>PDF</span>
+									</button>
+								</div>
 							)}
 						</div>
 
@@ -852,7 +970,7 @@ export default function ERaporJuaraPage() {
 								🥉
 							</div>
 							<span className='inline-block px-3 py-0.5 bg-amber-900 text-white rounded-full text-[10px] font-black uppercase tracking-wider'>
-								Juara Umum III
+								{selectedTingkat === 'sekolah' ? 'Juara Umum III' : 'Juara Paralel III'}
 							</span>
 							<div>
 								<h3 className='text-base font-black text-black line-clamp-1'>
@@ -865,17 +983,32 @@ export default function ERaporJuaraPage() {
 								<p className='text-[10px] font-bold text-gray-500'>Total: {top3Umum[2]?.total_nilai || 0}</p>
 							</div>
 							{top3Umum[2] && (
-								<button
-									onClick={() =>
-										handleCetakPiagamSingle(
-											top3Umum[2],
-											`JUARA UMUM III ${selectedTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedTingkat}`}`
-										)
-									}
-									className='w-full py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-									<Printer className='w-3.5 h-3.5' />
-									<span>Cetak Piagam Juara Umum 3</span>
-								</button>
+								<div className='flex items-center gap-2'>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[2],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM III SEKOLAH' : `JUARA PARALEL III TINGKAT ${selectedTingkat}`,
+												'browser'
+											)
+										}
+										className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+										<Printer className='w-3.5 h-3.5' />
+										<span>Print (Full)</span>
+									</button>
+									<button
+										onClick={() =>
+											handleCetakPiagamSingle(
+												top3Umum[2],
+												selectedTingkat === 'sekolah' ? 'JUARA UMUM III SEKOLAH' : `JUARA PARALEL III TINGKAT ${selectedTingkat}`,
+												'pdf'
+											)
+										}
+										className='px-3 py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+										<Download className='w-3.5 h-3.5' />
+										<span>PDF</span>
+									</button>
+								</div>
 							)}
 						</div>
 					</div>
@@ -886,8 +1019,9 @@ export default function ERaporJuaraPage() {
 							<h3 className='text-sm font-black text-black uppercase flex items-center gap-2'>
 								<Crown className='w-4 h-4 text-amber-700' />
 								<span>
-									Juara Umum I, II, dan III (Top 3) —{' '}
-									{selectedTingkat === 'sekolah' ? 'Seluruh Sekolah' : `Tingkat ${selectedTingkat}`}
+									{selectedTingkat === 'sekolah'
+										? 'Juara Umum I, II, dan III (Top 3) — Seluruh Sekolah'
+										: `Juara Paralel I, II, dan III (Top 3) — Tingkat ${selectedTingkat}`}
 								</span>
 							</h3>
 						</div>
@@ -951,12 +1085,20 @@ export default function ERaporJuaraPage() {
 														</span>
 													</td>
 													<td className='py-3 px-4 text-right'>
-														<button
-															onClick={() => handleCetakPiagamSingle(item, item.juara_label)}
-															className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
-															<Printer className='w-3 h-3' />
-															<span>Cetak Piagam</span>
-														</button>
+														<div className='inline-flex items-center gap-1.5'>
+															<button
+																onClick={() => handleCetakPiagamSingle(item, item.juara_label, 'browser')}
+																className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																<Printer className='w-3 h-3' />
+																<span>Print</span>
+															</button>
+															<button
+																onClick={() => handleCetakPiagamSingle(item, item.juara_label, 'pdf')}
+																className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																<Download className='w-3 h-3' />
+																<span>PDF</span>
+															</button>
+														</div>
 													</td>
 												</tr>
 											);

@@ -40,6 +40,7 @@ import {
 	normalizeTingkatArray,
 } from '@/lib/eraporEkskulUtils';
 import { generateSinglePiagamPDF, generateBatchPiagamPDF } from '@/lib/pdfPiagam';
+import { printSinglePiagamBrowser, printBatchPiagamBrowser } from '@/lib/printPiagamBrowser';
 import { fetchSchoolProfile, DEFAULT_PROFIL_SEKOLAH } from '@/lib/pdfKopSurat';
 import { getJenjangConfig, parseTingkatNumber } from '@/lib/jenjangUtils';
 import { resolveTitimangsaForPeriod } from '@/lib/raporTitimangsaUtils';
@@ -192,14 +193,14 @@ export default function KurikulumRaporManagementPage() {
 		[profilSekolah, settings, resolvedPiagamMeta]
 	);
 
-	// Cetak Piagam Single
-	const handleCetakPiagamSingle = (siswa, defaultLabel) => {
+	// Cetak Piagam Single (PDF atau Print Browser Full-Bleed)
+	const handleCetakPiagamSingle = (siswa, defaultLabel, mode = 'pdf') => {
 		try {
 			const label = defaultLabel || siswa.juara_label || `PERINGKAT KE-${siswa.rank_kelas || 1} KELAS ${siswa.kelas}`;
-			generateSinglePiagamPDF({
+			const payload = {
 				siswa,
 				juaraLabel: label,
-				kategori: 'Hasil Belajar Akademik (E-Rapor)',
+				kategori: 'Hasil Belajar Akademik',
 				kelas: siswa.kelas,
 				tahunAjaran,
 				semester,
@@ -211,7 +212,12 @@ export default function KurikulumRaporManagementPage() {
 				wakaKurikulumNip: settings.nip_waka_kurikulum || '',
 				rataRata: siswa.rata_rata,
 				totalNilai: siswa.total_nilai,
-			});
+			};
+			if (mode === 'browser') {
+				printSinglePiagamBrowser(payload);
+				return;
+			}
+			generateSinglePiagamPDF(payload);
 			if (showToast) showToast(`Piagam untuk ${siswa.nama_lengkap} berhasil diunduh!`);
 		} catch (err) {
 			if (showToast) showToast('Gagal cetak piagam: ' + err.message, 'error');
@@ -219,7 +225,7 @@ export default function KurikulumRaporManagementPage() {
 	};
 
 	// Cetak Piagam Top 3 Kelas Terpilih
-	const handleCetakPiagamTop3Kelas = () => {
+	const handleCetakPiagamTop3Kelas = (mode = 'pdf') => {
 		if (!selectedJuaraKelas || selectedJuaraKelas === 'ALL') {
 			if (showToast) {
 				showToast('Pilih satu rombel kelas terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)".', 'error');
@@ -242,14 +248,20 @@ export default function KurikulumRaporManagementPage() {
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
-
-			generateBatchPiagamPDF(items, {
+			const commonData = {
 				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				batchTitle: `Piagam_Juara_Top3_Kelas_${selectedJuaraKelas}`,
-			});
+			};
+
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(items, commonData);
+				return;
+			}
+
+			generateBatchPiagamPDF(items, commonData);
 			if (showToast) showToast(`Piagam Juara Top 3 Kelas ${selectedJuaraKelas} berhasil dibuat!`);
 		} catch (err) {
 			if (showToast) showToast('Gagal cetak batch: ' + err.message, 'error');
@@ -257,7 +269,7 @@ export default function KurikulumRaporManagementPage() {
 	};
 
 	// Cetak Semua Juara 1, 2, 3 Seluruh Rombel Sekolah
-	const handleCetakSemuaJuaraKelas = () => {
+	const handleCetakSemuaJuaraKelas = (mode = 'pdf') => {
 		const allTopItems = [];
 		const kMap = juaraData?.juara_kelas_map || {};
 		Object.keys(kMap).forEach((klsNama) => {
@@ -281,13 +293,18 @@ export default function KurikulumRaporManagementPage() {
 		}
 
 		try {
-			generateBatchPiagamPDF(allTopItems, {
+			const commonData = {
 				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
 				batchTitle: `Piagam_Semua_Juara_Kelas_${tahunAjaran.replace('/', '-')}`,
-			});
+			};
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(allTopItems, commonData);
+				return;
+			}
+			generateBatchPiagamPDF(allTopItems, commonData);
 			if (showToast) showToast(`Sebanyak ${allTopItems.length} piagam juara kelas berhasil digenerate!`);
 		} catch (err) {
 			if (showToast) showToast('Gagal cetak massal: ' + err.message, 'error');
@@ -304,21 +321,24 @@ export default function KurikulumRaporManagementPage() {
 		return [];
 	}, []);
 
-	// Cetak Piagam Juara Umum
-	const handleCetakPiagamJuaraUmum = () => {
+	// Cetak Piagam Juara Umum / Paralel Tingkat
+	const handleCetakPiagamJuaraUmum = (mode = 'pdf') => {
 		const jUmum = juaraData?.juara_umum || {};
 		const listToPrint = getJuaraUmumListByTingkat(jUmum, selectedJuaraTingkat).slice(0, 3);
 
 		if (listToPrint.length === 0) {
-			if (showToast) showToast('Belum ada data juara umum', 'error');
+			if (showToast) showToast('Belum ada data juara untuk kategori ini', 'error');
 			return;
 		}
 
 		try {
-			const labelKategori = selectedJuaraTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedJuaraTingkat}`;
+			const isSekolah = selectedJuaraTingkat === 'sekolah';
+			const labelKategori = isSekolah ? 'SEKOLAH' : `TINGKAT ${selectedJuaraTingkat}`;
+			const prefixKategori = isSekolah ? 'JUARA UMUM' : 'JUARA PARALEL';
+			const titleKategori = isSekolah ? 'Juara Umum Sekolah' : `Juara Paralel Tingkat ${selectedJuaraTingkat}`;
 			const items = listToPrint.map((s) => ({
 				siswa: s,
-				juaraLabel: s.juara_label || `JUARA UMUM ${labelKategori}`,
+				juaraLabel: s.juara_label || `${prefixKategori} ${labelKategori}`,
 				kelas: s.kelas,
 				waliKelasName: s.wali_kelas,
 				waliKelasNip: s.nip_wali,
@@ -327,17 +347,23 @@ export default function KurikulumRaporManagementPage() {
 				rataRata: s.rata_rata,
 				totalNilai: s.total_nilai,
 			}));
-
-			generateBatchPiagamPDF(items, {
+			const commonData = {
 				schoolProfile: piagamSchoolProfile,
 				tahunAjaran,
 				semester,
 				tanggalPiagam: resolvedPiagamMeta.tanggalRapor,
-				batchTitle: `Piagam_Juara_Umum_${labelKategori.replace(/\s+/g, '_')}`,
-			});
-			if (showToast) showToast(`Piagam Juara Umum (${labelKategori}) berhasil dibuat!`);
+				batchTitle: `Piagam_${titleKategori.replace(/\s+/g, '_')}`,
+			};
+
+			if (mode === 'browser') {
+				printBatchPiagamBrowser(items, commonData);
+				return;
+			}
+
+			generateBatchPiagamPDF(items, commonData);
+			if (showToast) showToast(`Piagam ${titleKategori} berhasil dibuat!`);
 		} catch (err) {
-			if (showToast) showToast('Gagal cetak juara umum: ' + err.message, 'error');
+			if (showToast) showToast('Gagal cetak piagam juara: ' + err.message, 'error');
 		}
 	};
 
@@ -2109,7 +2135,7 @@ export default function KurikulumRaporManagementPage() {
 										: 'text-gray-700 hover:bg-gray-200'
 								}`}>
 								<Crown className='w-4 h-4 text-amber-700' />
-								<span>Juara Umum (Tingkat & Sekolah)</span>
+								<span>Juara Paralel & Umum</span>
 								<span className='px-2 py-0.5 bg-amber-500 text-white text-[10px] rounded-full font-black'>
 									Grand
 								</span>
@@ -2121,35 +2147,65 @@ export default function KurikulumRaporManagementPage() {
 							{juaraSubTab === 'kelas' ? (
 								<>
 									<button
-										onClick={handleCetakPiagamTop3Kelas}
+										onClick={() => handleCetakPiagamTop3Kelas('browser')}
 										disabled={!selectedJuaraKelas || selectedJuaraKelas === 'ALL' || top3JuaraKelas.length === 0}
 										title={
 											selectedJuaraKelas === 'ALL'
-												? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Cetak Semua Juara Kelas (Batch)"'
-												: 'Cetak Piagam Top 3 kelas terpilih'
+												? 'Pilih rombel spesifik terlebih dahulu, atau gunakan tombol "Print Semua (Browser)"'
+												: 'Print Browser Full A4 Landscape (Margin 0mm) untuk Top 3 kelas terpilih'
 										}
-										className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										className='px-3 py-1.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
 										<Printer className='w-3.5 h-3.5' />
 										<span>
 											{selectedJuaraKelas === 'ALL' || !selectedJuaraKelas
-												? 'Cetak Top 3 (Pilih 1 Rombel)'
-												: `Cetak Piagam Juara 1-3 (${selectedJuaraKelas})`}
+												? 'Print Browser Top 3'
+												: `Print Full Juara 1-3 (${selectedJuaraKelas})`}
 										</span>
 									</button>
 									<button
-										onClick={handleCetakSemuaJuaraKelas}
+										onClick={() => handleCetakPiagamTop3Kelas('pdf')}
+										disabled={!selectedJuaraKelas || selectedJuaraKelas === 'ALL' || top3JuaraKelas.length === 0}
+										title='Unduh PDF Top 3 kelas terpilih'
+										className='px-3 py-1.5 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'>
+										<Download className='w-3.5 h-3.5' />
+										<span>PDF Top 3</span>
+									</button>
+									<button
+										onClick={() => handleCetakSemuaJuaraKelas('browser')}
+										className='px-3 py-1.5 bg-cyan-300 hover:bg-cyan-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+										<Printer className='w-3.5 h-3.5' />
+										<span>Print Semua (Browser)</span>
+									</button>
+									<button
+										onClick={() => handleCetakSemuaJuaraKelas('pdf')}
 										className='px-3 py-1.5 bg-rose-300 hover:bg-rose-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
-										<Award className='w-3.5 h-3.5' />
-										<span>Cetak Semua Juara Kelas (Batch)</span>
+										<Download className='w-3.5 h-3.5' />
+										<span>PDF Semua</span>
 									</button>
 								</>
 							) : (
-								<button
-									onClick={handleCetakPiagamJuaraUmum}
-									className='px-3 py-1.5 bg-amber-400 hover:bg-amber-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
-									<Crown className='w-3.5 h-3.5' />
-									<span>Cetak Piagam Juara Umum Top 3</span>
-								</button>
+								<>
+									<button
+										onClick={() => handleCetakPiagamJuaraUmum('browser')}
+										className='px-3 py-1.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+										<Printer className='w-3.5 h-3.5' />
+										<span>
+											{selectedJuaraTingkat === 'sekolah'
+												? 'Print Juara Umum (Full)'
+												: `Print Paralel ${selectedJuaraTingkat} (Full)`}
+										</span>
+									</button>
+									<button
+										onClick={() => handleCetakPiagamJuaraUmum('pdf')}
+										className='px-3 py-1.5 bg-amber-400 hover:bg-amber-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center gap-1.5 cursor-pointer'>
+										<Crown className='w-3.5 h-3.5' />
+										<span>
+											{selectedJuaraTingkat === 'sekolah'
+												? 'PDF Juara Umum Top 3'
+												: `PDF Paralel ${selectedJuaraTingkat} Top 3`}
+										</span>
+									</button>
+								</>
 							)}
 						</div>
 					</div>
@@ -2232,12 +2288,20 @@ export default function KurikulumRaporManagementPage() {
 													<p className='text-[10px] font-bold text-gray-500'>Total: {top3JuaraKelas[1]?.total_nilai || 0}</p>
 												</div>
 												{top3JuaraKelas[1] && (
-													<button
-														onClick={() => handleCetakPiagamSingle(top3JuaraKelas[1], `JUARA II KELAS ${selectedJuaraKelas}`)}
-														className='w-full py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-														<Printer className='w-3.5 h-3.5' />
-														<span>Cetak Piagam Juara 2</span>
-													</button>
+													<div className='flex items-center gap-2'>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[1], `JUARA II KELAS ${selectedJuaraKelas}`, 'browser')}
+															className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+															<Printer className='w-3.5 h-3.5' />
+															<span>Print (Full)</span>
+														</button>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[1], `JUARA II KELAS ${selectedJuaraKelas}`, 'pdf')}
+															className='px-3 py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+															<Download className='w-3.5 h-3.5' />
+															<span>PDF</span>
+														</button>
+													</div>
 												)}
 											</div>
 
@@ -2260,12 +2324,20 @@ export default function KurikulumRaporManagementPage() {
 													<p className='text-[11px] font-bold text-gray-600'>Total Nilai: {top3JuaraKelas[0]?.total_nilai || 0}</p>
 												</div>
 												{top3JuaraKelas[0] && (
-													<button
-														onClick={() => handleCetakPiagamSingle(top3JuaraKelas[0], `JUARA I KELAS ${selectedJuaraKelas}`)}
-														className='w-full py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-														<Trophy className='w-4 h-4' />
-														<span>Cetak Piagam Juara 1</span>
-													</button>
+													<div className='flex items-center gap-2'>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[0], `JUARA I KELAS ${selectedJuaraKelas}`, 'browser')}
+															className='flex-1 py-2.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+															<Printer className='w-4 h-4' />
+															<span>Print (Full)</span>
+														</button>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[0], `JUARA I KELAS ${selectedJuaraKelas}`, 'pdf')}
+															className='px-3 py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+															<Download className='w-4 h-4' />
+															<span>PDF</span>
+														</button>
+													</div>
 												)}
 											</div>
 
@@ -2288,12 +2360,20 @@ export default function KurikulumRaporManagementPage() {
 													<p className='text-[10px] font-bold text-gray-500'>Total: {top3JuaraKelas[2]?.total_nilai || 0}</p>
 												</div>
 												{top3JuaraKelas[2] && (
-													<button
-														onClick={() => handleCetakPiagamSingle(top3JuaraKelas[2], `JUARA III KELAS ${selectedJuaraKelas}`)}
-														className='w-full py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
-														<Printer className='w-3.5 h-3.5' />
-														<span>Cetak Piagam Juara 3</span>
-													</button>
+													<div className='flex items-center gap-2'>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[2], `JUARA III KELAS ${selectedJuaraKelas}`, 'browser')}
+															className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer transition-all'>
+															<Printer className='w-3.5 h-3.5' />
+															<span>Print (Full)</span>
+														</button>
+														<button
+															onClick={() => handleCetakPiagamSingle(top3JuaraKelas[2], `JUARA III KELAS ${selectedJuaraKelas}`, 'pdf')}
+															className='px-3 py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer transition-all'>
+															<Download className='w-3.5 h-3.5' />
+															<span>PDF</span>
+														</button>
+													</div>
 												)}
 											</div>
 										</div>
@@ -2396,12 +2476,20 @@ export default function KurikulumRaporManagementPage() {
 																		</span>
 																	</td>
 																	<td className='py-3 px-4 text-right'>
-																		<button
-																			onClick={() => handleCetakPiagamSingle(item)}
-																			className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
-																			<Printer className='w-3 h-3' />
-																			<span>Cetak Piagam</span>
-																		</button>
+																		<div className='inline-flex items-center gap-1.5'>
+																			<button
+																				onClick={() => handleCetakPiagamSingle(item, undefined, 'browser')}
+																				className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																				<Printer className='w-3 h-3' />
+																				<span>Print</span>
+																			</button>
+																			<button
+																				onClick={() => handleCetakPiagamSingle(item, undefined, 'pdf')}
+																				className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																				<Download className='w-3 h-3' />
+																				<span>PDF</span>
+																			</button>
+																		</div>
 																	</td>
 																</tr>
 															);
@@ -2433,7 +2521,7 @@ export default function KurikulumRaporManagementPage() {
 														? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 														: 'bg-white hover:bg-gray-100'
 												}`}>
-												★ Seluruh Sekolah
+												★ Juara Umum Sekolah
 											</button>
 											{tingkatRomans.map((roman) => (
 												<button
@@ -2444,7 +2532,7 @@ export default function KurikulumRaporManagementPage() {
 															? 'bg-yellow-300 shadow-[2px_2px_0px_#000]'
 															: 'bg-white hover:bg-gray-100'
 													}`}>
-													Tingkat {roman}
+													Paralel Tingkat {roman}
 												</button>
 											))}
 										</div>
@@ -2469,7 +2557,7 @@ export default function KurikulumRaporManagementPage() {
 												🥈
 											</div>
 											<span className='inline-block px-3 py-0.5 bg-slate-800 text-white rounded-full text-[10px] font-black uppercase tracking-wider'>
-												Juara Umum II
+												{selectedJuaraTingkat === 'sekolah' ? 'Juara Umum II' : 'Juara Paralel II'}
 											</span>
 											<div>
 												<h3 className='text-base font-black text-black line-clamp-1'>
@@ -2482,17 +2570,32 @@ export default function KurikulumRaporManagementPage() {
 												<p className='text-[10px] font-bold text-gray-500'>Total: {top3JuaraUmum[1]?.total_nilai || 0}</p>
 											</div>
 											{top3JuaraUmum[1] && (
-												<button
-													onClick={() =>
-														handleCetakPiagamSingle(
-															top3JuaraUmum[1],
-															`JUARA UMUM II ${selectedJuaraTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedJuaraTingkat}`}`
-														)
-													}
-													className='w-full py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-													<Printer className='w-3.5 h-3.5' />
-													<span>Cetak Piagam Juara Umum 2</span>
-												</button>
+												<div className='flex items-center gap-2'>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[1],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM II SEKOLAH' : `JUARA PARALEL II TINGKAT ${selectedJuaraTingkat}`,
+																'browser'
+															)
+														}
+														className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+														<Printer className='w-3.5 h-3.5' />
+														<span>Print (Full)</span>
+													</button>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[1],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM II SEKOLAH' : `JUARA PARALEL II TINGKAT ${selectedJuaraTingkat}`,
+																'pdf'
+															)
+														}
+														className='px-3 py-2 bg-slate-300 hover:bg-slate-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+														<Download className='w-3.5 h-3.5' />
+														<span>PDF</span>
+													</button>
+												</div>
 											)}
 										</div>
 
@@ -2502,7 +2605,7 @@ export default function KurikulumRaporManagementPage() {
 												👑
 											</div>
 											<span className='inline-block px-4 py-1 bg-amber-950 text-yellow-300 rounded-full text-xs font-black uppercase tracking-wider shadow-[2px_2px_0px_#000]'>
-												★ JUARA UMUM I ★
+												{selectedJuaraTingkat === 'sekolah' ? '★ JUARA UMUM I ★' : '★ JUARA PARALEL I ★'}
 											</span>
 											<div>
 												<h3 className='text-lg font-black text-black line-clamp-1'>
@@ -2515,17 +2618,32 @@ export default function KurikulumRaporManagementPage() {
 												<p className='text-[11px] font-bold text-gray-600'>Total Nilai: {top3JuaraUmum[0]?.total_nilai || 0}</p>
 											</div>
 											{top3JuaraUmum[0] && (
-												<button
-													onClick={() =>
-														handleCetakPiagamSingle(
-															top3JuaraUmum[0],
-															`JUARA UMUM I ${selectedJuaraTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedJuaraTingkat}`}`
-														)
-													}
-													className='w-full py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-													<Crown className='w-4 h-4' />
-													<span>Cetak Piagam Juara Umum 1</span>
-												</button>
+												<div className='flex items-center gap-2'>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[0],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM I SEKOLAH' : `JUARA PARALEL I TINGKAT ${selectedJuaraTingkat}`,
+																'browser'
+															)
+														}
+														className='flex-1 py-2.5 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+														<Printer className='w-4 h-4' />
+														<span>Print (Full)</span>
+													</button>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[0],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM I SEKOLAH' : `JUARA PARALEL I TINGKAT ${selectedJuaraTingkat}`,
+																'pdf'
+															)
+														}
+														className='px-3 py-2.5 bg-yellow-400 hover:bg-yellow-500 border-2 border-black rounded-xl text-xs font-black shadow-[3px_3px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+														<Download className='w-4 h-4' />
+														<span>PDF</span>
+													</button>
+												</div>
 											)}
 										</div>
 
@@ -2535,7 +2653,7 @@ export default function KurikulumRaporManagementPage() {
 												🥉
 											</div>
 											<span className='inline-block px-3 py-0.5 bg-amber-900 text-white rounded-full text-[10px] font-black uppercase tracking-wider'>
-												Juara Umum III
+												{selectedJuaraTingkat === 'sekolah' ? 'Juara Umum III' : 'Juara Paralel III'}
 											</span>
 											<div>
 												<h3 className='text-base font-black text-black line-clamp-1'>
@@ -2548,17 +2666,32 @@ export default function KurikulumRaporManagementPage() {
 												<p className='text-[10px] font-bold text-gray-500'>Total: {top3JuaraUmum[2]?.total_nilai || 0}</p>
 											</div>
 											{top3JuaraUmum[2] && (
-												<button
-													onClick={() =>
-														handleCetakPiagamSingle(
-															top3JuaraUmum[2],
-															`JUARA UMUM III ${selectedJuaraTingkat === 'sekolah' ? 'SEKOLAH' : `TINGKAT ${selectedJuaraTingkat}`}`
-														)
-													}
-													className='w-full py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
-													<Printer className='w-3.5 h-3.5' />
-													<span>Cetak Piagam Juara Umum 3</span>
-												</button>
+												<div className='flex items-center gap-2'>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[2],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM III SEKOLAH' : `JUARA PARALEL III TINGKAT ${selectedJuaraTingkat}`,
+																'browser'
+															)
+														}
+														className='flex-1 py-2 bg-emerald-400 hover:bg-emerald-500 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1.5 cursor-pointer'>
+														<Printer className='w-3.5 h-3.5' />
+														<span>Print (Full)</span>
+													</button>
+													<button
+														onClick={() =>
+															handleCetakPiagamSingle(
+																top3JuaraUmum[2],
+																selectedJuaraTingkat === 'sekolah' ? 'JUARA UMUM III SEKOLAH' : `JUARA PARALEL III TINGKAT ${selectedJuaraTingkat}`,
+																'pdf'
+															)
+														}
+														className='px-3 py-2 bg-amber-300 hover:bg-amber-400 border-2 border-black rounded-xl text-xs font-black shadow-[2px_2px_0px_#000] flex items-center justify-center gap-1 cursor-pointer'>
+														<Download className='w-3.5 h-3.5' />
+														<span>PDF</span>
+													</button>
+												</div>
 											)}
 										</div>
 									</div>
@@ -2569,8 +2702,9 @@ export default function KurikulumRaporManagementPage() {
 											<h3 className='text-sm font-black text-black uppercase flex items-center gap-2'>
 												<Crown className='w-4 h-4 text-amber-700' />
 												<span>
-													Juara Umum I, II, dan III (Top 3) —{' '}
-													{selectedJuaraTingkat === 'sekolah' ? 'Seluruh Sekolah' : `Tingkat ${selectedJuaraTingkat}`}
+													{selectedJuaraTingkat === 'sekolah'
+														? 'Juara Umum I, II, dan III (Top 3) — Seluruh Sekolah'
+														: `Juara Paralel I, II, dan III (Top 3) — Tingkat ${selectedJuaraTingkat}`}
 												</span>
 											</h3>
 										</div>
@@ -2634,12 +2768,20 @@ export default function KurikulumRaporManagementPage() {
 																		</span>
 																	</td>
 																	<td className='py-3 px-4 text-right'>
-																		<button
-																			onClick={() => handleCetakPiagamSingle(item, item.juara_label)}
-																			className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
-																			<Printer className='w-3 h-3' />
-																			<span>Cetak Piagam</span>
-																		</button>
+																		<div className='inline-flex items-center gap-1.5'>
+																			<button
+																				onClick={() => handleCetakPiagamSingle(item, item.juara_label, 'browser')}
+																				className='px-2.5 py-1 bg-emerald-300 hover:bg-emerald-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																				<Printer className='w-3 h-3' />
+																				<span>Print</span>
+																			</button>
+																			<button
+																				onClick={() => handleCetakPiagamSingle(item, item.juara_label, 'pdf')}
+																				className='px-2.5 py-1 bg-yellow-300 hover:bg-yellow-400 border border-black rounded-lg text-xs font-black shadow-[1px_1px_0px_#000] inline-flex items-center gap-1 cursor-pointer'>
+																				<Download className='w-3 h-3' />
+																				<span>PDF</span>
+																			</button>
+																		</div>
 																	</td>
 																</tr>
 															);

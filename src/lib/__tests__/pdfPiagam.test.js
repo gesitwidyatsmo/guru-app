@@ -2,7 +2,7 @@ jest.mock('jspdf', () => ({
 	jsPDF: jest.fn(),
 }));
 
-import { formatIdentityNumber, resolvePiagamMeta } from '@/lib/pdfPiagam';
+import { formatIdentityNumber, resolvePiagamMeta, resolveSealPalette } from '@/lib/pdfPiagam';
 
 describe('pdfPiagam helpers', () => {
 	describe('formatIdentityNumber', () => {
@@ -80,12 +80,37 @@ describe('pdfPiagam helpers', () => {
 			expect(piagamUmumDefault.leftId).toBe('');
 
 			const piagamUmumConfigured = resolvePiagamMeta({
-				juaraLabel: 'JUARA UMUM TINGKAT VIII',
+				juaraLabel: 'JUARA PARALEL I TINGKAT VIII',
 				wakaKurikulumName: 'Ahmad Fauzi, M.Pd',
 				wakaKurikulumNip: 'NIY. 20180701009',
 			});
+			expect(piagamUmumConfigured.leftTitle).toBe('Waka Kurikulum,');
 			expect(piagamUmumConfigured.leftName).toBe('Ahmad Fauzi, M.Pd');
 			expect(piagamUmumConfigured.leftId).toBe('NIY. 20180701009');
+		});
+
+		it('menghapus suffix (E-Rapor) pada kategori, memakai fallback akreditasi B, dan format nomor piagam SMPIT/TBI4', () => {
+			const meta = resolvePiagamMeta({
+				kategori: 'Hasil Belajar Akademik (E-Rapor)',
+				schoolProfile: {},
+				tahunAjaran: '2026/2027',
+				semester: 1,
+			});
+			expect(meta.kategoriLabel).toBe('Hasil Belajar Akademik');
+			expect(meta.school.akreditasi).toBe('B');
+			expect(meta.nomorPiagam).toBe('421.3/SMPIT/TBI4/PP-RAPOR/1/2026-2027');
+		});
+	});
+
+	describe('resolveSealPalette', () => {
+		it('membedakan warna segel medali untuk Juara I (gold), II (silver), dan III (bronze)', () => {
+			expect(resolveSealPalette('JUARA I KELAS VII.A').tier).toBe('gold');
+			expect(resolveSealPalette('JUARA II KELAS VII.A').tier).toBe('silver');
+			expect(resolveSealPalette('JUARA III KELAS VII.A').tier).toBe('bronze');
+			expect(resolveSealPalette('JUARA UMUM II SEKOLAH').tier).toBe('silver');
+			expect(resolveSealPalette('JUARA PARALEL II TINGKAT VII').tier).toBe('silver');
+			expect(resolveSealPalette('JUARA PARALEL III TINGKAT IX').tier).toBe('bronze');
+			expect(resolveSealPalette('HARAPAN I KELAS VIII.B').tier).toBe('gold');
 		});
 	});
 });

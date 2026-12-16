@@ -397,8 +397,8 @@ export async function GET(request) {
 				return {
 					...st,
 					rank_tingkat: rank,
-					juara_badge: `JUARA_UMUM_${rank}`,
-					juara_label: `JUARA UMUM ${roman} TINGKAT ${tingkat}`,
+					juara_badge: `JUARA_PARALEL_${rank}`,
+					juara_label: `JUARA PARALEL ${roman} TINGKAT ${tingkat}`,
 				};
 			});
 		};
