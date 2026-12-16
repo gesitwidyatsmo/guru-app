@@ -375,7 +375,7 @@ export default function SchoolProfileSettingsPanel({
 									</p>
 								</div>
 
-								<div className='grid grid-cols-1 sm:grid-cols-3 gap-4'>
+								<div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4'>
 									<div>
 										<label className='block text-xs font-black uppercase text-black mb-1'>
 											Jenjang Satuan Pendidikan
@@ -410,6 +410,23 @@ export default function SchoolProfileSettingsPanel({
 										/>
 										<p className='text-[10px] text-gray-500 mt-1 font-medium'>
 											8 digit kode NPSN sekolah
+										</p>
+									</div>
+
+									<div>
+										<label className='block text-xs font-black uppercase text-black mb-1'>
+											Akreditasi Sekolah
+										</label>
+										<input
+											type='text'
+											disabled={isReadOnly}
+											value={profil.akreditasi || ''}
+											onChange={(e) => setProfil({ ...profil, akreditasi: e.target.value })}
+											placeholder='B'
+											className='neo-input !py-2 text-xs font-bold'
+										/>
+										<p className='text-[10px] text-gray-500 mt-1 font-medium'>
+											Tampil pada Kop Piagam &amp; Dokumen Resmi
 										</p>
 									</div>
 

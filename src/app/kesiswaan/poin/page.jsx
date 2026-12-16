@@ -1258,7 +1258,7 @@ export default function KesiswaanPoinPage() {
 								{schoolProfile.nama_sekolah || 'SMP IT TEBUIRENG 4 AL-ISHLAH'}
 							</h1>
 							<p className='text-[10px] font-bold text-gray-700 font-mono mt-0.5'>
-								NPSN: {schoolProfile.npsn || '69953165'} &bull; Akreditasi: {schoolProfile.akreditasi || 'A'}
+								NPSN: {schoolProfile.npsn || '69953165'} &bull; Akreditasi: {schoolProfile.akreditasi || 'B'}
 							</p>
 							<p className='text-[9px] text-gray-600 mt-0.5'>
 								{schoolProfile.alamat || 'Jl. Perintis Desa Kuala Gading, Batang Cenaku, Indragiri Hulu, Riau'}

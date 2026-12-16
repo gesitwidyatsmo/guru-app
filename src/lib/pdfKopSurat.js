@@ -29,7 +29,7 @@ export const DEFAULT_PROFIL_SEKOLAH = {
 	nip_kepsek: '',
 	jenjang: 'SMP',
 	status: 'Swasta',
-	akreditasi: 'A (Unggul)',
+	akreditasi: 'B',
 	motto: 'Mencerdaskan Generasi Berakhlak Mulia & Berprestasi Global',
 };
 
