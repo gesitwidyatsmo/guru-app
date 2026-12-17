@@ -5,7 +5,7 @@ import { useIdleTimer } from 'react-idle-timer';
 import { usePathname, useRouter } from 'next/navigation';
 import { PING_THROTTLE_MS } from '@/lib/activeUsersUtils';
 
-const PUBLIC_TRACKING_EXCLUDED_PREFIXES = ['/login', '/pemeliharaan', '/offline', '/soal', '/berkas'];
+const PUBLIC_TRACKING_EXCLUDED_PREFIXES = ['/login', '/pemeliharaan', '/offline', '/soal', '/berkas', '/rapor-khusus'];
 
 function isExcludedPath(pathname) {
 	if (!pathname) return true;
@@ -82,8 +82,8 @@ export default function IdleTimerWrapper({ children }) {
 	}, [maybeSendActivityPing]);
 
 	const handleOnIdle = async () => {
-		// Jangan lakukan auto-logout jika pengguna sudah berada di halaman login
-		if (pathname === '/login') return;
+		// Jangan lakukan auto-logout jika pengguna sudah berada di halaman login atau halaman publik tanpa login
+		if (pathname === '/login' || isExcludedPath(pathname)) return;
 
 		try {
 			console.log('Sesi kedaluwarsa karena tidak ada aktivitas (Idle timeout).');

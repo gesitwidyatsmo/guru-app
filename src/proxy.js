@@ -53,6 +53,8 @@ export async function proxy(request) {
 		'/api/logout',
 		'/berkas',
 		'/api/berkas',
+		'/rapor-khusus',
+		'/api/rapor-khusus',
 		'/api/app-icon',
 		'/offline',        // PWA: halaman fallback saat offline harus bisa diakses tanpa login
 		'/manifest.json',  // PWA: manifest harus selalu bisa diakses

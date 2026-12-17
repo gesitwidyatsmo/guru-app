@@ -6,8 +6,8 @@ import { usePathname } from 'next/navigation';
 export default function BottomNavigation() {
 	const pathname = usePathname();
 
-	// Jangan tampilkan di halaman login atau area admin
-	if (!pathname || pathname === '/login' || pathname.startsWith('/admin')) {
+	// Jangan tampilkan di halaman login, area admin, atau halaman rapor-khusus tanpa login
+	if (!pathname || pathname === '/login' || pathname.startsWith('/admin') || pathname.startsWith('/rapor-khusus')) {
 		return null;
 	}
 
